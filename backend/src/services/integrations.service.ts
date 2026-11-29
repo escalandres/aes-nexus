@@ -1,4 +1,5 @@
 import { AppError } from '../errors/AppError.ts'
+import { ActivityRepository } from '../repositories/activity.repository.ts'
 import { AdminRepository } from '../repositories/admin.repository.ts'
 import { AuditRepository } from '../repositories/audit.repository.ts'
 import { ClientsRepository } from '../repositories/clients.repository.ts'
@@ -7,8 +8,12 @@ import { EmpleadoRepository } from '../repositories/empleado.repository.ts'
 import { EmpresaRepository } from '../repositories/empresa.repository.ts'
 import { ExternalMappingsRepository } from '../repositories/externalMappings.repository.ts'
 import { InventarioRepository } from '../repositories/inventario.repository.ts'
+import { OperacionesRepository } from '../repositories/operaciones.repository.ts'
+import { OpportunityRepository } from '../repositories/opportunity.repository.ts'
+import { PayrollRepository } from '../repositories/payroll.repository.ts'
 import { ProductoRepository } from '../repositories/producto.repository.ts'
 import { SalesRepository } from '../repositories/sales.repository.ts'
+import { SupplierBankAccountRepository } from '../repositories/supplierBankAccount.repository.ts'
 import { VendorsRepository } from '../repositories/vendors.repository.ts'
 import type { IntegrableEntityType, TenantContext } from '../types/common.ts'
 
@@ -38,6 +43,10 @@ export class IntegrationsService {
   private readonly mappingsRepo = new ExternalMappingsRepository()
   private readonly clientsRepo = new ClientsRepository()
   private readonly vendorsRepo = new VendorsRepository()
+  private readonly bankAccountsRepo = new SupplierBankAccountRepository()
+  private readonly payrollRepo = new PayrollRepository()
+  private readonly opportunitiesRepo = new OpportunityRepository()
+  private readonly activitiesRepo = new ActivityRepository()
   private readonly salesRepo = new SalesRepository()
   private readonly adminRepo = new AdminRepository()
   private readonly empresaRepo = new EmpresaRepository()
@@ -45,6 +54,7 @@ export class IntegrationsService {
   private readonly productoRepo = new ProductoRepository()
   private readonly compraRepo = new CompraRepository()
   private readonly inventarioRepo = new InventarioRepository()
+  private readonly opsRepo = new OperacionesRepository()
   private readonly auditRepo = new AuditRepository()
 
   async lookupByExternalId(
@@ -71,24 +81,54 @@ export class IntegrationsService {
       nativeMatch = await this.clientsRepo.findByExternal(ctx.organizationId, normSys, externalId)
     } else if (entityType === 'supplier') {
       nativeMatch = await this.vendorsRepo.findByExternal(ctx.organizationId, normSys, externalId)
+    } else if (entityType === 'supplier_bank_account') {
+      nativeMatch = await this.bankAccountsRepo.findByExternal(ctx.organizationId, normSys, externalId)
+    } else if (entityType === 'payroll_run') {
+      nativeMatch = await this.payrollRepo.findByExternal(ctx.organizationId, normSys, externalId)
+    } else if (entityType === 'opportunity') {
+      nativeMatch = await this.opportunitiesRepo.findByExternal(ctx.organizationId, normSys, externalId)
+    } else if (entityType === 'activity') {
+      nativeMatch = await this.activitiesRepo.findByExternal(ctx.organizationId, normSys, externalId)
     } else if (entityType === 'product') {
       nativeMatch =
         (await this.productoRepo.findByExternal(ctx.organizationId, normSys, externalId)) ||
         (await this.salesRepo.findCatalogByExternal(ctx.organizationId, normSys, externalId))
     } else if (entityType === 'employee') {
       nativeMatch = await this.empleadoRepo.findByExternal(ctx.organizationId, normSys, externalId)
+    } else if (entityType === 'purchase_requisition') {
+      nativeMatch = await this.compraRepo.findRequisitionByExternal(ctx.organizationId, normSys, externalId)
     } else if (entityType === 'purchase_order') {
       nativeMatch = await this.compraRepo.findByExternal(ctx.organizationId, normSys, externalId)
+    } else if (entityType === 'reception') {
+      nativeMatch = await this.compraRepo.findReceptionByExternal(ctx.organizationId, normSys, externalId)
+    } else if (entityType === 'supplier_bill') {
+      nativeMatch = await this.compraRepo.findBillByExternal(ctx.organizationId, normSys, externalId)
+    } else if (entityType === 'supplier_return') {
+      nativeMatch = await this.compraRepo.findSupplierReturnByExternal(ctx.organizationId, normSys, externalId)
+    } else if (entityType === 'warehouse') {
+      nativeMatch = await this.opsRepo.findWarehouseByExternal(ctx.organizationId, normSys, externalId)
     } else if (entityType === 'inventory_item') {
       nativeMatch = await this.inventarioRepo.findByExternal(ctx.organizationId, normSys, externalId)
+    } else if (entityType === 'stock_movement') {
+      nativeMatch = await this.opsRepo.findMovementByExternal(ctx.organizationId, normSys, externalId)
+    } else if (entityType === 'inventory_transfer') {
+      nativeMatch = await this.opsRepo.findTransferByExternal(ctx.organizationId, normSys, externalId)
+    } else if (entityType === 'shipment') {
+      nativeMatch = await this.opsRepo.findShipmentByExternal(ctx.organizationId, normSys, externalId)
     } else if (entityType === 'quote') {
       nativeMatch = await this.salesRepo.findQuoteByExternal(ctx.organizationId, normSys, externalId)
     } else if (entityType === 'sales_order') {
       nativeMatch = await this.salesRepo.findOrderByExternal(ctx.organizationId, normSys, externalId)
+    } else if (entityType === 'sales_invoice') {
+      nativeMatch = await this.salesRepo.findInvoiceByExternal(ctx.organizationId, normSys, externalId)
+    } else if (entityType === 'customer_return') {
+      nativeMatch = await this.salesRepo.findCustomerReturnByExternal(ctx.organizationId, normSys, externalId)
     } else if (entityType === 'department') {
       nativeMatch = await this.adminRepo.findDepartmentByExternal(ctx.organizationId, normSys, externalId)
     } else if (entityType === 'location') {
       nativeMatch = await this.adminRepo.findLocationByExternal(ctx.organizationId, normSys, externalId)
+    } else if (entityType === 'return_workflow') {
+      nativeMatch = await this.adminRepo.findReturnWorkflowByExternal(ctx.organizationId, normSys, externalId)
     } else if (entityType === 'subsidiary') {
       nativeMatch = await this.empresaRepo.findByExternal(ctx.organizationId, normSys, externalId)
     }

@@ -12,20 +12,19 @@ import { empresaRouter } from './routes/empresa.routes.ts'
 import { healthRouter } from './routes/health.routes.ts'
 import { integrationsRouter } from './routes/integrations.routes.ts'
 import { inventarioRouter } from './routes/inventario.routes.ts'
+import { operacionesRouter } from './routes/operaciones.routes.ts'
 import { productoRouter } from './routes/producto.routes.ts'
 import { salesRouter } from './routes/sales.routes.ts'
 
-export function createApiRouter() {
-  const api = express.Router()
-
-  api.use(requestContextMiddleware)
+function applyCommonApiMiddlewares(router: express.Router) {
+  router.use(requestContextMiddleware)
 
   // Strict origin handling for cross-origin API calls (no wildcard with auth)
   const allowedOrigins = env.corsOrigin
     ? env.corsOrigin.split(',').map((o) => o.trim()).filter(Boolean)
     : []
 
-  api.use((req, res, next) => {
+  router.use((req, res, next) => {
     const origin = req.header('Origin')
     if (origin && allowedOrigins.includes(origin)) {
       res.setHeader('Access-Control-Allow-Origin', origin)
@@ -42,19 +41,44 @@ export function createApiRouter() {
     next()
   })
 
-  api.use(express.json({ limit: '2mb' }))
+  router.use(express.json({ limit: '2mb' }))
+}
 
-  api.use('/v1/health', healthRouter)
-  api.use('/v1/auth', authRouter)
-  api.use('/v1/integrations', integrationsRouter)
-  api.use('/v1/crm', crmRouter)
-  api.use('/v1/sales', salesRouter)
-  api.use('/v1/admin', adminRouter)
-  api.use('/v1/empresas', empresaRouter)
-  api.use('/v1/empleados', empleadoRouter)
-  api.use('/v1/productos', productoRouter)
-  api.use('/v1/compras', compraRouter)
-  api.use('/v1/inventario', inventarioRouter)
+function mountV1Routes(router: express.Router) {
+  router.use('/health', healthRouter)
+  router.use('/auth', authRouter)
+  router.use('/integrations', integrationsRouter)
+  router.use('/crm', crmRouter)
+  router.use('/sales', salesRouter)
+  router.use('/admin', adminRouter)
+  router.use('/empresas', empresaRouter)
+  router.use('/empleados', empleadoRouter)
+  router.use('/productos', productoRouter)
+  router.use('/compras', compraRouter)
+  router.use('/inventario', inventarioRouter)
+  router.use('/operaciones', operacionesRouter)
+}
+
+export function createV1Router() {
+  const v1 = express.Router()
+  applyCommonApiMiddlewares(v1)
+  mountV1Routes(v1)
+
+  v1.use((_req, _res, next) => {
+    next(new AppError(404, 'RESOURCE_NOT_FOUND', 'Endpoint de API no encontrado.'))
+  })
+
+  v1.use(errorHandlerMiddleware)
+  return v1
+}
+
+export function createApiRouter() {
+  const api = express.Router()
+  applyCommonApiMiddlewares(api)
+
+  const v1 = express.Router()
+  mountV1Routes(v1)
+  api.use('/v1', v1)
 
   api.use((_req, _res, next) => {
     next(new AppError(404, 'RESOURCE_NOT_FOUND', 'Endpoint de API no encontrado.'))

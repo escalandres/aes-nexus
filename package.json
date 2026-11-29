@@ -5,10 +5,11 @@
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
-    "build": "tsc -b && vite build",
-    "lint": "tsc -b",
+    "build": "prisma generate --schema=backend/prisma/schema.prisma && tsc -b && vite build",
+    "lint": "prisma generate --schema=backend/prisma/schema.prisma && tsc -b",
     "preview": "vite preview --host 0.0.0.0 --port 3000",
     "start": "node server.ts",
+    "postinstall": "prisma generate --schema=backend/prisma/schema.prisma",
     "db:migrate": "tsx backend/src/db/migrate.ts",
     "prisma:generate": "prisma generate --schema=backend/prisma/schema.prisma"
   },
@@ -40,5 +41,12 @@
   "devDependencies": {
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0"
-  }
+  },
+  "prisma": {
+    "schema": "backend/prisma/schema.prisma"
+  },
+  "trustedDependencies": [
+    "@prisma/client",
+    "prisma"
+  ]
 }

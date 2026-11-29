@@ -182,7 +182,7 @@ export class EmpleadoRepository {
   ): Promise<EmployeeEntity> {
     const prisma = await getPrismaClientReady()
     if (prisma) {
-      const created = await prisma.$transaction(async (tx) => {
+      const created = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
         const record = await tx.employee.create({
           data: {
             organizationId,
@@ -272,7 +272,7 @@ export class EmpleadoRepository {
             : null
           : existing.externalSyncedAt
 
-      const updated = await prisma.$transaction(async (tx) => {
+      const updated = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
         const record = await tx.employee.update({
           where: { id },
           data: {

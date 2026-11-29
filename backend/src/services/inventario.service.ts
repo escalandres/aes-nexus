@@ -69,12 +69,18 @@ export class InventarioService {
     const created = await this.inventarioRepo.create(ctx.organizationId, {
       productId: input.productId,
       sku: input.sku.trim().toUpperCase(),
+      productName: null,
+      category: null,
       warehouseId: input.warehouseId,
+      warehouseName: null,
       stockQuantity: input.stockQuantity ?? 0,
       reservedQuantity: input.reservedQuantity ?? 0,
+      inTransitQuantity: 0,
       minStock: input.minStock ?? 0,
       thresholdSource: input.thresholdSource?.trim() || 'sku',
       unitCost: input.unitCost ?? 0,
+      unitOfMeasure: 'Pza',
+      locationBin: null,
       ...ext,
     })
 

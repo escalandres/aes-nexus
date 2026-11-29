@@ -424,15 +424,51 @@ async function runIdempotentSchemaEnhancements(client: PoolClient): Promise<void
   )
 }
 
+async function applySqlMigrations(client: PoolClient): Promise<void> {
+  const migrationsDir = path.resolve(import.meta.dirname, '../../migrations')
+  if (!fs.existsSync(migrationsDir)) return
+
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS sys_schema_migrations (
+      filename VARCHAR(180) PRIMARY KEY,
+      applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `)
+
+  const appliedRes = await client.query<{ filename: string }>(
+    `SELECT filename FROM sys_schema_migrations`
+  )
+  const applied = new Set(appliedRes.rows.map((r) => r.filename))
+
+  const files = fs
+    .readdirSync(migrationsDir)
+    .filter((f) => f.endsWith('.sql'))
+    .sort((a, b) => a.localeCompare(b))
+
+  for (const filename of files) {
+    if (applied.has(filename)) continue
+    const sql = fs.readFileSync(path.join(migrationsDir, filename), 'utf8')
+    if (sql.trim().length > 0) {
+      await client.query(sql)
+    }
+    await client.query(
+      `INSERT INTO sys_schema_migrations (filename) VALUES ($1) ON CONFLICT (filename) DO NOTHING`,
+      [filename]
+    )
+  }
+}
+
 export async function migratePostgresSchema(): Promise<void> {
   const pool = getPgPool()
   if (!pool) {
-    throw new Error('DATABASE_URL no está configurada para ejecutar la migración de Neon PostgreSQL.')
+    throw new Error('DATABASE_URL no está configurada para ejecutar la migración de PostgreSQL.')
   }
 
   const client = await pool.connect()
   try {
     await client.query('BEGIN')
+    await applySqlMigrations(client)
+
     const tableCheck = await client.query<{ tbl: string | null }>(
       `SELECT to_regclass('public.core_organizations') AS tbl`
     )

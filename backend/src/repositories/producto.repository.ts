@@ -180,7 +180,7 @@ export class ProductoRepository {
   ): Promise<CatalogItemEntity> {
     const prisma = await getPrismaClientReady()
     if (prisma) {
-      const created = await prisma.$transaction(async (tx) => {
+      const created = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
         const record = await tx.catalogItem.create({
           data: {
             organizationId,
@@ -268,7 +268,7 @@ export class ProductoRepository {
             : null
           : existing.externalSyncedAt
 
-      const updated = await prisma.$transaction(async (tx) => {
+      const updated = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
         const record = await tx.catalogItem.update({
           where: { id },
           data: {
