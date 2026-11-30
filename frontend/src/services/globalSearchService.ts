@@ -1,3 +1,6 @@
+import { apiRequest } from './apiClient'
+import { getInMemoryAuthToken } from './authService'
+
 export type GlobalSearchFilter =
   | 'all'
   | 'modules'
@@ -33,6 +36,13 @@ export type GlobalSearchIconKind =
   | 'bank'
   | 'action'
 
+export interface GlobalSearchTarget {
+  module: string
+  section?: string
+  entityId?: string
+  action?: string
+}
+
 export interface GlobalSearchItem {
   id: string
   entityType: GlobalSearchEntityType
@@ -44,6 +54,7 @@ export interface GlobalSearchItem {
   matchedTags?: string[]
   iconKind: GlobalSearchIconKind
   priorityBoost?: number
+  target?: GlobalSearchTarget
   onSelect: () => void
 }
 
@@ -127,7 +138,31 @@ export interface GlobalSearchApiResponse {
   totalMatched: number
   countsByFilter: Record<GlobalSearchFilter, number>
   parsed: ParsedSearchQuery
-  source: 'local-simulated-api'
+  indexedCount?: number
+  source: 'backend-api' | 'local-simulated-api'
+}
+
+interface BackendSearchItemDto {
+  id: string
+  entityType: GlobalSearchEntityType
+  groupLabel: string
+  title: string
+  subtitle: string
+  meta?: string
+  keywords?: string
+  matchedTags?: string[]
+  iconKind: GlobalSearchIconKind
+  priorityBoost?: number
+  target?: GlobalSearchTarget
+}
+
+interface BackendSearchPayload {
+  results: BackendSearchItemDto[]
+  totalMatched: number
+  countsByFilter: Record<GlobalSearchFilter, number>
+  parsed: ParsedSearchQuery
+  indexedCount?: number
+  source?: string
 }
 
 export function normalizeSearchValue(value: string): string {
@@ -280,26 +315,67 @@ export function matchesEntityFilter(
   return true
 }
 
-/**
- * API simulada de búsqueda local para AES Nexus (Cmd+K).
- * Emula una consulta asíncrona contra /api/v1/search con cancelación por AbortSignal,
- * soporte de palabras clave dirigidas (modulo:, cliente:, proveedor:, factura:) y ranking ponderado.
- */
 export async function searchGlobalIndexApi({
   items,
   query,
   filter,
   signal,
+  onNavigateTarget,
 }: {
   items: GlobalSearchItem[]
   query: string
   filter: GlobalSearchFilter
   signal?: AbortSignal
+  onNavigateTarget?: (target: GlobalSearchTarget) => void
 }): Promise<GlobalSearchApiResponse> {
+  const token = getInMemoryAuthToken()
+  if (token) {
+    try {
+      const qs = new URLSearchParams()
+      if (query.trim()) qs.set('q', query.trim())
+      qs.set('filter', filter)
+      qs.set('limit', '36')
+
+      const remote = await apiRequest<BackendSearchPayload>(`/search?${qs.toString()}`, {
+        signal,
+      })
+
+      const localById = new Map(items.map((it) => [it.id, it]))
+      const hydrated: GlobalSearchItem[] = (remote.results || []).map((dto) => {
+        const localMatch = localById.get(dto.id)
+        return {
+          ...dto,
+          onSelect: () => {
+            if (localMatch) {
+              localMatch.onSelect()
+              return
+            }
+            if (dto.target && onNavigateTarget) {
+              onNavigateTarget(dto.target)
+            }
+          },
+        }
+      })
+
+      return {
+        results: hydrated,
+        totalMatched: remote.totalMatched,
+        countsByFilter: remote.countsByFilter,
+        parsed: remote.parsed,
+        indexedCount: remote.indexedCount,
+        source: 'backend-api',
+      }
+    } catch (err) {
+      if ((err as Error)?.name === 'AbortError') {
+        throw err
+      }
+      // Graceful fallback to local index if backend search temporarily unavailable
+    }
+  }
+
   const parsed = parseDirectedSearchQuery(query, filter)
 
-  // Latencia breve simulada cuando hay términos de búsqueda o cambio de filtro activo
-  const simulatedDelayMs = parsed.searchTokens.length > 0 ? 110 : 40
+  const simulatedDelayMs = parsed.searchTokens.length > 0 ? 70 : 25
   await new Promise<void>((resolve, reject) => {
     if (signal?.aborted) {
       reject(new DOMException('Search aborted', 'AbortError'))
@@ -364,6 +440,7 @@ export async function searchGlobalIndexApi({
     totalMatched: countsByFilter[parsed.effectiveFilter],
     countsByFilter,
     parsed,
+    indexedCount: items.length,
     source: 'local-simulated-api',
   }
 }

@@ -2,6 +2,7 @@ import express from 'express'
 import path from 'node:path'
 import { createApiRouter, createV1Router } from './backend/src/app.ts'
 import { env } from './backend/src/config/env.ts'
+import { startScheduler, stopScheduler } from './backend/src/services/scheduler.service.ts'
 
 async function startServer() {
   const app = express()
@@ -27,9 +28,17 @@ async function startServer() {
     })
   }
 
-  app.listen(env.port, '0.0.0.0', () => {
+  const server = app.listen(env.port, '0.0.0.0', () => {
     console.log(`AES Nexus server running on http://0.0.0.0:${env.port}`)
+    startScheduler(60_000)
   })
+
+  const shutdown = () => {
+    stopScheduler()
+    server.close()
+  }
+  process.on('SIGINT', shutdown)
+  process.on('SIGTERM', shutdown)
 }
 
 startServer().catch((err) => {

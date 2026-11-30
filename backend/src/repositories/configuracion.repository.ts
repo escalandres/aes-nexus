@@ -1,0 +1,1563 @@
+import crypto from 'node:crypto'
+import type {
+  CategoryStockThreshold,
+  CommercialIntegration,
+  Prisma,
+  SupportTicket,
+  WorkspaceSettings,
+} from '@prisma/client'
+import type { QueryResultRow } from 'pg'
+import { isPostgresEnabled, queryPg, toIsoString, toNullableIsoString, withPgTransaction } from '../db/postgres.ts'
+import { getPrismaClientReady } from '../db/prisma.ts'
+import {
+  hashPasswordScrypt,
+  hashSecretSha256,
+  paginateArray,
+  persistDb,
+  readDb,
+  type CategoryStockThresholdEntity,
+  type CommercialIntegrationEntity,
+  type CoreUserRecord,
+  type RoleDefinitionEntity,
+  type SupportTicketEntity,
+  type SupportTicketNoteEntity,
+  type WorkspaceSettingsEntity,
+} from '../db/storage.ts'
+import type { PaginatedResult, PaginationQuery, RoleSectionPermissions } from '../types/common.ts'
+
+export interface PublicWorkspaceUser {
+  id: string
+  email: string
+  fullName: string
+  avatarInitials: string
+  status: 'active' | 'suspended'
+  role: string
+  roles: string[]
+  externalId: string | null
+  externalSource: string | null
+  externalSyncedAt: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface PublicApiKeyView {
+  id: string
+  organizationId: string
+  name: string
+  externalSystem: string
+  roleId: string
+  keyPrefix: string
+  status: 'active' | 'paused' | 'revoked'
+  rateLimitPerMin: number
+  externalId: string | null
+  externalSource: string | null
+  externalSyncedAt: string | null
+  createdAt: string
+}
+
+export interface PublicCommercialIntegration {
+  id: string
+  organizationId: string
+  marketplaceId: string
+  name: string
+  vendor: string
+  category: string
+  description: string
+  enabled: boolean
+  environment: 'production' | 'sandbox'
+  syncInterval: '5m' | '15m' | '30m' | '1h' | '6h' | '24h' | 'manual'
+  endpointLabel: string
+  endpointUrl: string
+  apiKeyLabel: string
+  apiKeyMasked: string
+  apiSecretLabel: string
+  secretMask: string
+  dataSyncedLabel: string
+  lastSyncAt: string | null
+  lastSyncStatus: 'idle' | 'success' | 'error'
+  recentLogs: Array<Record<string, unknown>>
+  externalId: string | null
+  externalSource: string | null
+  externalSyncedAt: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+interface PgUserJoinRow extends QueryResultRow {
+  id: string
+  email: string
+  full_name: string
+  avatar_initials: string
+  status: 'active' | 'suspended'
+  primary_role_id: string
+  role_ids: string[] | null
+  external_id: string | null
+  external_source: string | null
+  external_synced_at: Date | string | null
+  created_at: Date | string
+  updated_at: Date | string
+}
+
+interface PgRoleRow extends QueryResultRow {
+  id: string
+  organization_id: string
+  name: string
+  description: string
+  section_permissions: RoleSectionPermissions | null
+  built_in_key: 'admin' | 'ops' | 'sales' | 'fin' | null
+  for_api_integration: boolean
+  external_id: string | null
+  external_source: string | null
+  external_synced_at: Date | string | null
+  created_at: Date | string
+  updated_at: Date | string
+  deleted_at: Date | string | null
+}
+
+interface PgApiKeyRow extends QueryResultRow {
+  id: string
+  organization_id: string
+  name: string
+  system_type: string
+  role_id: string
+  api_key_prefix: string
+  status: 'active' | 'paused' | 'revoked'
+  rate_limit_per_min: number
+  external_id: string | null
+  external_source: string | null
+  external_synced_at: Date | string | null
+  created_at: Date | string
+}
+
+function maskKeyPreview(value: string): string {
+  const trimmed = value.trim()
+  if (!trimmed) return ''
+  if (trimmed.length <= 6) return '••••••'
+  return `${trimmed.slice(0, 4)}••••${trimmed.slice(-3)}`
+}
+
+function createDefaultWorkspaceSettings(organizationId: string, now = new Date().toISOString()): WorkspaceSettingsEntity {
+  return {
+    id: crypto.randomUUID(),
+    organizationId,
+    generalSettings: {
+      companyDisplayName: 'Brújula Estudio S.A. de C.V.',
+      supportEmail: 'soporte@brujulaestudio.mx',
+      fiscalYearStartMonth: 'Enero',
+      enforceStrictFolios: true,
+    },
+    organizationSettings: {
+      legalName: 'Brújula Estudio S.A. de C.V.',
+      taxId: 'BES1904128A1',
+      country: 'México',
+      currency: 'MXN',
+      timezone: 'America/Mexico_City',
+      fiscalRegime: '601 · General de Ley Personas Morales',
+    },
+    localeSettings: {
+      language: 'es',
+      countryCode: 'MX',
+      dateFormat: 'DD/MM/YYYY',
+      numberFormat: '1,234.56',
+    },
+    securitySettings: {
+      requireMfaForAdmins: false,
+      sessionTimeoutMinutes: 480,
+      enforceIpAllowlist: false,
+      passwordMinLength: 8,
+    },
+    appearanceSettings: {
+      theme: 'light',
+      density: 'comfortable',
+      accentPreset: 'cobalt',
+    },
+    notificationSettings: {
+      lowStockAlerts: true,
+      budgetThresholdAlerts: true,
+      overdueInvoicesAlerts: true,
+      dailyDigestEmail: true,
+    },
+    planSettings: {
+      tier: 'Enterprise',
+      billingCycle: 'annual',
+      autoRenew: true,
+      storageUsedGb: 18.4,
+      addons: { extraWarehouses: false, speiH2H: true, auditArchive: false },
+    },
+    marginAlertSettings: {
+      minGrossMarginPct: 25,
+      minOperatingMarginPct: 10,
+      minNetMarginPct: 5,
+      alertsEnabled: true,
+    },
+    defaultNewUserRole: 'Operaciones',
+    externalId: null,
+    externalSource: null,
+    externalSyncedAt: null,
+    createdAt: now,
+    updatedAt: now,
+    deletedAt: null,
+  }
+}
+
+function mapPrismaWorkspaceSettings(r: WorkspaceSettings): WorkspaceSettingsEntity {
+  return {
+    id: r.id,
+    organizationId: r.organizationId,
+    generalSettings: (r.generalSettings as Record<string, unknown>) || {},
+    organizationSettings: (r.organizationSettings as Record<string, unknown>) || {},
+    localeSettings: (r.localeSettings as Record<string, unknown>) || {},
+    securitySettings: (r.securitySettings as Record<string, unknown>) || {},
+    appearanceSettings: (r.appearanceSettings as Record<string, unknown>) || {},
+    notificationSettings: (r.notificationSettings as Record<string, unknown>) || {},
+    planSettings: (r.planSettings as Record<string, unknown>) || {},
+    marginAlertSettings: (r.marginAlertSettings as Record<string, unknown>) || {},
+    defaultNewUserRole: r.defaultNewUserRole,
+    externalId: r.externalId,
+    externalSource: r.externalSource,
+    externalSyncedAt: r.externalSyncedAt ? r.externalSyncedAt.toISOString() : null,
+    createdAt: r.createdAt.toISOString(),
+    updatedAt: r.updatedAt.toISOString(),
+    deletedAt: r.deletedAt ? r.deletedAt.toISOString() : null,
+  }
+}
+
+function mapPrismaThreshold(r: CategoryStockThreshold): CategoryStockThresholdEntity {
+  return {
+    id: r.id,
+    organizationId: r.organizationId,
+    category: r.category,
+    minStock: r.minStock,
+    enabled: r.enabled,
+    mode: r.mode as 'inherit_default' | 'override_sku',
+    notes: r.notes,
+    isCustom: r.isCustom,
+    externalId: r.externalId,
+    externalSource: r.externalSource,
+    externalSyncedAt: r.externalSyncedAt ? r.externalSyncedAt.toISOString() : null,
+    createdAt: r.createdAt.toISOString(),
+    updatedAt: r.updatedAt.toISOString(),
+    deletedAt: r.deletedAt ? r.deletedAt.toISOString() : null,
+  }
+}
+
+function mapPrismaCommercialIntegration(r: CommercialIntegration): PublicCommercialIntegration {
+  return {
+    id: r.id,
+    organizationId: r.organizationId,
+    marketplaceId: r.marketplaceId,
+    name: r.name,
+    vendor: r.vendor,
+    category: r.category,
+    description: r.description,
+    enabled: r.enabled,
+    environment: r.environment as 'production' | 'sandbox',
+    syncInterval: r.syncInterval as PublicCommercialIntegration['syncInterval'],
+    endpointLabel: r.endpointLabel,
+    endpointUrl: r.endpointUrl,
+    apiKeyLabel: r.apiKeyLabel,
+    apiKeyMasked: maskKeyPreview(r.apiKeyEncrypted),
+    apiSecretLabel: r.apiSecretLabel,
+    secretMask: r.secretMask,
+    dataSyncedLabel: r.dataSyncedLabel,
+    lastSyncAt: r.lastSyncAt ? r.lastSyncAt.toISOString() : null,
+    lastSyncStatus: r.lastSyncStatus as 'idle' | 'success' | 'error',
+    recentLogs: Array.isArray(r.recentLogs) ? (r.recentLogs as Array<Record<string, unknown>>) : [],
+    externalId: r.externalId,
+    externalSource: r.externalSource,
+    externalSyncedAt: r.externalSyncedAt ? r.externalSyncedAt.toISOString() : null,
+    createdAt: r.createdAt.toISOString(),
+    updatedAt: r.updatedAt.toISOString(),
+  }
+}
+
+function mapJsonCommercialIntegration(r: CommercialIntegrationEntity): PublicCommercialIntegration {
+  return {
+    id: r.id,
+    organizationId: r.organizationId,
+    marketplaceId: r.marketplaceId,
+    name: r.name,
+    vendor: r.vendor,
+    category: r.category,
+    description: r.description,
+    enabled: r.enabled,
+    environment: r.environment,
+    syncInterval: r.syncInterval,
+    endpointLabel: r.endpointLabel,
+    endpointUrl: r.endpointUrl,
+    apiKeyLabel: r.apiKeyLabel,
+    apiKeyMasked: maskKeyPreview(r.apiKeyEncrypted),
+    apiSecretLabel: r.apiSecretLabel,
+    secretMask: r.secretMask,
+    dataSyncedLabel: r.dataSyncedLabel,
+    lastSyncAt: r.lastSyncAt,
+    lastSyncStatus: r.lastSyncStatus,
+    recentLogs: r.recentLogs,
+    externalId: r.externalId,
+    externalSource: r.externalSource,
+    externalSyncedAt: r.externalSyncedAt,
+    createdAt: r.createdAt,
+    updatedAt: r.updatedAt,
+  }
+}
+
+function mapPrismaTicket(r: SupportTicket): SupportTicketEntity {
+  return {
+    id: r.id,
+    organizationId: r.organizationId,
+    code: r.code,
+    subject: r.subject,
+    moduleName: r.moduleName,
+    priority: r.priority as 'Baja' | 'Media' | 'Alta',
+    status: r.status as 'Abierto' | 'En revisión' | 'Resuelto',
+    requesterName: r.requesterName,
+    requesterUserId: r.requesterUserId,
+    description: r.description,
+    notes: Array.isArray(r.notes) ? (r.notes as unknown as SupportTicketNoteEntity[]) : [],
+    externalId: r.externalId,
+    externalSource: r.externalSource,
+    externalSyncedAt: r.externalSyncedAt ? r.externalSyncedAt.toISOString() : null,
+    createdAt: r.createdAt.toISOString(),
+    updatedAt: r.updatedAt.toISOString(),
+    deletedAt: r.deletedAt ? r.deletedAt.toISOString() : null,
+  }
+}
+
+function toPublicUser(u: CoreUserRecord, orgId: string): PublicWorkspaceUser {
+  const roles = u.rolesByOrg[orgId] || []
+  return {
+    id: u.id,
+    email: u.email,
+    fullName: u.fullName,
+    avatarInitials: u.avatarInitials,
+    status: u.status,
+    role: roles[0] || 'Operaciones',
+    roles,
+    externalId: u.externalId,
+    externalSource: u.externalSource,
+    externalSyncedAt: u.externalSyncedAt,
+    createdAt: u.createdAt,
+    updatedAt: u.updatedAt,
+  }
+}
+
+export class ConfiguracionRepository {
+  // --------------------------------------------------------------------------
+  // Workspace Settings
+  // --------------------------------------------------------------------------
+  async getOrCreateSettings(organizationId: string): Promise<WorkspaceSettingsEntity> {
+    const prisma = await getPrismaClientReady()
+    if (prisma) {
+      let row = await prisma.workspaceSettings.findUnique({ where: { organizationId } })
+      if (!row) {
+        const def = createDefaultWorkspaceSettings(organizationId)
+        row = await prisma.workspaceSettings.create({
+          data: {
+            organizationId,
+            generalSettings: def.generalSettings as Prisma.InputJsonValue,
+            organizationSettings: def.organizationSettings as Prisma.InputJsonValue,
+            localeSettings: def.localeSettings as Prisma.InputJsonValue,
+            securitySettings: def.securitySettings as Prisma.InputJsonValue,
+            appearanceSettings: def.appearanceSettings as Prisma.InputJsonValue,
+            notificationSettings: def.notificationSettings as Prisma.InputJsonValue,
+            planSettings: def.planSettings as Prisma.InputJsonValue,
+            marginAlertSettings: def.marginAlertSettings as Prisma.InputJsonValue,
+            defaultNewUserRole: def.defaultNewUserRole,
+          },
+        })
+      }
+      return mapPrismaWorkspaceSettings(row)
+    }
+
+    const db = readDb()
+    let found = db.workspaceSettings.find((s) => s.organizationId === organizationId && !s.deletedAt)
+    if (!found) {
+      found = createDefaultWorkspaceSettings(organizationId)
+      db.workspaceSettings.push(found)
+      persistDb(db)
+    }
+    return found
+  }
+
+  async updateSettingsSection(
+    organizationId: string,
+    section:
+      | 'generalSettings'
+      | 'organizationSettings'
+      | 'localeSettings'
+      | 'securitySettings'
+      | 'appearanceSettings'
+      | 'notificationSettings'
+      | 'planSettings'
+      | 'marginAlertSettings',
+    patch: Record<string, unknown>
+  ): Promise<WorkspaceSettingsEntity> {
+    const current = await this.getOrCreateSettings(organizationId)
+    const merged = { ...(current[section] || {}), ...patch }
+
+    const prisma = await getPrismaClientReady()
+    if (prisma) {
+      const updated = await prisma.workspaceSettings.update({
+        where: { organizationId },
+        data: { [section]: merged as Prisma.InputJsonValue },
+      })
+      return mapPrismaWorkspaceSettings(updated)
+    }
+
+    const db = readDb()
+    const idx = db.workspaceSettings.findIndex((s) => s.organizationId === organizationId && !s.deletedAt)
+    const updated: WorkspaceSettingsEntity = {
+      ...db.workspaceSettings[idx],
+      [section]: merged,
+      updatedAt: new Date().toISOString(),
+    }
+    db.workspaceSettings[idx] = updated
+    persistDb(db)
+    return updated
+  }
+
+  async updateDefaultNewUserRole(organizationId: string, roleId: string): Promise<WorkspaceSettingsEntity> {
+    await this.getOrCreateSettings(organizationId)
+    const prisma = await getPrismaClientReady()
+    if (prisma) {
+      const updated = await prisma.workspaceSettings.update({
+        where: { organizationId },
+        data: { defaultNewUserRole: roleId },
+      })
+      return mapPrismaWorkspaceSettings(updated)
+    }
+    const db = readDb()
+    const idx = db.workspaceSettings.findIndex((s) => s.organizationId === organizationId && !s.deletedAt)
+    const updated: WorkspaceSettingsEntity = {
+      ...db.workspaceSettings[idx],
+      defaultNewUserRole: roleId,
+      updatedAt: new Date().toISOString(),
+    }
+    db.workspaceSettings[idx] = updated
+    persistDb(db)
+    return updated
+  }
+
+  // --------------------------------------------------------------------------
+  // Workspace Users (scoped strictly by organizationId, NEVER exposing passwordHash)
+  // --------------------------------------------------------------------------
+  async listUsers(organizationId: string): Promise<PublicWorkspaceUser[]> {
+    if (isPostgresEnabled()) {
+      const res = await queryPg<PgUserJoinRow>(
+        `
+          SELECT u.id, u.email, u.full_name, u.avatar_initials, m.status,
+                 m.primary_role_id, m.role_ids,
+                 u.external_id, u.external_source, u.external_synced_at,
+                 u.created_at, u.updated_at
+          FROM core_users u
+          INNER JOIN core_organization_memberships m
+            ON m.user_id = u.id AND m.organization_id = $1 AND m.deleted_at IS NULL
+          WHERE u.deleted_at IS NULL
+          ORDER BY u.created_at ASC
+        `,
+        [organizationId]
+      )
+      return res.rows.map((r) => {
+        const roles = Array.isArray(r.role_ids) && r.role_ids.length > 0 ? r.role_ids : [r.primary_role_id]
+        return {
+          id: r.id,
+          email: r.email,
+          fullName: r.full_name,
+          avatarInitials: r.avatar_initials,
+          status: r.status,
+          role: r.primary_role_id,
+          roles,
+          externalId: r.external_id,
+          externalSource: r.external_source,
+          externalSyncedAt: toNullableIsoString(r.external_synced_at),
+          createdAt: toIsoString(r.created_at),
+          updatedAt: toIsoString(r.updated_at),
+        }
+      })
+    }
+
+    const db = readDb()
+    return db.users
+      .filter((u) => u.organizationIds.includes(organizationId))
+      .map((u) => toPublicUser(u, organizationId))
+  }
+
+  async findUserInOrg(organizationId: string, userId: string): Promise<PublicWorkspaceUser | undefined> {
+    const all = await this.listUsers(organizationId)
+    return all.find((u) => u.id === userId)
+  }
+
+  async findUserByExternal(
+    organizationId: string,
+    externalSource: string,
+    externalId: string
+  ): Promise<{ id: string; externalSyncedAt: string | null } | undefined> {
+    const all = await this.listUsers(organizationId)
+    const found = all.find((u) => u.externalSource === externalSource && u.externalId === externalId)
+    return found ? { id: found.id, externalSyncedAt: found.externalSyncedAt } : undefined
+  }
+
+  async createUserInOrg(
+    organizationId: string,
+    input: {
+      email: string
+      fullName: string
+      password: string
+      roles: string[]
+      status?: 'active' | 'suspended'
+      externalId: string | null
+      externalSource: string | null
+      externalSyncedAt: string | null
+    }
+  ): Promise<PublicWorkspaceUser> {
+    const email = input.email.trim().toLowerCase()
+    const fullName = input.fullName.trim()
+    const initials =
+      fullName
+        .split(/\s+/)
+        .slice(0, 2)
+        .map((p) => p[0]?.toUpperCase() || '')
+        .join('') || 'US'
+    const passwordHash = hashPasswordScrypt(input.password)
+    const roles = input.roles
+    const primaryRole = roles[0]
+
+    if (isPostgresEnabled()) {
+      return withPgTransaction(organizationId, async (client) => {
+        const userId = crypto.randomUUID()
+        await client.query(
+          `
+            INSERT INTO core_users (
+              id, oidc_subject, email, full_name, avatar_initials, password_hash, status,
+              external_id, external_source, external_synced_at
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+          `,
+          [
+            userId,
+            `local:${email}`,
+            email,
+            fullName,
+            initials,
+            passwordHash,
+            input.status || 'active',
+            input.externalId,
+            input.externalSource,
+            input.externalSyncedAt,
+          ]
+        )
+
+        await client.query(
+          `
+            INSERT INTO core_organization_memberships (
+              organization_id, user_id, status, primary_role_id, role_ids,
+              external_id, external_source, external_synced_at
+            )
+            VALUES ($1, $2, $3, $4, $5::text[], $6, $7, $8)
+          `,
+          [
+            organizationId,
+            userId,
+            input.status || 'active',
+            primaryRole,
+            roles,
+            input.externalId,
+            input.externalSource,
+            input.externalSyncedAt,
+          ]
+        )
+
+        const created = await this.findUserInOrg(organizationId, userId)
+        return created!
+      })
+    }
+
+    const db = readDb()
+    const now = new Date().toISOString()
+    const record: CoreUserRecord = {
+      id: crypto.randomUUID(),
+      email,
+      fullName,
+      avatarInitials: initials,
+      passwordHash,
+      status: input.status || 'active',
+      organizationIds: [organizationId],
+      rolesByOrg: { [organizationId]: roles },
+      externalId: input.externalId,
+      externalSource: input.externalSource,
+      externalSyncedAt: input.externalSyncedAt,
+      createdAt: now,
+      updatedAt: now,
+    }
+    db.users.push(record)
+    persistDb(db)
+    return toPublicUser(record, organizationId)
+  }
+
+  async updateUserInOrg(
+    organizationId: string,
+    userId: string,
+    patch: {
+      fullName?: string
+      password?: string
+      roles?: string[]
+      status?: 'active' | 'suspended'
+    }
+  ): Promise<PublicWorkspaceUser | undefined> {
+    if (isPostgresEnabled()) {
+      await withPgTransaction(organizationId, async (client) => {
+        if (patch.fullName !== undefined || patch.password !== undefined) {
+          const passwordHash = patch.password ? hashPasswordScrypt(patch.password) : undefined
+          const initials = patch.fullName
+            ? patch.fullName
+                .trim()
+                .split(/\s+/)
+                .slice(0, 2)
+                .map((p) => p[0]?.toUpperCase() || '')
+                .join('') || 'US'
+            : undefined
+          await client.query(
+            `
+              UPDATE core_users
+              SET full_name = COALESCE($2, full_name),
+                  avatar_initials = COALESCE($3, avatar_initials),
+                  password_hash = COALESCE($4, password_hash),
+                  updated_at = NOW()
+              WHERE id = $1
+            `,
+            [userId, patch.fullName?.trim() || null, initials || null, passwordHash || null]
+          )
+        }
+        if (patch.roles !== undefined || patch.status !== undefined) {
+          await client.query(
+            `
+              UPDATE core_organization_memberships
+              SET role_ids = COALESCE($3::text[], role_ids),
+                  primary_role_id = COALESCE($4, primary_role_id),
+                  status = COALESCE($5, status),
+                  updated_at = NOW()
+              WHERE organization_id = $1 AND user_id = $2 AND deleted_at IS NULL
+            `,
+            [
+              organizationId,
+              userId,
+              patch.roles || null,
+              patch.roles?.[0] || null,
+              patch.status || null,
+            ]
+          )
+        }
+      })
+      return this.findUserInOrg(organizationId, userId)
+    }
+
+    const db = readDb()
+    const idx = db.users.findIndex((u) => u.id === userId && u.organizationIds.includes(organizationId))
+    if (idx === -1) return undefined
+    const curr = db.users[idx]
+    const fullName = patch.fullName?.trim() || curr.fullName
+    const avatarInitials = patch.fullName
+      ? fullName
+          .split(/\s+/)
+          .slice(0, 2)
+          .map((p) => p[0]?.toUpperCase() || '')
+          .join('') || curr.avatarInitials
+      : curr.avatarInitials
+
+    db.users[idx] = {
+      ...curr,
+      fullName,
+      avatarInitials,
+      passwordHash: patch.password ? hashPasswordScrypt(patch.password) : curr.passwordHash,
+      status: patch.status ?? curr.status,
+      rolesByOrg: patch.roles
+        ? { ...curr.rolesByOrg, [organizationId]: patch.roles }
+        : curr.rolesByOrg,
+      updatedAt: new Date().toISOString(),
+    }
+    persistDb(db)
+    return toPublicUser(db.users[idx], organizationId)
+  }
+
+  // --------------------------------------------------------------------------
+  // Roles RBAC
+  // --------------------------------------------------------------------------
+  async listRoles(organizationId: string): Promise<RoleDefinitionEntity[]> {
+    if (isPostgresEnabled()) {
+      const res = await queryPg<PgRoleRow>(
+        `
+          SELECT id, organization_id, name, description, section_permissions, built_in_key,
+                 for_api_integration, external_id, external_source, external_synced_at,
+                 created_at, updated_at, deleted_at
+          FROM cfg_roles
+          WHERE organization_id = $1 AND deleted_at IS NULL
+          ORDER BY created_at ASC
+        `,
+        [organizationId]
+      )
+      return res.rows.map((r) => ({
+        id: r.id,
+        organizationId: r.organization_id,
+        name: r.name,
+        description: r.description,
+        sectionPermissions: r.section_permissions || {},
+        builtInKey: r.built_in_key ?? undefined,
+        forApiIntegration: Boolean(r.for_api_integration),
+        externalId: r.external_id,
+        externalSource: r.external_source,
+        externalSyncedAt: toNullableIsoString(r.external_synced_at),
+        createdAt: toIsoString(r.created_at),
+        updatedAt: toIsoString(r.updated_at),
+        deletedAt: toNullableIsoString(r.deleted_at),
+      }))
+    }
+    const db = readDb()
+    return db.roles.filter((r) => r.organizationId === organizationId && !r.deletedAt)
+  }
+
+  async findRoleById(organizationId: string, roleId: string): Promise<RoleDefinitionEntity | undefined> {
+    const roles = await this.listRoles(organizationId)
+    return roles.find((r) => r.id === roleId)
+  }
+
+  async findRoleByExternal(
+    organizationId: string,
+    externalSource: string,
+    externalId: string
+  ): Promise<RoleDefinitionEntity | undefined> {
+    const roles = await this.listRoles(organizationId)
+    return roles.find((r) => r.externalSource === externalSource && r.externalId === externalId)
+  }
+
+  async createRole(
+    organizationId: string,
+    data: Omit<RoleDefinitionEntity, 'organizationId' | 'createdAt' | 'updatedAt' | 'deletedAt'>
+  ): Promise<RoleDefinitionEntity> {
+    if (isPostgresEnabled()) {
+      const res = await queryPg<PgRoleRow>(
+        `
+          INSERT INTO cfg_roles (
+            id, organization_id, name, description, section_permissions, built_in_key,
+            for_api_integration, external_id, external_source, external_synced_at
+          )
+          VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10)
+          RETURNING id, organization_id, name, description, section_permissions, built_in_key,
+                    for_api_integration, external_id, external_source, external_synced_at,
+                    created_at, updated_at, deleted_at
+        `,
+        [
+          data.id,
+          organizationId,
+          data.name,
+          data.description,
+          JSON.stringify(data.sectionPermissions),
+          data.builtInKey ?? null,
+          data.forApiIntegration,
+          data.externalId,
+          data.externalSource,
+          data.externalSyncedAt,
+        ]
+      )
+      const r = res.rows[0]
+      return {
+        id: r.id,
+        organizationId: r.organization_id,
+        name: r.name,
+        description: r.description,
+        sectionPermissions: r.section_permissions || {},
+        builtInKey: r.built_in_key ?? undefined,
+        forApiIntegration: Boolean(r.for_api_integration),
+        externalId: r.external_id,
+        externalSource: r.external_source,
+        externalSyncedAt: toNullableIsoString(r.external_synced_at),
+        createdAt: toIsoString(r.created_at),
+        updatedAt: toIsoString(r.updated_at),
+        deletedAt: toNullableIsoString(r.deleted_at),
+      }
+    }
+
+    const db = readDb()
+    const now = new Date().toISOString()
+    const entity: RoleDefinitionEntity = {
+      ...data,
+      organizationId,
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
+    }
+    db.roles.push(entity)
+    persistDb(db)
+    return entity
+  }
+
+  async updateRole(
+    organizationId: string,
+    roleId: string,
+    patch: Partial<RoleDefinitionEntity>
+  ): Promise<RoleDefinitionEntity | undefined> {
+    if (isPostgresEnabled()) {
+      const existing = await this.findRoleById(organizationId, roleId)
+      if (!existing) return undefined
+      const res = await queryPg<PgRoleRow>(
+        `
+          UPDATE cfg_roles
+          SET name = COALESCE($3, name),
+              description = COALESCE($4, description),
+              section_permissions = COALESCE($5::jsonb, section_permissions),
+              for_api_integration = COALESCE($6, for_api_integration),
+              updated_at = NOW()
+          WHERE organization_id = $1 AND id = $2 AND deleted_at IS NULL
+          RETURNING id, organization_id, name, description, section_permissions, built_in_key,
+                    for_api_integration, external_id, external_source, external_synced_at,
+                    created_at, updated_at, deleted_at
+        `,
+        [
+          organizationId,
+          roleId,
+          patch.name ?? null,
+          patch.description ?? null,
+          patch.sectionPermissions ? JSON.stringify(patch.sectionPermissions) : null,
+          patch.forApiIntegration ?? null,
+        ]
+      )
+      const r = res.rows[0]
+      return r
+        ? {
+            id: r.id,
+            organizationId: r.organization_id,
+            name: r.name,
+            description: r.description,
+            sectionPermissions: r.section_permissions || {},
+            builtInKey: r.built_in_key ?? undefined,
+            forApiIntegration: Boolean(r.for_api_integration),
+            externalId: r.external_id,
+            externalSource: r.external_source,
+            externalSyncedAt: toNullableIsoString(r.external_synced_at),
+            createdAt: toIsoString(r.created_at),
+            updatedAt: toIsoString(r.updated_at),
+            deletedAt: toNullableIsoString(r.deleted_at),
+          }
+        : undefined
+    }
+
+    const db = readDb()
+    const idx = db.roles.findIndex((r) => r.organizationId === organizationId && r.id === roleId && !r.deletedAt)
+    if (idx === -1) return undefined
+    const updated: RoleDefinitionEntity = {
+      ...db.roles[idx],
+      ...patch,
+      updatedAt: new Date().toISOString(),
+    }
+    db.roles[idx] = updated
+    persistDb(db)
+    return updated
+  }
+
+  async softDeleteRole(organizationId: string, roleId: string): Promise<boolean> {
+    if (isPostgresEnabled()) {
+      const res = await queryPg(
+        `UPDATE cfg_roles SET deleted_at = NOW() WHERE organization_id = $1 AND id = $2 AND deleted_at IS NULL`,
+        [organizationId, roleId]
+      )
+      return (res.rowCount || 0) > 0
+    }
+    const db = readDb()
+    const idx = db.roles.findIndex((r) => r.organizationId === organizationId && r.id === roleId && !r.deletedAt)
+    if (idx === -1) return false
+    db.roles[idx] = { ...db.roles[idx], deletedAt: new Date().toISOString() }
+    persistDb(db)
+    return true
+  }
+
+  // --------------------------------------------------------------------------
+  // Category Stock Thresholds
+  // --------------------------------------------------------------------------
+  async listThresholds(organizationId: string): Promise<CategoryStockThresholdEntity[]> {
+    const prisma = await getPrismaClientReady()
+    if (prisma) {
+      const rows = await prisma.categoryStockThreshold.findMany({
+        where: { organizationId, deletedAt: null },
+        orderBy: { category: 'asc' },
+      })
+      return rows.map(mapPrismaThreshold)
+    }
+    const db = readDb()
+    return db.categoryStockThresholds.filter((t) => t.organizationId === organizationId && !t.deletedAt)
+  }
+
+  async findThresholdById(organizationId: string, id: string): Promise<CategoryStockThresholdEntity | undefined> {
+    const prisma = await getPrismaClientReady()
+    if (prisma) {
+      const row = await prisma.categoryStockThreshold.findFirst({
+        where: { id, organizationId, deletedAt: null },
+      })
+      return row ? mapPrismaThreshold(row) : undefined
+    }
+    const db = readDb()
+    return db.categoryStockThresholds.find((t) => t.organizationId === organizationId && t.id === id && !t.deletedAt)
+  }
+
+  async findThresholdByExternal(
+    organizationId: string,
+    externalSource: string,
+    externalId: string
+  ): Promise<CategoryStockThresholdEntity | undefined> {
+    const prisma = await getPrismaClientReady()
+    if (prisma) {
+      const row = await prisma.categoryStockThreshold.findFirst({
+        where: { organizationId, externalSource, externalId, deletedAt: null },
+      })
+      return row ? mapPrismaThreshold(row) : undefined
+    }
+    const db = readDb()
+    return db.categoryStockThresholds.find(
+      (t) =>
+        t.organizationId === organizationId &&
+        t.externalSource === externalSource &&
+        t.externalId === externalId &&
+        !t.deletedAt
+    )
+  }
+
+  async createThreshold(
+    organizationId: string,
+    data: Omit<CategoryStockThresholdEntity, 'id' | 'organizationId' | 'createdAt' | 'updatedAt' | 'deletedAt'>
+  ): Promise<CategoryStockThresholdEntity> {
+    const prisma = await getPrismaClientReady()
+    if (prisma) {
+      const created = await prisma.categoryStockThreshold.create({
+        data: {
+          organizationId,
+          category: data.category,
+          minStock: data.minStock,
+          enabled: data.enabled,
+          mode: data.mode,
+          notes: data.notes,
+          isCustom: data.isCustom,
+          externalId: data.externalId,
+          externalSource: data.externalSource,
+          externalSyncedAt: data.externalSyncedAt ? new Date(data.externalSyncedAt) : null,
+        },
+      })
+      return mapPrismaThreshold(created)
+    }
+    const db = readDb()
+    const now = new Date().toISOString()
+    const entity: CategoryStockThresholdEntity = {
+      id: crypto.randomUUID(),
+      organizationId,
+      ...data,
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
+    }
+    db.categoryStockThresholds.push(entity)
+    persistDb(db)
+    return entity
+  }
+
+  async updateThreshold(
+    organizationId: string,
+    id: string,
+    patch: Partial<CategoryStockThresholdEntity>
+  ): Promise<CategoryStockThresholdEntity | undefined> {
+    const prisma = await getPrismaClientReady()
+    if (prisma) {
+      const existing = await prisma.categoryStockThreshold.findFirst({ where: { id, organizationId, deletedAt: null } })
+      if (!existing) return undefined
+      const updated = await prisma.categoryStockThreshold.update({
+        where: { id },
+        data: {
+          ...(patch.category !== undefined ? { category: patch.category } : {}),
+          ...(patch.minStock !== undefined ? { minStock: patch.minStock } : {}),
+          ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
+          ...(patch.mode !== undefined ? { mode: patch.mode } : {}),
+          ...(patch.notes !== undefined ? { notes: patch.notes } : {}),
+        },
+      })
+      return mapPrismaThreshold(updated)
+    }
+    const db = readDb()
+    const idx = db.categoryStockThresholds.findIndex(
+      (t) => t.organizationId === organizationId && t.id === id && !t.deletedAt
+    )
+    if (idx === -1) return undefined
+    const updated: CategoryStockThresholdEntity = {
+      ...db.categoryStockThresholds[idx],
+      ...patch,
+      updatedAt: new Date().toISOString(),
+    }
+    db.categoryStockThresholds[idx] = updated
+    persistDb(db)
+    return updated
+  }
+
+  async softDeleteThreshold(organizationId: string, id: string): Promise<boolean> {
+    const prisma = await getPrismaClientReady()
+    if (prisma) {
+      const existing = await prisma.categoryStockThreshold.findFirst({ where: { id, organizationId, deletedAt: null } })
+      if (!existing) return false
+      await prisma.categoryStockThreshold.update({ where: { id }, data: { deletedAt: new Date() } })
+      return true
+    }
+    const db = readDb()
+    const idx = db.categoryStockThresholds.findIndex(
+      (t) => t.organizationId === organizationId && t.id === id && !t.deletedAt
+    )
+    if (idx === -1) return false
+    db.categoryStockThresholds[idx] = { ...db.categoryStockThresholds[idx], deletedAt: new Date().toISOString() }
+    persistDb(db)
+    return true
+  }
+
+  // --------------------------------------------------------------------------
+  // Commercial Integrations & API Keys
+  // --------------------------------------------------------------------------
+  async listCommercialIntegrations(organizationId: string): Promise<PublicCommercialIntegration[]> {
+    const prisma = await getPrismaClientReady()
+    if (prisma) {
+      const rows = await prisma.commercialIntegration.findMany({
+        where: { organizationId, deletedAt: null },
+        orderBy: { createdAt: 'asc' },
+      })
+      return rows.map(mapPrismaCommercialIntegration)
+    }
+    const db = readDb()
+    return db.commercialIntegrations
+      .filter((c) => c.organizationId === organizationId && !c.deletedAt)
+      .map(mapJsonCommercialIntegration)
+  }
+
+  async findCommercialIntegrationById(
+    organizationId: string,
+    id: string
+  ): Promise<PublicCommercialIntegration | undefined> {
+    const all = await this.listCommercialIntegrations(organizationId)
+    return all.find((c) => c.id === id)
+  }
+
+  async getCommercialIntegrationSigningKey(
+    organizationId: string,
+    id: string
+  ): Promise<string | null> {
+    const prisma = await getPrismaClientReady()
+    if (prisma) {
+      const row = await prisma.commercialIntegration.findFirst({
+        where: { organizationId, id, deletedAt: null },
+        select: { apiSecretHash: true },
+      })
+      return row?.apiSecretHash || null
+    }
+    const db = readDb()
+    const row = db.commercialIntegrations.find(
+      (c) => c.organizationId === organizationId && c.id === id && !c.deletedAt
+    )
+    return row?.apiSecretHash || null
+  }
+
+  async listActiveOrganizationIds(): Promise<string[]> {
+    const prisma = await getPrismaClientReady()
+    if (prisma) {
+      const rows = await prisma.organization.findMany({
+        where: { status: 'active', deletedAt: null },
+        select: { id: true },
+      })
+      return rows.map((r) => r.id)
+    }
+    const db = readDb()
+    return db.organizations.filter((o) => o.status === 'active').map((o) => o.id)
+  }
+
+  async createCommercialIntegration(
+    organizationId: string,
+    input: {
+      marketplaceId: string
+      name: string
+      vendor: string
+      category: string
+      description: string
+      enabled: boolean
+      environment: 'production' | 'sandbox'
+      syncInterval: '5m' | '15m' | '30m' | '1h' | '6h' | '24h' | 'manual'
+      endpointLabel: string
+      endpointUrl: string
+      apiKeyLabel: string
+      apiKey: string
+      apiSecretLabel: string
+      apiSecret: string
+      dataSyncedLabel: string
+    }
+  ): Promise<PublicCommercialIntegration> {
+    const secretMask = input.apiSecret
+      ? `${input.apiSecret.slice(0, 4)}••••••••${input.apiSecret.slice(-3)}`
+      : '••••••••'
+    const apiSecretHash = input.apiSecret ? hashSecretSha256(input.apiSecret) : ''
+    const prisma = await getPrismaClientReady()
+    if (prisma) {
+      const created = await prisma.commercialIntegration.create({
+        data: {
+          organizationId,
+          marketplaceId: input.marketplaceId,
+          name: input.name,
+          vendor: input.vendor,
+          category: input.category,
+          description: input.description,
+          enabled: input.enabled,
+          environment: input.environment,
+          syncInterval: input.syncInterval,
+          endpointLabel: input.endpointLabel,
+          endpointUrl: input.endpointUrl,
+          apiKeyLabel: input.apiKeyLabel,
+          apiKeyEncrypted: input.apiKey,
+          apiSecretLabel: input.apiSecretLabel,
+          apiSecretHash,
+          secretMask,
+          dataSyncedLabel: input.dataSyncedLabel,
+          lastSyncStatus: 'idle',
+          recentLogs: [],
+        },
+      })
+      return mapPrismaCommercialIntegration(created)
+    }
+
+    const db = readDb()
+    const now = new Date().toISOString()
+    const entity: CommercialIntegrationEntity = {
+      id: crypto.randomUUID(),
+      organizationId,
+      marketplaceId: input.marketplaceId,
+      name: input.name,
+      vendor: input.vendor,
+      category: input.category,
+      description: input.description,
+      enabled: input.enabled,
+      environment: input.environment,
+      syncInterval: input.syncInterval,
+      endpointLabel: input.endpointLabel,
+      endpointUrl: input.endpointUrl,
+      apiKeyLabel: input.apiKeyLabel,
+      apiKeyEncrypted: input.apiKey,
+      apiSecretLabel: input.apiSecretLabel,
+      apiSecretHash,
+      secretMask,
+      dataSyncedLabel: input.dataSyncedLabel,
+      lastSyncAt: null,
+      lastSyncStatus: 'idle',
+      recentLogs: [],
+      externalId: null,
+      externalSource: null,
+      externalSyncedAt: null,
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
+    }
+    db.commercialIntegrations.push(entity)
+    persistDb(db)
+    return mapJsonCommercialIntegration(entity)
+  }
+
+  async updateCommercialIntegration(
+    organizationId: string,
+    id: string,
+    patch: {
+      enabled?: boolean
+      environment?: 'production' | 'sandbox'
+      syncInterval?: '5m' | '15m' | '30m' | '1h' | '6h' | '24h' | 'manual'
+      endpointUrl?: string
+      apiKey?: string
+      apiSecret?: string
+      lastSyncAt?: string | null
+      lastSyncStatus?: 'idle' | 'success' | 'error'
+      recentLogs?: Array<Record<string, unknown>>
+    }
+  ): Promise<PublicCommercialIntegration | undefined> {
+    const prisma = await getPrismaClientReady()
+    if (prisma) {
+      const existing = await prisma.commercialIntegration.findFirst({
+        where: { id, organizationId, deletedAt: null },
+      })
+      if (!existing) return undefined
+      const updated = await prisma.commercialIntegration.update({
+        where: { id },
+        data: {
+          ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
+          ...(patch.environment !== undefined ? { environment: patch.environment } : {}),
+          ...(patch.syncInterval !== undefined ? { syncInterval: patch.syncInterval } : {}),
+          ...(patch.endpointUrl !== undefined ? { endpointUrl: patch.endpointUrl } : {}),
+          ...(patch.apiKey !== undefined ? { apiKeyEncrypted: patch.apiKey } : {}),
+          ...(patch.apiSecret !== undefined
+            ? {
+                apiSecretHash: hashSecretSha256(patch.apiSecret),
+                secretMask: `${patch.apiSecret.slice(0, 4)}••••••••${patch.apiSecret.slice(-3)}`,
+              }
+            : {}),
+          ...(patch.lastSyncAt !== undefined
+            ? { lastSyncAt: patch.lastSyncAt ? new Date(patch.lastSyncAt) : null }
+            : {}),
+          ...(patch.lastSyncStatus !== undefined ? { lastSyncStatus: patch.lastSyncStatus } : {}),
+          ...(patch.recentLogs !== undefined
+            ? { recentLogs: patch.recentLogs as Prisma.InputJsonValue }
+            : {}),
+        },
+      })
+      return mapPrismaCommercialIntegration(updated)
+    }
+
+    const db = readDb()
+    const idx = db.commercialIntegrations.findIndex(
+      (c) => c.organizationId === organizationId && c.id === id && !c.deletedAt
+    )
+    if (idx === -1) return undefined
+    const curr = db.commercialIntegrations[idx]
+    const updated: CommercialIntegrationEntity = {
+      ...curr,
+      enabled: patch.enabled ?? curr.enabled,
+      environment: patch.environment ?? curr.environment,
+      syncInterval: patch.syncInterval ?? curr.syncInterval,
+      endpointUrl: patch.endpointUrl ?? curr.endpointUrl,
+      apiKeyEncrypted: patch.apiKey ?? curr.apiKeyEncrypted,
+      apiSecretHash: patch.apiSecret ? hashSecretSha256(patch.apiSecret) : curr.apiSecretHash,
+      secretMask: patch.apiSecret
+        ? `${patch.apiSecret.slice(0, 4)}••••••••${patch.apiSecret.slice(-3)}`
+        : curr.secretMask,
+      lastSyncAt: patch.lastSyncAt !== undefined ? patch.lastSyncAt : curr.lastSyncAt,
+      lastSyncStatus: patch.lastSyncStatus ?? curr.lastSyncStatus,
+      recentLogs: patch.recentLogs ?? curr.recentLogs,
+      updatedAt: new Date().toISOString(),
+    }
+    db.commercialIntegrations[idx] = updated
+    persistDb(db)
+    return mapJsonCommercialIntegration(updated)
+  }
+
+  async softDeleteCommercialIntegration(organizationId: string, id: string): Promise<boolean> {
+    const prisma = await getPrismaClientReady()
+    if (prisma) {
+      const existing = await prisma.commercialIntegration.findFirst({
+        where: { id, organizationId, deletedAt: null },
+      })
+      if (!existing) return false
+      await prisma.commercialIntegration.update({ where: { id }, data: { deletedAt: new Date() } })
+      return true
+    }
+    const db = readDb()
+    const idx = db.commercialIntegrations.findIndex(
+      (c) => c.organizationId === organizationId && c.id === id && !c.deletedAt
+    )
+    if (idx === -1) return false
+    db.commercialIntegrations[idx] = { ...db.commercialIntegrations[idx], deletedAt: new Date().toISOString() }
+    persistDb(db)
+    return true
+  }
+
+  async listApiKeys(organizationId: string): Promise<PublicApiKeyView[]> {
+    if (isPostgresEnabled()) {
+      const res = await queryPg<PgApiKeyRow>(
+        `
+          SELECT id, organization_id, name, system_type, role_id, api_key_prefix,
+                 status, rate_limit_per_min, external_id, external_source, external_synced_at, created_at
+          FROM cfg_external_integrations
+          WHERE organization_id = $1
+          ORDER BY created_at DESC
+        `,
+        [organizationId]
+      )
+      return res.rows.map((r) => ({
+        id: r.id,
+        organizationId: r.organization_id,
+        name: r.name,
+        externalSystem: r.system_type,
+        roleId: r.role_id,
+        keyPrefix: r.api_key_prefix,
+        status: r.status,
+        rateLimitPerMin: r.rate_limit_per_min,
+        externalId: r.external_id,
+        externalSource: r.external_source,
+        externalSyncedAt: toNullableIsoString(r.external_synced_at),
+        createdAt: toIsoString(r.created_at),
+      }))
+    }
+    const db = readDb()
+    return db.apiKeys
+      .filter((k) => k.organizationId === organizationId)
+      .map((k) => ({
+        id: k.id,
+        organizationId: k.organizationId,
+        name: k.name,
+        externalSystem: k.externalSystem,
+        roleId: k.roleId,
+        keyPrefix: k.keyPrefix,
+        status: k.status,
+        rateLimitPerMin: k.rateLimitPerMin,
+        externalId: k.externalId,
+        externalSource: k.externalSource,
+        externalSyncedAt: k.externalSyncedAt,
+        createdAt: k.createdAt,
+      }))
+  }
+
+  async updateApiKeyStatus(
+    organizationId: string,
+    id: string,
+    status: 'active' | 'paused' | 'revoked'
+  ): Promise<PublicApiKeyView | undefined> {
+    if (isPostgresEnabled()) {
+      const res = await queryPg<PgApiKeyRow>(
+        `
+          UPDATE cfg_external_integrations
+          SET status = $3, updated_at = NOW()
+          WHERE organization_id = $1 AND id = $2
+          RETURNING id, organization_id, name, system_type, role_id, api_key_prefix,
+                    status, rate_limit_per_min, external_id, external_source, external_synced_at, created_at
+        `,
+        [organizationId, id, status]
+      )
+      const r = res.rows[0]
+      return r
+        ? {
+            id: r.id,
+            organizationId: r.organization_id,
+            name: r.name,
+            externalSystem: r.system_type,
+            roleId: r.role_id,
+            keyPrefix: r.api_key_prefix,
+            status: r.status,
+            rateLimitPerMin: r.rate_limit_per_min,
+            externalId: r.external_id,
+            externalSource: r.external_source,
+            externalSyncedAt: toNullableIsoString(r.external_synced_at),
+            createdAt: toIsoString(r.created_at),
+          }
+        : undefined
+    }
+    const db = readDb()
+    const idx = db.apiKeys.findIndex((k) => k.organizationId === organizationId && k.id === id)
+    if (idx === -1) return undefined
+    db.apiKeys[idx] = { ...db.apiKeys[idx], status }
+    persistDb(db)
+    const k = db.apiKeys[idx]
+    return {
+      id: k.id,
+      organizationId: k.organizationId,
+      name: k.name,
+      externalSystem: k.externalSystem,
+      roleId: k.roleId,
+      keyPrefix: k.keyPrefix,
+      status: k.status,
+      rateLimitPerMin: k.rateLimitPerMin,
+      externalId: k.externalId,
+      externalSource: k.externalSource,
+      externalSyncedAt: k.externalSyncedAt,
+      createdAt: k.createdAt,
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // Support Tickets
+  // --------------------------------------------------------------------------
+  async listTickets(
+    organizationId: string,
+    query: PaginationQuery,
+    filters: { status?: string; priority?: string }
+  ): Promise<PaginatedResult<SupportTicketEntity>> {
+    const prisma = await getPrismaClientReady()
+    if (prisma) {
+      const where: Prisma.SupportTicketWhereInput = {
+        organizationId,
+        ...(query.includeDeleted ? {} : { deletedAt: null }),
+        ...(query.externalSource ? { externalSource: query.externalSource } : {}),
+        ...(query.externalId ? { externalId: query.externalId } : {}),
+        ...(filters.status ? { status: filters.status } : {}),
+        ...(filters.priority ? { priority: filters.priority } : {}),
+        ...(query.search.trim()
+          ? {
+              OR: [
+                { code: { contains: query.search.trim(), mode: 'insensitive' } },
+                { subject: { contains: query.search.trim(), mode: 'insensitive' } },
+                { moduleName: { contains: query.search.trim(), mode: 'insensitive' } },
+                { requesterName: { contains: query.search.trim(), mode: 'insensitive' } },
+              ],
+            }
+          : {}),
+      }
+      const [totalItems, rows] = await Promise.all([
+        prisma.supportTicket.count({ where }),
+        prisma.supportTicket.findMany({
+          where,
+          orderBy: { createdAt: query.sortDir },
+          skip: (query.page - 1) * query.pageSize,
+          take: query.pageSize,
+        }),
+      ])
+      const totalPages = Math.max(1, Math.ceil(totalItems / query.pageSize))
+      return {
+        data: rows.map(mapPrismaTicket),
+        meta: {
+          page: query.page,
+          pageSize: query.pageSize,
+          totalItems,
+          totalPages,
+          hasNext: query.page < totalPages,
+          hasPrev: query.page > 1,
+          requestId: '',
+        },
+      }
+    }
+
+    const db = readDb()
+    let rows = db.supportTickets.filter((t) => t.organizationId === organizationId)
+    if (filters.status) rows = rows.filter((t) => t.status === filters.status)
+    if (filters.priority) rows = rows.filter((t) => t.priority === filters.priority)
+
+    return paginateArray(
+      rows as unknown as Array<Record<string, unknown>>,
+      query,
+      '',
+      ['code', 'subject', 'moduleName', 'requesterName']
+    ) as unknown as PaginatedResult<SupportTicketEntity>
+  }
+
+  async findTicketById(organizationId: string, id: string): Promise<SupportTicketEntity | undefined> {
+    const prisma = await getPrismaClientReady()
+    if (prisma) {
+      const row = await prisma.supportTicket.findFirst({ where: { id, organizationId, deletedAt: null } })
+      return row ? mapPrismaTicket(row) : undefined
+    }
+    const db = readDb()
+    return db.supportTickets.find((t) => t.organizationId === organizationId && t.id === id && !t.deletedAt)
+  }
+
+  async findTicketByExternal(
+    organizationId: string,
+    externalSource: string,
+    externalId: string
+  ): Promise<SupportTicketEntity | undefined> {
+    const prisma = await getPrismaClientReady()
+    if (prisma) {
+      const row = await prisma.supportTicket.findFirst({
+        where: { organizationId, externalSource, externalId, deletedAt: null },
+      })
+      return row ? mapPrismaTicket(row) : undefined
+    }
+    const db = readDb()
+    return db.supportTickets.find(
+      (t) =>
+        t.organizationId === organizationId &&
+        t.externalSource === externalSource &&
+        t.externalId === externalId &&
+        !t.deletedAt
+    )
+  }
+
+  async createTicket(
+    organizationId: string,
+    data: Omit<SupportTicketEntity, 'id' | 'organizationId' | 'code' | 'createdAt' | 'updatedAt' | 'deletedAt'>
+  ): Promise<SupportTicketEntity> {
+    const year = new Date().getUTCFullYear()
+    const prisma = await getPrismaClientReady()
+    if (prisma) {
+      const created = await prisma.$transaction(async (tx) => {
+        const seqRows = await tx.$queryRaw<Array<{ current_value: number }>>`
+          INSERT INTO sys_folio_sequences (organization_id, prefix, fiscal_year, current_value)
+          VALUES (${organizationId}::uuid, 'SOP', ${year}, 105)
+          ON CONFLICT (organization_id, prefix, fiscal_year)
+          DO UPDATE SET current_value = GREATEST(sys_folio_sequences.current_value + 1, 105)
+          RETURNING current_value
+        `
+        const code = `SOP-${year}-${String(seqRows[0]?.current_value ?? 105).padStart(3, '0')}`
+        return tx.supportTicket.create({
+          data: {
+            organizationId,
+            code,
+            subject: data.subject,
+            moduleName: data.moduleName,
+            priority: data.priority,
+            status: data.status,
+            requesterName: data.requesterName,
+            requesterUserId: data.requesterUserId,
+            description: data.description,
+            notes: data.notes as unknown as Prisma.InputJsonValue,
+            externalId: data.externalId,
+            externalSource: data.externalSource,
+            externalSyncedAt: data.externalSyncedAt ? new Date(data.externalSyncedAt) : null,
+          },
+        })
+      })
+      return mapPrismaTicket(created)
+    }
+
+    const db = readDb()
+    const seqKey = `${organizationId}:SOP:${year}`
+    const nextSeq = Math.max((db.folioSequences[seqKey] || 104) + 1, 105)
+    db.folioSequences[seqKey] = nextSeq
+    const code = `SOP-${year}-${String(nextSeq).padStart(3, '0')}`
+    const now = new Date().toISOString()
+    const entity: SupportTicketEntity = {
+      id: crypto.randomUUID(),
+      organizationId,
+      code,
+      ...data,
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
+    }
+    db.supportTickets.unshift(entity)
+    persistDb(db)
+    return entity
+  }
+
+  async updateTicket(
+    organizationId: string,
+    id: string,
+    patch: Partial<SupportTicketEntity>
+  ): Promise<SupportTicketEntity | undefined> {
+    const prisma = await getPrismaClientReady()
+    if (prisma) {
+      const existing = await prisma.supportTicket.findFirst({ where: { id, organizationId, deletedAt: null } })
+      if (!existing) return undefined
+      const updated = await prisma.supportTicket.update({
+        where: { id },
+        data: {
+          ...(patch.subject !== undefined ? { subject: patch.subject } : {}),
+          ...(patch.moduleName !== undefined ? { moduleName: patch.moduleName } : {}),
+          ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
+          ...(patch.status !== undefined ? { status: patch.status } : {}),
+          ...(patch.description !== undefined ? { description: patch.description } : {}),
+          ...(patch.notes !== undefined ? { notes: patch.notes as unknown as Prisma.InputJsonValue } : {}),
+        },
+      })
+      return mapPrismaTicket(updated)
+    }
+    const db = readDb()
+    const idx = db.supportTickets.findIndex(
+      (t) => t.organizationId === organizationId && t.id === id && !t.deletedAt
+    )
+    if (idx === -1) return undefined
+    const updated: SupportTicketEntity = {
+      ...db.supportTickets[idx],
+      ...patch,
+      updatedAt: new Date().toISOString(),
+    }
+    db.supportTickets[idx] = updated
+    persistDb(db)
+    return updated
+  }
+
+  async softDeleteTicket(organizationId: string, id: string): Promise<boolean> {
+    const prisma = await getPrismaClientReady()
+    if (prisma) {
+      const existing = await prisma.supportTicket.findFirst({ where: { id, organizationId, deletedAt: null } })
+      if (!existing) return false
+      await prisma.supportTicket.update({ where: { id }, data: { deletedAt: new Date() } })
+      return true
+    }
+    const db = readDb()
+    const idx = db.supportTickets.findIndex(
+      (t) => t.organizationId === organizationId && t.id === id && !t.deletedAt
+    )
+    if (idx === -1) return false
+    db.supportTickets[idx] = { ...db.supportTickets[idx], deletedAt: new Date().toISOString() }
+    persistDb(db)
+    return true
+  }
+}

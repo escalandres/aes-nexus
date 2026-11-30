@@ -1,4 +1,5 @@
 export type Opportunity = {
+  id?: string
   company: string
   person: string
   initials: string

@@ -8,6 +8,7 @@ import {
   verifyJwtSessionToken,
   type JwtSessionPayload,
 } from './jwtAuth.ts'
+import { enforceIdempotencyMiddleware } from './idempotency.ts'
 
 declare global {
   namespace Express {
@@ -48,7 +49,13 @@ export async function authenticateTenantMiddleware(
   res: Response,
   next: NextFunction
 ): Promise<void> {
-  await authenticateJwtAndTenantMiddleware(req, res, next)
+  await authenticateJwtAndTenantMiddleware(req, res, (authErr?: unknown) => {
+    if (authErr) {
+      next(authErr)
+      return
+    }
+    void enforceIdempotencyMiddleware(req, res, next)
+  })
 }
 
 export function requireSectionAccess(

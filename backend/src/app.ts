@@ -6,15 +6,21 @@ import { requestContextMiddleware } from './middlewares/requestContext.ts'
 import { adminRouter } from './routes/admin.routes.ts'
 import { authRouter } from './routes/auth.routes.ts'
 import { compraRouter } from './routes/compra.routes.ts'
+import { configuracionRouter } from './routes/configuracion.routes.ts'
 import { crmRouter } from './routes/crm.routes.ts'
 import { empleadoRouter } from './routes/empleado.routes.ts'
 import { empresaRouter } from './routes/empresa.routes.ts'
+import { finanzasRouter } from './routes/finanzas.routes.ts'
+import { gastosRouter } from './routes/gastos.routes.ts'
 import { healthRouter } from './routes/health.routes.ts'
 import { integrationsRouter } from './routes/integrations.routes.ts'
 import { inventarioRouter } from './routes/inventario.routes.ts'
 import { operacionesRouter } from './routes/operaciones.routes.ts'
 import { productoRouter } from './routes/producto.routes.ts'
+import { reportesRouter } from './routes/reportes.routes.ts'
 import { salesRouter } from './routes/sales.routes.ts'
+import { searchRouter } from './routes/search.routes.ts'
+import { soporteRouter } from './routes/soporte.routes.ts'
 
 function applyCommonApiMiddlewares(router: express.Router) {
   router.use(requestContextMiddleware)
@@ -57,6 +63,12 @@ function mountV1Routes(router: express.Router) {
   router.use('/compras', compraRouter)
   router.use('/inventario', inventarioRouter)
   router.use('/operaciones', operacionesRouter)
+  router.use('/finanzas', finanzasRouter)
+  router.use('/gastos', gastosRouter)
+  router.use('/reportes', reportesRouter)
+  router.use('/search', searchRouter)
+  router.use('/configuracion', configuracionRouter)
+  router.use('/soporte', soporteRouter)
 }
 
 export function createV1Router() {
