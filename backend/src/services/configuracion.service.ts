@@ -2,7 +2,13 @@ import crypto from 'node:crypto'
 import { AppError } from '../errors/AppError.ts'
 import { AuditRepository } from '../repositories/audit.repository.ts'
 import { ConfiguracionRepository } from '../repositories/configuracion.repository.ts'
-import type { PaginationQuery, RoleSectionPermissions, TenantContext } from '../types/common.ts'
+import type {
+  PaginationQuery,
+  RoleSectionPermissions,
+  SectionAccessLevel,
+  TenantContext,
+} from '../types/common.ts'
+import { validateIpAllowlist } from '../utils/ipAllowlist.ts'
 import { assertSafeExternalUrl } from '../utils/urlSecurity.ts'
 import { resolveExternalFields } from './integrations.service.ts'
 import { dispatchCommercialIntegrationSync, schedulerService } from './scheduler.service.ts'
@@ -535,7 +541,7 @@ export class ConfiguracionService {
       environment?: 'production' | 'sandbox'
       syncInterval?: '5m' | '15m' | '30m' | '1h' | '6h' | '24h' | 'manual'
       endpointLabel?: string
-      endpointUrl: string
+      endpointUrl?: string
       apiKeyLabel?: string
       apiKey?: string
       apiSecretLabel?: string
@@ -543,7 +549,7 @@ export class ConfiguracionService {
       dataSyncedLabel?: string
     }
   ) {
-    const safeUrl = assertSafeExternalUrl(input.endpointUrl)
+    const safeUrl = input.endpointUrl?.trim() ? assertSafeExternalUrl(input.endpointUrl) : ''
     const existing = await this.repo.listCommercialIntegrations(ctx.organizationId)
     if (existing.some((c) => c.marketplaceId === input.marketplaceId.trim())) {
       throw new AppError(
@@ -670,6 +676,334 @@ export class ConfiguracionService {
       summary: `API Key '${updated.name}' (${updated.keyPrefix}...) cambiada a estado '${status}'.`,
     })
     return updated
+  }
+
+  // --- Custom Integrations (API Keys CRUD, Rotate, Test, Logs) ---
+  async getCustomIntegration(ctx: TenantContext, id: string) {
+    const found = await this.repo.findApiKeyById(ctx.organizationId, id)
+    if (!found) throw new AppError(404, 'RESOURCE_NOT_FOUND', 'Integración personalizada no encontrada.')
+    return found
+  }
+
+  async createCustomIntegration(
+    ctx: TenantContext,
+    input: {
+      name: string
+      systemType: string
+      description?: string
+      environment?: 'production' | 'sandbox'
+      status?: 'active' | 'paused' | 'revoked'
+      roleId: string
+      webhookCallbackUrl?: string
+      ipAllowlist?: string
+      rateLimitPerMin?: number
+      externalId?: string | null
+      externalSource?: string | null
+    }
+  ) {
+    const role = await this.repo.findRoleById(ctx.organizationId, input.roleId)
+    if (!role) {
+      throw new AppError(404, 'RESOURCE_NOT_FOUND', `El rol '${input.roleId}' no existe en la organización.`)
+    }
+
+    const cleanWebhook = input.webhookCallbackUrl?.trim()
+      ? assertSafeExternalUrl(input.webhookCallbackUrl)
+      : ''
+    const cleanIpAllowlist = validateIpAllowlist(input.ipAllowlist)
+
+    const { record, plainSecret } = await this.repo.createCustomApiKey(ctx.organizationId, {
+      name: input.name.trim(),
+      systemType: input.systemType.trim(),
+      description: input.description?.trim() || '',
+      environment: input.environment || 'production',
+      status: input.status || 'active',
+      roleId: role.id,
+      webhookCallbackUrl: cleanWebhook,
+      ipAllowlist: cleanIpAllowlist,
+      rateLimitPerMin: input.rateLimitPerMin ?? 120,
+      externalId: input.externalId ?? null,
+      externalSource: input.externalSource ?? null,
+    })
+
+    await this.auditRepo.append({
+      organizationId: ctx.organizationId,
+      category: 'security',
+      operation: 'create',
+      actorName: ctx.actorName,
+      entityType: 'Integración Personalizada',
+      entityId: record.id,
+      summary: `Creación de integración '${record.name}' (${record.systemType}) vinculada al rol '${role.name}'.`,
+    })
+
+    return {
+      ...record,
+      apiKeySecret: plainSecret,
+    }
+  }
+
+  async updateCustomIntegration(
+    ctx: TenantContext,
+    id: string,
+    input: {
+      name?: string
+      systemType?: string
+      description?: string
+      environment?: 'production' | 'sandbox'
+      status?: 'active' | 'paused' | 'revoked'
+      roleId?: string
+      webhookCallbackUrl?: string
+      ipAllowlist?: string
+      rateLimitPerMin?: number
+    }
+  ) {
+    const existing = await this.getCustomIntegration(ctx, id)
+
+    let nextRoleId = input.roleId
+    if (nextRoleId !== undefined) {
+      const role = await this.repo.findRoleById(ctx.organizationId, nextRoleId)
+      if (!role) {
+        throw new AppError(404, 'RESOURCE_NOT_FOUND', `El rol '${nextRoleId}' no existe en la organización.`)
+      }
+      nextRoleId = role.id
+    }
+
+    let nextWebhook: string | undefined = undefined
+    if (input.webhookCallbackUrl !== undefined) {
+      nextWebhook = input.webhookCallbackUrl.trim()
+        ? assertSafeExternalUrl(input.webhookCallbackUrl)
+        : ''
+    }
+
+    const nextIpAllowlist =
+      input.ipAllowlist !== undefined ? validateIpAllowlist(input.ipAllowlist) : undefined
+
+    const updated = await this.repo.updateCustomApiKey(ctx.organizationId, id, {
+      name: input.name,
+      systemType: input.systemType,
+      description: input.description,
+      environment: input.environment,
+      status: input.status,
+      roleId: nextRoleId,
+      webhookCallbackUrl: nextWebhook,
+      ipAllowlist: nextIpAllowlist,
+      rateLimitPerMin: input.rateLimitPerMin,
+    })
+
+    if (!updated) throw new AppError(404, 'RESOURCE_NOT_FOUND', 'Integración personalizada no encontrada.')
+
+    await this.auditRepo.append({
+      organizationId: ctx.organizationId,
+      category: 'security',
+      operation: 'update',
+      actorName: ctx.actorName,
+      entityType: 'Integración Personalizada',
+      entityId: existing.id,
+      summary: `Actualización de integración '${updated.name}' (estado: ${updated.status}).`,
+    })
+
+    return updated
+  }
+
+  async rotateCustomIntegrationKey(ctx: TenantContext, id: string) {
+    const rotated = await this.repo.rotateCustomApiKey(ctx.organizationId, id)
+    if (!rotated) throw new AppError(404, 'RESOURCE_NOT_FOUND', 'Integración personalizada no encontrada.')
+
+    await this.auditRepo.append({
+      organizationId: ctx.organizationId,
+      category: 'security',
+      operation: 'update',
+      actorName: ctx.actorName,
+      entityType: 'Integración Personalizada',
+      entityId: rotated.record.id,
+      summary: `Rotación de API Key para '${rotated.record.name}' (${rotated.record.keyPrefix}...).`,
+    })
+
+    return {
+      ...rotated.record,
+      apiKeySecret: rotated.plainSecret,
+    }
+  }
+
+  async deleteCustomIntegration(ctx: TenantContext, id: string) {
+    const existing = await this.getCustomIntegration(ctx, id)
+    const deleted = await this.repo.deleteCustomApiKey(ctx.organizationId, id)
+    if (!deleted) throw new AppError(404, 'RESOURCE_NOT_FOUND', 'Integración personalizada no encontrada.')
+
+    await this.auditRepo.append({
+      organizationId: ctx.organizationId,
+      category: 'security',
+      operation: 'delete',
+      actorName: ctx.actorName,
+      entityType: 'Integración Personalizada',
+      entityId: existing.id,
+      summary: `Eliminación de integración personalizada '${existing.name}' (${existing.keyPrefix}...).`,
+    })
+  }
+
+  async testCustomIntegrationEndpoint(
+    ctx: TenantContext,
+    id: string,
+    input: {
+      moduleName: string
+      sectionName: string
+      method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
+      payload?: unknown
+    }
+  ) {
+    const integration = await this.getCustomIntegration(ctx, id)
+    const role = await this.repo.findRoleById(ctx.organizationId, integration.roleId)
+
+    const LEVEL_RANK: Record<SectionAccessLevel, number> = {
+      none: 0,
+      view: 1,
+      create: 2,
+      edit: 3,
+      full: 4,
+    }
+    const METHOD_TO_LEVEL: Record<'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', SectionAccessLevel> = {
+      GET: 'view',
+      POST: 'create',
+      PUT: 'edit',
+      PATCH: 'edit',
+      DELETE: 'full',
+    }
+
+    const requiredLevel = METHOD_TO_LEVEL[input.method]
+    const grantedLevel: SectionAccessLevel =
+      role?.builtInKey === 'admin'
+        ? 'full'
+        : role?.sectionPermissions?.[input.moduleName]?.[input.sectionName] || 'none'
+
+    const startedAt = Date.now()
+    const slugSection = input.sectionName
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+    const slugModule = input.moduleName
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+    const endpoint = `/api/v1/${slugModule}/${slugSection}`
+
+    let statusCode: number
+    let summary: string
+    let responseBody: Record<string, unknown>
+
+    if (integration.status === 'revoked') {
+      statusCode = 401
+      summary = '401 Unauthorized · API Key revocada'
+      responseBody = {
+        ok: false,
+        error: {
+          code: 'UNAUTHORIZED',
+          message: `La API Key '${integration.name}' está revocada. Rótala para reactivar el acceso.`,
+        },
+      }
+    } else if (integration.status === 'paused') {
+      statusCode = 403
+      summary = '403 Forbidden · Integración pausada'
+      responseBody = {
+        ok: false,
+        error: {
+          code: 'RBAC_FORBIDDEN',
+          message: `La integración '${integration.name}' está en estado paused y no acepta peticiones.`,
+        },
+      }
+    } else if (!role || LEVEL_RANK[grantedLevel] < LEVEL_RANK[requiredLevel]) {
+      statusCode = 403
+      summary = `403 Forbidden · Sin permiso '${requiredLevel}' en ${input.moduleName} > ${input.sectionName}`
+      responseBody = {
+        ok: false,
+        error: {
+          code: 'RBAC_FORBIDDEN',
+          message: `El rol '${role?.name || integration.roleId}' tiene nivel '${grantedLevel}' y requiere '${requiredLevel}' para ${input.method} ${endpoint}.`,
+        },
+      }
+    } else {
+      statusCode = input.method === 'POST' ? 201 : 200
+      summary = `${statusCode} OK · Acceso autorizado (${grantedLevel}) en ${input.moduleName} > ${input.sectionName}`
+      responseBody = {
+        ok: true,
+        status: statusCode,
+        integration: integration.name,
+        role: role.name,
+        permissionGranted: grantedLevel,
+        endpoint,
+        method: input.method,
+        simulatedAt: new Date().toISOString(),
+        echoPayload: input.payload ?? null,
+      }
+    }
+
+    const latencyMs = Math.max(8, Date.now() - startedAt + 14)
+    const logEntry = {
+      id: `ext-log-${crypto.randomBytes(4).toString('hex')}`,
+      timestamp: new Date().toISOString(),
+      method: input.method,
+      endpoint,
+      module: input.moduleName,
+      section: input.sectionName,
+      statusCode,
+      latencyMs,
+      summary,
+      source: 'simulator',
+    }
+
+    const updatedIntegration = await this.repo.appendCustomApiKeyLog(
+      ctx.organizationId,
+      id,
+      logEntry,
+      true
+    )
+
+    await this.auditRepo.append({
+      organizationId: ctx.organizationId,
+      category: 'security',
+      operation: 'read',
+      actorName: ctx.actorName,
+      entityType: 'Prueba Endpoint API',
+      entityId: integration.id,
+      summary: `${input.method} ${endpoint} desde '${integration.name}' -> HTTP ${statusCode}.`,
+    })
+
+    return {
+      statusCode,
+      latencyMs,
+      body: responseBody,
+      log: logEntry,
+      integration: updatedIntegration || integration,
+    }
+  }
+
+  async clearIntegrationLogs(ctx: TenantContext, integrationId: string | 'all') {
+    if (integrationId !== 'all') {
+      const [custom, commercial] = await Promise.all([
+        this.repo.findApiKeyById(ctx.organizationId, integrationId),
+        this.repo.findCommercialIntegrationById(ctx.organizationId, integrationId),
+      ])
+      if (!custom && !commercial) {
+        throw new AppError(404, 'RESOURCE_NOT_FOUND', 'Integración no encontrada.')
+      }
+    }
+
+    await this.repo.clearIntegrationLogs(ctx.organizationId, integrationId)
+
+    await this.auditRepo.append({
+      organizationId: ctx.organizationId,
+      category: 'settings',
+      operation: 'update',
+      actorName: ctx.actorName,
+      entityType: 'Bitácora de Integraciones',
+      entityId: integrationId === 'all' ? ctx.organizationId : integrationId,
+      summary:
+        integrationId === 'all'
+          ? 'Limpieza de logs de todas las integraciones.'
+          : `Limpieza de logs de integración '${integrationId}'.`,
+    })
   }
 
   // --- Support Tickets ---

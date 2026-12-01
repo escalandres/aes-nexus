@@ -6,6 +6,8 @@ import { signSessionToken } from '../middlewares/tenantAuth.ts'
 import { AuditRepository } from '../repositories/audit.repository.ts'
 import { AuthRepository } from '../repositories/auth.repository.ts'
 import type { RoleSectionPermissions, SectionAccessLevel, TenantContext } from '../types/common.ts'
+import { validateIpAllowlist } from '../utils/ipAllowlist.ts'
+import { assertSafeExternalUrl } from '../utils/urlSecurity.ts'
 
 const LEVEL_RANK: Record<SectionAccessLevel, number> = {
   none: 0,
@@ -199,18 +201,31 @@ export class AuthService {
     input: {
       name: string
       externalSystem: string
+      description?: string
       roleId: string
       environment: 'production' | 'sandbox'
+      status?: 'active' | 'paused' | 'revoked'
+      webhookCallbackUrl?: string
+      ipAllowlist?: string
       rateLimitPerMin?: number
       externalId?: string | null
     }
   ) {
+    const safeCallbackUrl = input.webhookCallbackUrl?.trim()
+      ? assertSafeExternalUrl(input.webhookCallbackUrl)
+      : ''
+    const safeIpAllowlist = validateIpAllowlist(input.ipAllowlist)
+
     const { record, plainSecret } = await this.authRepo.createExternalApiKey({
       organizationId: ctx.organizationId,
       name: input.name,
       externalSystem: input.externalSystem,
+      description: input.description,
       roleId: input.roleId,
       environment: input.environment,
+      status: input.status,
+      webhookCallbackUrl: safeCallbackUrl,
+      ipAllowlist: safeIpAllowlist,
       rateLimitPerMin: input.rateLimitPerMin ?? 120,
       externalId: input.externalId,
     })
@@ -230,17 +245,27 @@ export class AuthService {
 
     return {
       id: record.id,
+      organizationId: record.organizationId,
       name: record.name,
       externalSystem: record.externalSystem,
+      systemType: record.externalSystem,
+      description: record.description,
+      environment: record.environment,
       roleId: record.roleId,
       keyPrefix: record.keyPrefix,
       apiKeySecret: plainSecret,
       status: record.status,
+      webhookCallbackUrl: record.webhookCallbackUrl,
+      ipAllowlist: record.ipAllowlist,
       rateLimitPerMin: record.rateLimitPerMin,
+      requestsCount: record.requestsCount,
+      lastUsedAt: record.lastUsedAt,
+      recentLogs: record.recentLogs,
       externalId: record.externalId,
       externalSource: record.externalSource,
       externalSyncedAt: record.externalSyncedAt,
       createdAt: record.createdAt,
+      updatedAt: record.updatedAt,
     }
   }
 }

@@ -5,6 +5,7 @@ import { env } from '../config/env.ts'
 import { hashSecretSha256 } from '../db/storage.ts'
 import { AppError } from '../errors/AppError.ts'
 import { AuthRepository } from '../repositories/auth.repository.ts'
+import { isIpAllowed } from '../utils/ipAllowlist.ts'
 
 export interface JwtSessionPayload extends JwtPayload {
   sub: string
@@ -30,6 +31,20 @@ const PUBLIC_V1_ENDPOINTS = new Set<string>([
 ])
 
 const authRepo = new AuthRepository()
+const apiKeyRateWindows = new Map<string, number[]>()
+
+function checkAndRecordRateLimit(apiKeyId: string, limitPerMin: number): boolean {
+  const now = Date.now()
+  const cutoff = now - 60_000
+  const recent = (apiKeyRateWindows.get(apiKeyId) || []).filter((ts) => ts > cutoff)
+  if (recent.length >= limitPerMin) {
+    apiKeyRateWindows.set(apiKeyId, recent)
+    return false
+  }
+  recent.push(now)
+  apiKeyRateWindows.set(apiKeyId, recent)
+  return true
+}
 
 export function isValidUuid(value: string): boolean {
   return UUID_REGEX.test(value)
@@ -133,7 +148,7 @@ export function extractValidatedOrganizationId(req: Request): string {
 
 export async function authenticateJwtAndTenantMiddleware(
   req: Request,
-  _res: Response,
+  res: Response,
   next: NextFunction
 ): Promise<void> {
   try {
@@ -163,6 +178,42 @@ export async function authenticateJwtAndTenantMiddleware(
       if (!keyRec) {
         throw new AppError(401, 'UNAUTHORIZED', 'API Key inválida, pausada o revocada.')
       }
+
+      const clientIp = req.ip || req.socket?.remoteAddress || ''
+      if (!isIpAllowed(clientIp, keyRec.ipAllowlist)) {
+        throw new AppError(
+          403,
+          'RBAC_FORBIDDEN',
+          'La IP de origen no está autorizada en la lista de IPs permitidas de esta integración.'
+        )
+      }
+
+      if (!checkAndRecordRateLimit(keyRec.id, keyRec.rateLimitPerMin)) {
+        throw new AppError(
+          429,
+          'RATE_LIMIT_EXCEEDED',
+          `Límite de ${keyRec.rateLimitPerMin} peticiones por minuto excedido para esta integración.`
+        )
+      }
+
+      const startedAt = Date.now()
+      res.on('finish', () => {
+        const latencyMs = Math.max(1, Date.now() - startedAt)
+        const method = req.method.toUpperCase()
+        const normalizedMethod =
+          method === 'POST' || method === 'PUT' || method === 'DELETE' ? method : 'GET'
+        const logEntry = {
+          id: `extlog_${crypto.randomBytes(6).toString('hex')}`,
+          method: normalizedMethod,
+          resource: 'clientes',
+          endpoint: req.originalUrl || req.path,
+          statusCode: res.statusCode,
+          latencyMs,
+          summary: `${method} ${req.path} → HTTP ${res.statusCode}`,
+          timestampIso: new Date().toISOString(),
+        }
+        void authRepo.recordApiKeyUsage(orgId, keyRec.id, logEntry).catch(() => {})
+      })
 
       req.tenantContext = {
         organizationId: orgId,

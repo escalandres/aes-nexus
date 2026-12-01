@@ -18,6 +18,7 @@ import {
   type CategoryStockThresholdEntity,
   type CommercialIntegrationEntity,
   type CoreUserRecord,
+  type ExternalApiKeyRecord,
   type RoleDefinitionEntity,
   type SupportTicketEntity,
   type SupportTicketNoteEntity,
@@ -45,14 +46,23 @@ export interface PublicApiKeyView {
   organizationId: string
   name: string
   externalSystem: string
+  systemType: string
+  description: string
+  environment: 'production' | 'sandbox'
   roleId: string
   keyPrefix: string
   status: 'active' | 'paused' | 'revoked'
+  webhookCallbackUrl: string
+  ipAllowlist: string
   rateLimitPerMin: number
+  requestsCount: number
+  lastUsedAt: string | null
+  recentLogs: Array<Record<string, unknown>>
   externalId: string | null
   externalSource: string | null
   externalSyncedAt: string | null
   createdAt: string
+  updatedAt: string
 }
 
 export interface PublicCommercialIntegration {
@@ -119,14 +129,22 @@ interface PgApiKeyRow extends QueryResultRow {
   organization_id: string
   name: string
   system_type: string
+  description: string
+  environment: 'production' | 'sandbox'
   role_id: string
   api_key_prefix: string
   status: 'active' | 'paused' | 'revoked'
+  webhook_callback_url: string
+  ip_allowlist: string
   rate_limit_per_min: number
+  requests_count: string | number
+  last_used_at: Date | string | null
+  recent_logs: Array<Record<string, unknown>> | null
   external_id: string | null
   external_source: string | null
   external_synced_at: Date | string | null
   created_at: Date | string
+  updated_at?: Date | string | null
 }
 
 function maskKeyPreview(value: string): string {
@@ -298,6 +316,58 @@ function mapJsonCommercialIntegration(r: CommercialIntegrationEntity): PublicCom
     externalSyncedAt: r.externalSyncedAt,
     createdAt: r.createdAt,
     updatedAt: r.updatedAt,
+  }
+}
+
+function mapPgApiKeyRow(r: PgApiKeyRow): PublicApiKeyView {
+  return {
+    id: r.id,
+    organizationId: r.organization_id,
+    name: r.name,
+    externalSystem: r.system_type,
+    systemType: r.system_type,
+    description: r.description || '',
+    environment: r.environment === 'sandbox' ? 'sandbox' : 'production',
+    roleId: r.role_id,
+    keyPrefix: r.api_key_prefix,
+    status: r.status,
+    webhookCallbackUrl: r.webhook_callback_url || '',
+    ipAllowlist: r.ip_allowlist || '',
+    rateLimitPerMin: Number(r.rate_limit_per_min) || 120,
+    requestsCount: Number(r.requests_count) || 0,
+    lastUsedAt: toNullableIsoString(r.last_used_at),
+    recentLogs: Array.isArray(r.recent_logs) ? r.recent_logs : [],
+    externalId: r.external_id,
+    externalSource: r.external_source,
+    externalSyncedAt: toNullableIsoString(r.external_synced_at),
+    createdAt: toIsoString(r.created_at),
+    updatedAt: toIsoString(r.updated_at ?? r.created_at),
+  }
+}
+
+function mapJsonApiKey(k: ExternalApiKeyRecord): PublicApiKeyView {
+  return {
+    id: k.id,
+    organizationId: k.organizationId,
+    name: k.name,
+    externalSystem: k.externalSystem,
+    systemType: k.externalSystem,
+    description: k.description || '',
+    environment: k.environment === 'sandbox' ? 'sandbox' : 'production',
+    roleId: k.roleId,
+    keyPrefix: k.keyPrefix,
+    status: k.status,
+    webhookCallbackUrl: k.webhookCallbackUrl || '',
+    ipAllowlist: k.ipAllowlist || '',
+    rateLimitPerMin: Number(k.rateLimitPerMin) || 120,
+    requestsCount: Number(k.requestsCount) || 0,
+    lastUsedAt: k.lastUsedAt ?? null,
+    recentLogs: Array.isArray(k.recentLogs) ? k.recentLogs : [],
+    externalId: k.externalId,
+    externalSource: k.externalSource,
+    externalSyncedAt: k.externalSyncedAt,
+    createdAt: k.createdAt,
+    updatedAt: k.updatedAt || k.createdAt,
   }
 }
 
@@ -1254,46 +1324,429 @@ export class ConfiguracionRepository {
     if (isPostgresEnabled()) {
       const res = await queryPg<PgApiKeyRow>(
         `
-          SELECT id, organization_id, name, system_type, role_id, api_key_prefix,
-                 status, rate_limit_per_min, external_id, external_source, external_synced_at, created_at
+          SELECT id, organization_id, name, system_type, description, environment, role_id,
+                 api_key_prefix, status, webhook_callback_url, ip_allowlist,
+                 rate_limit_per_min, requests_count, last_used_at, recent_logs,
+                 external_id, external_source, external_synced_at, created_at, updated_at
           FROM cfg_external_integrations
           WHERE organization_id = $1
           ORDER BY created_at DESC
         `,
         [organizationId]
       )
-      return res.rows.map((r) => ({
-        id: r.id,
-        organizationId: r.organization_id,
-        name: r.name,
-        externalSystem: r.system_type,
-        roleId: r.role_id,
-        keyPrefix: r.api_key_prefix,
-        status: r.status,
-        rateLimitPerMin: r.rate_limit_per_min,
-        externalId: r.external_id,
-        externalSource: r.external_source,
-        externalSyncedAt: toNullableIsoString(r.external_synced_at),
-        createdAt: toIsoString(r.created_at),
-      }))
+      return res.rows.map(mapPgApiKeyRow)
     }
     const db = readDb()
     return db.apiKeys
       .filter((k) => k.organizationId === organizationId)
-      .map((k) => ({
-        id: k.id,
-        organizationId: k.organizationId,
-        name: k.name,
-        externalSystem: k.externalSystem,
-        roleId: k.roleId,
-        keyPrefix: k.keyPrefix,
-        status: k.status,
-        rateLimitPerMin: k.rateLimitPerMin,
-        externalId: k.externalId,
-        externalSource: k.externalSource,
-        externalSyncedAt: k.externalSyncedAt,
-        createdAt: k.createdAt,
-      }))
+      .map(mapJsonApiKey)
+  }
+
+  async findApiKeyById(organizationId: string, id: string): Promise<PublicApiKeyView | undefined> {
+    if (isPostgresEnabled()) {
+      const res = await queryPg<PgApiKeyRow>(
+        `
+          SELECT id, organization_id, name, system_type, description, environment, role_id,
+                 api_key_prefix, status, webhook_callback_url, ip_allowlist,
+                 rate_limit_per_min, requests_count, last_used_at, recent_logs,
+                 external_id, external_source, external_synced_at, created_at, updated_at
+          FROM cfg_external_integrations
+          WHERE organization_id = $1 AND id = $2
+          LIMIT 1
+        `,
+        [organizationId, id]
+      )
+      return res.rows[0] ? mapPgApiKeyRow(res.rows[0]) : undefined
+    }
+    const db = readDb()
+    const found = db.apiKeys.find((k) => k.organizationId === organizationId && k.id === id)
+    return found ? mapJsonApiKey(found) : undefined
+  }
+
+  async createCustomApiKey(
+    organizationId: string,
+    input: {
+      name: string
+      systemType: string
+      description?: string
+      environment: 'production' | 'sandbox'
+      status?: 'active' | 'paused' | 'revoked'
+      roleId: string
+      webhookCallbackUrl?: string
+      ipAllowlist?: string
+      rateLimitPerMin: number
+      externalId?: string | null
+      externalSource?: string | null
+    }
+  ): Promise<{ record: PublicApiKeyView; plainSecret: string }> {
+    const prefixTag = input.environment === 'production' ? 'live' : 'sbx'
+    const token = crypto.randomBytes(20).toString('hex')
+    const plainSecret = `nexus_${prefixTag}_${token}`
+    const keyPrefix = plainSecret.slice(0, 16)
+    const keyHash = hashSecretSha256(plainSecret)
+    const cleanName = input.name.trim().slice(0, 140)
+    const cleanSystem = input.systemType.trim().slice(0, 40)
+    const cleanDesc = (input.description || '').trim().slice(0, 400)
+    const status = input.status || 'active'
+    const cleanWebhook = (input.webhookCallbackUrl || '').trim().slice(0, 300)
+    const cleanIp = (input.ipAllowlist || '').trim().slice(0, 300)
+    const externalId = input.externalId?.trim() || null
+    const externalSource = externalId ? (input.externalSource?.trim() || cleanSystem.toLowerCase()) : null
+    const externalSyncedAt = externalId ? new Date().toISOString() : null
+
+    if (isPostgresEnabled()) {
+      const id = crypto.randomUUID()
+      const res = await queryPg<PgApiKeyRow>(
+        `
+          INSERT INTO cfg_external_integrations (
+            id, organization_id, name, system_type, description, environment, status,
+            role_id, api_key_prefix, api_key_hash, webhook_callback_url, ip_allowlist,
+            rate_limit_per_min, permissions, recent_logs,
+            external_id, external_source, external_synced_at
+          )
+          VALUES (
+            $1, $2, $3, $4, $5, $6, $7,
+            $8, $9, $10, $11, $12,
+            $13, '[]'::jsonb, '[]'::jsonb,
+            $14, $15, $16
+          )
+          RETURNING id, organization_id, name, system_type, description, environment, role_id,
+                    api_key_prefix, status, webhook_callback_url, ip_allowlist,
+                    rate_limit_per_min, requests_count, last_used_at, recent_logs,
+                    external_id, external_source, external_synced_at, created_at, updated_at
+        `,
+        [
+          id,
+          organizationId,
+          cleanName,
+          cleanSystem,
+          cleanDesc,
+          input.environment,
+          status,
+          input.roleId,
+          keyPrefix,
+          keyHash,
+          cleanWebhook,
+          cleanIp,
+          input.rateLimitPerMin,
+          externalId,
+          externalSource,
+          externalSyncedAt,
+        ]
+      )
+      return { record: mapPgApiKeyRow(res.rows[0]), plainSecret }
+    }
+
+    const db = readDb()
+    const now = new Date().toISOString()
+    const entity: ExternalApiKeyRecord = {
+      id: crypto.randomUUID(),
+      organizationId,
+      name: cleanName,
+      externalSystem: cleanSystem,
+      description: cleanDesc,
+      environment: input.environment,
+      roleId: input.roleId,
+      keyPrefix,
+      keyHash,
+      status,
+      webhookCallbackUrl: cleanWebhook,
+      ipAllowlist: cleanIp,
+      rateLimitPerMin: input.rateLimitPerMin,
+      requestsCount: 0,
+      lastUsedAt: null,
+      recentLogs: [],
+      externalId,
+      externalSource,
+      externalSyncedAt,
+      createdAt: now,
+      updatedAt: now,
+    }
+    db.apiKeys.unshift(entity)
+    persistDb(db)
+    return { record: mapJsonApiKey(entity), plainSecret }
+  }
+
+  async updateCustomApiKey(
+    organizationId: string,
+    id: string,
+    patch: {
+      name?: string
+      systemType?: string
+      description?: string
+      environment?: 'production' | 'sandbox'
+      status?: 'active' | 'paused' | 'revoked'
+      roleId?: string
+      webhookCallbackUrl?: string
+      ipAllowlist?: string
+      rateLimitPerMin?: number
+    }
+  ): Promise<PublicApiKeyView | undefined> {
+    if (isPostgresEnabled()) {
+      const existingRes = await queryPg<PgApiKeyRow>(
+        `
+          SELECT id, organization_id, name, system_type, description, environment, role_id,
+                 api_key_prefix, status, webhook_callback_url, ip_allowlist,
+                 rate_limit_per_min, requests_count, last_used_at, recent_logs,
+                 external_id, external_source, external_synced_at, created_at, updated_at
+          FROM cfg_external_integrations
+          WHERE organization_id = $1 AND id = $2
+          LIMIT 1
+        `,
+        [organizationId, id]
+      )
+      const existing = existingRes.rows[0]
+      if (!existing) return undefined
+
+      const res = await queryPg<PgApiKeyRow>(
+        `
+          UPDATE cfg_external_integrations
+          SET name = $3,
+              system_type = $4,
+              description = $5,
+              environment = $6,
+              status = $7,
+              role_id = $8,
+              webhook_callback_url = $9,
+              ip_allowlist = $10,
+              rate_limit_per_min = $11,
+              updated_at = NOW()
+          WHERE organization_id = $1 AND id = $2
+          RETURNING id, organization_id, name, system_type, description, environment, role_id,
+                    api_key_prefix, status, webhook_callback_url, ip_allowlist,
+                    rate_limit_per_min, requests_count, last_used_at, recent_logs,
+                    external_id, external_source, external_synced_at, created_at, updated_at
+        `,
+        [
+          organizationId,
+          id,
+          patch.name !== undefined ? patch.name.trim().slice(0, 140) : existing.name,
+          patch.systemType !== undefined ? patch.systemType.trim().slice(0, 40) : existing.system_type,
+          patch.description !== undefined ? patch.description.trim().slice(0, 400) : existing.description,
+          patch.environment ?? existing.environment,
+          patch.status ?? existing.status,
+          patch.roleId ?? existing.role_id,
+          patch.webhookCallbackUrl !== undefined
+            ? patch.webhookCallbackUrl.trim().slice(0, 300)
+            : existing.webhook_callback_url,
+          patch.ipAllowlist !== undefined ? patch.ipAllowlist.trim().slice(0, 300) : existing.ip_allowlist,
+          patch.rateLimitPerMin ?? existing.rate_limit_per_min,
+        ]
+      )
+      return res.rows[0] ? mapPgApiKeyRow(res.rows[0]) : undefined
+    }
+
+    const db = readDb()
+    const idx = db.apiKeys.findIndex((k) => k.organizationId === organizationId && k.id === id)
+    if (idx === -1) return undefined
+    const curr = db.apiKeys[idx]
+    const updated: ExternalApiKeyRecord = {
+      ...curr,
+      name: patch.name !== undefined ? patch.name.trim().slice(0, 140) : curr.name,
+      externalSystem: patch.systemType !== undefined ? patch.systemType.trim().slice(0, 40) : curr.externalSystem,
+      description: patch.description !== undefined ? patch.description.trim().slice(0, 400) : curr.description,
+      environment: patch.environment ?? curr.environment,
+      status: patch.status ?? curr.status,
+      roleId: patch.roleId ?? curr.roleId,
+      webhookCallbackUrl:
+        patch.webhookCallbackUrl !== undefined
+          ? patch.webhookCallbackUrl.trim().slice(0, 300)
+          : curr.webhookCallbackUrl,
+      ipAllowlist: patch.ipAllowlist !== undefined ? patch.ipAllowlist.trim().slice(0, 300) : curr.ipAllowlist,
+      rateLimitPerMin: patch.rateLimitPerMin ?? curr.rateLimitPerMin,
+      updatedAt: new Date().toISOString(),
+    }
+    db.apiKeys[idx] = updated
+    persistDb(db)
+    return mapJsonApiKey(updated)
+  }
+
+  async rotateCustomApiKey(
+    organizationId: string,
+    id: string
+  ): Promise<{ record: PublicApiKeyView; plainSecret: string } | undefined> {
+    const existing = await this.findApiKeyById(organizationId, id)
+    if (!existing) return undefined
+
+    const prefixTag = existing.environment === 'production' ? 'live' : 'sbx'
+    const token = crypto.randomBytes(20).toString('hex')
+    const plainSecret = `nexus_${prefixTag}_${token}`
+    const keyPrefix = plainSecret.slice(0, 16)
+    const keyHash = hashSecretSha256(plainSecret)
+    const nextStatus: 'active' | 'paused' | 'revoked' =
+      existing.status === 'revoked' ? 'active' : existing.status
+
+    if (isPostgresEnabled()) {
+      const res = await queryPg<PgApiKeyRow>(
+        `
+          UPDATE cfg_external_integrations
+          SET api_key_prefix = $3,
+              api_key_hash = $4,
+              status = $5,
+              updated_at = NOW()
+          WHERE organization_id = $1 AND id = $2
+          RETURNING id, organization_id, name, system_type, description, environment, role_id,
+                    api_key_prefix, status, webhook_callback_url, ip_allowlist,
+                    rate_limit_per_min, requests_count, last_used_at, recent_logs,
+                    external_id, external_source, external_synced_at, created_at, updated_at
+        `,
+        [organizationId, id, keyPrefix, keyHash, nextStatus]
+      )
+      return res.rows[0] ? { record: mapPgApiKeyRow(res.rows[0]), plainSecret } : undefined
+    }
+
+    const db = readDb()
+    const idx = db.apiKeys.findIndex((k) => k.organizationId === organizationId && k.id === id)
+    if (idx === -1) return undefined
+    const updated: ExternalApiKeyRecord = {
+      ...db.apiKeys[idx],
+      keyPrefix,
+      keyHash,
+      status: nextStatus,
+      updatedAt: new Date().toISOString(),
+    }
+    db.apiKeys[idx] = updated
+    persistDb(db)
+    return { record: mapJsonApiKey(updated), plainSecret }
+  }
+
+  async deleteCustomApiKey(organizationId: string, id: string): Promise<boolean> {
+    if (isPostgresEnabled()) {
+      const res = await queryPg(
+        `DELETE FROM cfg_external_integrations WHERE organization_id = $1 AND id = $2`,
+        [organizationId, id]
+      )
+      return (res.rowCount ?? 0) > 0
+    }
+    const db = readDb()
+    const before = db.apiKeys.length
+    db.apiKeys = db.apiKeys.filter((k) => !(k.organizationId === organizationId && k.id === id))
+    if (db.apiKeys.length === before) return false
+    persistDb(db)
+    return true
+  }
+
+  async appendCustomApiKeyLog(
+    organizationId: string,
+    id: string,
+    logEntry: Record<string, unknown>,
+    incrementCount = true
+  ): Promise<PublicApiKeyView | undefined> {
+    const now = new Date().toISOString()
+    if (isPostgresEnabled()) {
+      const res = await queryPg<PgApiKeyRow>(
+        `
+          UPDATE cfg_external_integrations
+          SET requests_count = requests_count + $4,
+              last_used_at = NOW(),
+              recent_logs = (
+                SELECT COALESCE(jsonb_agg(item), '[]'::jsonb)
+                FROM (
+                  SELECT item
+                  FROM jsonb_array_elements(jsonb_build_array($3::jsonb) || COALESCE(recent_logs, '[]'::jsonb)) AS item
+                  LIMIT 25
+                ) sub
+              ),
+              updated_at = NOW()
+          WHERE organization_id = $1 AND id = $2
+          RETURNING id, organization_id, name, system_type, description, environment, role_id,
+                    api_key_prefix, status, webhook_callback_url, ip_allowlist,
+                    rate_limit_per_min, requests_count, last_used_at, recent_logs,
+                    external_id, external_source, external_synced_at, created_at, updated_at
+        `,
+        [organizationId, id, JSON.stringify(logEntry), incrementCount ? 1 : 0]
+      )
+      return res.rows[0] ? mapPgApiKeyRow(res.rows[0]) : undefined
+    }
+
+    const db = readDb()
+    const idx = db.apiKeys.findIndex((k) => k.organizationId === organizationId && k.id === id)
+    if (idx === -1) return undefined
+    const curr = db.apiKeys[idx]
+    const prevLogs = Array.isArray(curr.recentLogs) ? curr.recentLogs : []
+    const updated: ExternalApiKeyRecord = {
+      ...curr,
+      requestsCount: (curr.requestsCount ?? 0) + (incrementCount ? 1 : 0),
+      lastUsedAt: now,
+      recentLogs: [logEntry, ...prevLogs].slice(0, 25),
+      updatedAt: now,
+    }
+    db.apiKeys[idx] = updated
+    persistDb(db)
+    return mapJsonApiKey(updated)
+  }
+
+  async clearIntegrationLogs(organizationId: string, integrationId: string | 'all'): Promise<void> {
+    if (integrationId === 'all') {
+      if (isPostgresEnabled()) {
+        await queryPg(
+          `UPDATE cfg_external_integrations SET recent_logs = '[]'::jsonb, updated_at = NOW() WHERE organization_id = $1`,
+          [organizationId]
+        )
+      } else {
+        const db = readDb()
+        const now = new Date().toISOString()
+        db.apiKeys = db.apiKeys.map((k) =>
+          k.organizationId === organizationId ? { ...k, recentLogs: [], updatedAt: now } : k
+        )
+        persistDb(db)
+      }
+
+      const prisma = await getPrismaClientReady()
+      if (prisma) {
+        await prisma.commercialIntegration.updateMany({
+          where: { organizationId, deletedAt: null },
+          data: { recentLogs: [] },
+        })
+      } else {
+        const db = readDb()
+        const now = new Date().toISOString()
+        db.commercialIntegrations = db.commercialIntegrations.map((c) =>
+          c.organizationId === organizationId && !c.deletedAt
+            ? { ...c, recentLogs: [], updatedAt: now }
+            : c
+        )
+        persistDb(db)
+      }
+      return
+    }
+
+    if (isPostgresEnabled()) {
+      await queryPg(
+        `UPDATE cfg_external_integrations SET recent_logs = '[]'::jsonb, updated_at = NOW() WHERE organization_id = $1 AND id = $2`,
+        [organizationId, integrationId]
+      )
+    } else {
+      const db = readDb()
+      const idx = db.apiKeys.findIndex(
+        (k) => k.organizationId === organizationId && k.id === integrationId
+      )
+      if (idx !== -1) {
+        db.apiKeys[idx] = { ...db.apiKeys[idx], recentLogs: [], updatedAt: new Date().toISOString() }
+        persistDb(db)
+      }
+    }
+
+    const prisma = await getPrismaClientReady()
+    if (prisma) {
+      await prisma.commercialIntegration.updateMany({
+        where: { organizationId, id: integrationId, deletedAt: null },
+        data: { recentLogs: [] },
+      })
+    } else {
+      const db = readDb()
+      const idx = db.commercialIntegrations.findIndex(
+        (c) => c.organizationId === organizationId && c.id === integrationId && !c.deletedAt
+      )
+      if (idx !== -1) {
+        db.commercialIntegrations[idx] = {
+          ...db.commercialIntegrations[idx],
+          recentLogs: [],
+          updatedAt: new Date().toISOString(),
+        }
+        persistDb(db)
+      }
+    }
   }
 
   async updateApiKeyStatus(
@@ -1307,49 +1760,21 @@ export class ConfiguracionRepository {
           UPDATE cfg_external_integrations
           SET status = $3, updated_at = NOW()
           WHERE organization_id = $1 AND id = $2
-          RETURNING id, organization_id, name, system_type, role_id, api_key_prefix,
-                    status, rate_limit_per_min, external_id, external_source, external_synced_at, created_at
+          RETURNING id, organization_id, name, system_type, description, environment, role_id,
+                    api_key_prefix, status, webhook_callback_url, ip_allowlist,
+                    rate_limit_per_min, requests_count, last_used_at, recent_logs,
+                    external_id, external_source, external_synced_at, created_at, updated_at
         `,
         [organizationId, id, status]
       )
-      const r = res.rows[0]
-      return r
-        ? {
-            id: r.id,
-            organizationId: r.organization_id,
-            name: r.name,
-            externalSystem: r.system_type,
-            roleId: r.role_id,
-            keyPrefix: r.api_key_prefix,
-            status: r.status,
-            rateLimitPerMin: r.rate_limit_per_min,
-            externalId: r.external_id,
-            externalSource: r.external_source,
-            externalSyncedAt: toNullableIsoString(r.external_synced_at),
-            createdAt: toIsoString(r.created_at),
-          }
-        : undefined
+      return res.rows[0] ? mapPgApiKeyRow(res.rows[0]) : undefined
     }
     const db = readDb()
     const idx = db.apiKeys.findIndex((k) => k.organizationId === organizationId && k.id === id)
     if (idx === -1) return undefined
-    db.apiKeys[idx] = { ...db.apiKeys[idx], status }
+    db.apiKeys[idx] = { ...db.apiKeys[idx], status, updatedAt: new Date().toISOString() }
     persistDb(db)
-    const k = db.apiKeys[idx]
-    return {
-      id: k.id,
-      organizationId: k.organizationId,
-      name: k.name,
-      externalSystem: k.externalSystem,
-      roleId: k.roleId,
-      keyPrefix: k.keyPrefix,
-      status: k.status,
-      rateLimitPerMin: k.rateLimitPerMin,
-      externalId: k.externalId,
-      externalSource: k.externalSource,
-      externalSyncedAt: k.externalSyncedAt,
-      createdAt: k.createdAt,
-    }
+    return mapJsonApiKey(db.apiKeys[idx])
   }
 
   // --------------------------------------------------------------------------

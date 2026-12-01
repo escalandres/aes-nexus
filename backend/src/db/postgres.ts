@@ -63,7 +63,7 @@ function resolveSslForTarget(
 
 function hasDiscretePgConfig(): boolean {
   return Boolean(
-    env.pg.host.length > 1 &&
+    env.pg.host.length > 0 &&
       env.pg.database.length > 0 &&
       env.pg.user.length > 0 &&
       env.pg.password.length > 0
@@ -122,8 +122,14 @@ export function resolvePostgresTarget(): ResolvedPgTarget | null {
   if (isValidPostgresUrl(env.databaseUrl)) {
     const parsed = new URL(env.databaseUrl)
     const urlSslMode = parsed.searchParams.get('sslmode')?.toLowerCase() || ''
+    const effectiveSslMode = env.pg.sslMode || urlSslMode
+    const requiresTls =
+      effectiveSslMode === 'require' ||
+      effectiveSslMode === 'verify-ca' ||
+      effectiveSslMode === 'verify-full'
     const isDocker =
-      (isLocalOrDockerHost(parsed.hostname) || urlSslMode === 'disable' || env.pg.sslMode === 'disable') &&
+      !requiresTls &&
+      (isLocalOrDockerHost(parsed.hostname) || effectiveSslMode === 'disable') &&
       !parsed.hostname.includes('neon.tech')
     const mode: 'neon-postgres' | 'docker-postgres' = isDocker ? 'docker-postgres' : 'neon-postgres'
     return {
@@ -142,7 +148,12 @@ export function resolvePostgresTarget(): ResolvedPgTarget | null {
   }
 
   if (hasDiscretePgConfig()) {
+    const requiresTls =
+      env.pg.sslMode === 'require' ||
+      env.pg.sslMode === 'verify-ca' ||
+      env.pg.sslMode === 'verify-full'
     const isDocker =
+      !requiresTls &&
       (isLocalOrDockerHost(env.pg.host) || env.pg.sslMode === 'disable') &&
       !env.pg.host.includes('neon.tech')
     const mode: 'neon-postgres' | 'docker-postgres' = isDocker ? 'docker-postgres' : 'neon-postgres'
@@ -217,6 +228,8 @@ async function runIdempotentSchemaEnhancements(client: PoolClient): Promise<void
       ADD COLUMN IF NOT EXISTS external_synced_at TIMESTAMPTZ NULL;
 
     ALTER TABLE cfg_external_integrations
+      ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      ADD COLUMN IF NOT EXISTS recent_logs JSONB NOT NULL DEFAULT '[]'::jsonb,
       ADD COLUMN IF NOT EXISTS external_id VARCHAR(120) NULL,
       ADD COLUMN IF NOT EXISTS external_source VARCHAR(80) NULL,
       ADD COLUMN IF NOT EXISTS external_synced_at TIMESTAMPTZ NULL;
@@ -689,4 +702,13 @@ export async function checkDatabaseHealth(): Promise<{ mode: DbConnectionMode; o
     }
   }
   return { mode: 'local-store', ok: true }
+}
+
+export async function closePgPool(): Promise<void> {
+  schemaReadyPromise = null
+  if (pgPool) {
+    const poolToClose = pgPool
+    pgPool = null
+    await poolToClose.end().catch(() => {})
+  }
 }

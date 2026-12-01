@@ -1,8 +1,10 @@
 import express from 'express'
+import { ipKeyGenerator, rateLimit } from 'express-rate-limit'
 import { env } from './config/env.ts'
 import { AppError } from './errors/AppError.ts'
 import { errorHandlerMiddleware } from './middlewares/errorHandler.ts'
 import { requestContextMiddleware } from './middlewares/requestContext.ts'
+import { normalizeClientIp } from './utils/ipAllowlist.ts'
 import { adminRouter } from './routes/admin.routes.ts'
 import { authRouter } from './routes/auth.routes.ts'
 import { compraRouter } from './routes/compra.routes.ts'
@@ -22,6 +24,48 @@ import { salesRouter } from './routes/sales.routes.ts'
 import { searchRouter } from './routes/search.routes.ts'
 import { soporteRouter } from './routes/soporte.routes.ts'
 
+function resolveRateLimitIp(req: express.Request): string {
+  const normalized = normalizeClientIp(req.ip || req.socket.remoteAddress) || '127.0.0.1'
+  return ipKeyGenerator(normalized)
+}
+
+const apiRateLimiter = rateLimit({
+  windowMs: env.rateLimitWindowMs,
+  limit: env.rateLimitMax,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  keyGenerator: (req) => `api:${resolveRateLimitIp(req)}`,
+  skip: (req) =>
+    req.method === 'OPTIONS' || req.path === '/health' || req.path === '/v1/health',
+  handler: (_req, _res, next) => {
+    next(
+      new AppError(
+        429,
+        'RATE_LIMIT_EXCEEDED',
+        'Se excedió el límite de solicitudes permitidas a la API. Intenta de nuevo más tarde.'
+      )
+    )
+  },
+})
+
+const authRateLimiter = rateLimit({
+  windowMs: env.rateLimitWindowMs,
+  limit: env.authRateLimitMax,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  keyGenerator: (req) => `auth:${resolveRateLimitIp(req)}`,
+  skip: (req) => req.method !== 'POST',
+  handler: (_req, _res, next) => {
+    next(
+      new AppError(
+        429,
+        'RATE_LIMIT_EXCEEDED',
+        'Demasiados intentos de autenticación desde esta dirección IP. Espera unos minutos antes de reintentar.'
+      )
+    )
+  },
+})
+
 function applyCommonApiMiddlewares(router: express.Router) {
   router.use(requestContextMiddleware)
 
@@ -36,6 +80,7 @@ function applyCommonApiMiddlewares(router: express.Router) {
       res.setHeader('Access-Control-Allow-Origin', origin)
       res.setHeader('Vary', 'Origin')
       res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-Organization-Id, X-External-System, Idempotency-Key, X-Request-Id')
+      res.setHeader('Access-Control-Expose-Headers', 'RateLimit, RateLimit-Policy, Retry-After')
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS')
       if (req.method === 'OPTIONS') {
         res.status(204).send()
@@ -47,11 +92,14 @@ function applyCommonApiMiddlewares(router: express.Router) {
     next()
   })
 
+  router.use(apiRateLimiter)
   router.use(express.json({ limit: '2mb' }))
 }
 
 function mountV1Routes(router: express.Router) {
   router.use('/health', healthRouter)
+  router.use('/auth/login', authRateLimiter)
+  router.use('/auth/bootstrap-admin', authRateLimiter)
   router.use('/auth', authRouter)
   router.use('/integrations', integrationsRouter)
   router.use('/crm', crmRouter)

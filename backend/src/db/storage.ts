@@ -56,15 +56,23 @@ export interface ExternalApiKeyRecord {
   organizationId: string
   name: string
   externalSystem: string
+  description: string
+  environment: 'production' | 'sandbox'
   roleId: string
   keyPrefix: string
   keyHash: string
   status: 'active' | 'paused' | 'revoked'
+  webhookCallbackUrl: string
+  ipAllowlist: string
   rateLimitPerMin: number
+  requestsCount: number
+  lastUsedAt: string | null
+  recentLogs: Array<Record<string, unknown>>
   externalId: string | null
   externalSource: string | null
   externalSyncedAt: string | null
   createdAt: string
+  updatedAt: string
 }
 
 export interface RoleDefinitionEntity extends TenantScopedEntity {

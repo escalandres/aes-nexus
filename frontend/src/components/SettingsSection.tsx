@@ -143,6 +143,25 @@ import {
   canDeleteInSection,
   canEditInSection,
 } from '../data/accessControl'
+import {
+  clearIntegrationLogsApi,
+  createCommercialIntegrationApi,
+  createCustomIntegrationApi,
+  deleteCommercialIntegrationApi,
+  deleteCustomIntegrationApi,
+  deleteRoleApi,
+  fetchIntegrationsApi,
+  fetchRolesApi,
+  isApiAuthenticated,
+  isUuid,
+  rotateCustomIntegrationKeyApi,
+  saveRoleApi,
+  syncCommercialIntegrationApi,
+  testCustomIntegrationApi,
+  updateCommercialIntegrationApi,
+  updateCustomIntegrationApi,
+  updateCustomIntegrationStatusApi,
+} from '../services/erpApiService'
 
 export interface GeneralSettings {
   workspaceName: string
@@ -527,6 +546,7 @@ export function SettingsSection({
   const [extSearch, setExtSearch] = useState('')
   const [extStatusFilter, setExtStatusFilter] = useState<'all' | 'active' | 'paused' | 'revoked'>('all')
   const [revealedKeyId, setRevealedKeyId] = useState<string | null>(null)
+  const [issuedSecretsById, setIssuedSecretsById] = useState<Record<string, string>>({})
   const [newlyIssuedKeyBanner, setNewlyIssuedKeyBanner] = useState<{
     integrationId: string
     integrationName: string
@@ -609,7 +629,7 @@ export function SettingsSection({
   const [simSection, setSimSection] = useState<string>('Clientes')
   const [simPayload, setSimPayload] = useState('')
   const [simResult, setSimResult] = useState<{
-    statusCode: 200 | 201 | 401 | 403
+    statusCode: number
     latencyMs: number
     body: string
   } | null>(null)
@@ -1772,6 +1792,15 @@ export function SettingsSection({
         : r
     )
     persistRoleDefinitions(updated)
+    if (isApiAuthenticated()) {
+      const updatedRoleObj = updated.find((r) => r.id === editingRole.id)
+      if (updatedRoleObj) {
+        void saveRoleApi(updatedRoleObj, true).catch((err) => {
+          const msg = err instanceof Error ? err.message : 'Error al sincronizar rol con el servidor'
+          toast.error(msg, 'Roles y permisos')
+        })
+      }
+    }
     const syncedIntegs = externalIntegrations.map((ext) =>
       ext.roleId === editingRole.id
         ? { ...ext, permissions: deriveLegacyCrudSummaryFromRole(cleanPerms) }
@@ -1849,6 +1878,12 @@ export function SettingsSection({
     }
     const updated = [...roleDefinitions, created]
     persistRoleDefinitions(updated)
+    if (isApiAuthenticated()) {
+      void saveRoleApi(created, false).catch((err) => {
+        const msg = err instanceof Error ? err.message : 'Error al guardar rol en el servidor'
+        toast.error(msg, 'Roles y permisos')
+      })
+    }
     recordAudit({
       category: 'users',
       action: t('settings.roles.createModal.createdTitle'),
@@ -1918,6 +1953,12 @@ export function SettingsSection({
       saveDefaultNewUserRole(fallbackRole.id)
     }
     persistRoleDefinitions(remaining)
+    if (isApiAuthenticated()) {
+      void deleteRoleApi(role.id).catch((err) => {
+        const msg = err instanceof Error ? err.message : 'Error al eliminar rol en el servidor'
+        toast.error(msg, 'Roles y permisos')
+      })
+    }
     const roleDisplay = getRoleCardTitle(role)
     recordAudit({
       category: 'users',
@@ -1998,13 +2039,75 @@ export function SettingsSection({
     )
   }
 
+  const sanitizeExternalForStorage = (items: ExternalIntegrationRecord[]) =>
+    isApiAuthenticated() ? items.map((item) => ({ ...item, apiKeySecret: '' })) : items
+
   const persistExternalIntegrations = (updated: ExternalIntegrationRecord[]) => {
     setExternalIntegrations(updated)
-    writeStoredJson(STORAGE_KEYS.externalIntegrations, updated)
+    writeStoredJson(STORAGE_KEYS.externalIntegrations, sanitizeExternalForStorage(updated))
     window.dispatchEvent(
       new CustomEvent(INTEGRATIONS_CHANGED_EVENT, { detail: { integrations: updated } })
     )
   }
+
+  useEffect(() => {
+    if (!isApiAuthenticated()) return
+    let cancelled = false
+    const hydrateIntegrations = async () => {
+      try {
+        const serverRoles = await fetchRolesApi()
+        if (cancelled) return
+        const effectiveRoles = serverRoles.length > 0 ? serverRoles : roleDefinitions
+        if (serverRoles.length > 0) {
+          persistRoleDefinitions(serverRoles)
+        }
+        const { commercialIntegrations: serverCommercial, customIntegrations: serverCustom } =
+          await fetchIntegrationsApi(effectiveRoles)
+        if (cancelled) return
+
+        setCommercialIntegrations(serverCommercial)
+        writeStoredJson(STORAGE_KEYS.commercialIntegrations, serverCommercial)
+        window.dispatchEvent(
+          new CustomEvent(COMMERCIAL_INTEGRATIONS_CHANGED_EVENT, {
+            detail: { commercialIntegrations: serverCommercial },
+          })
+        )
+
+        const hydratedCustom = serverCustom.map((rec) => ({
+          ...rec,
+          apiKeySecret: issuedSecretsById[rec.id] || '',
+        }))
+        setExternalIntegrations(hydratedCustom)
+        writeStoredJson(STORAGE_KEYS.externalIntegrations, sanitizeExternalForStorage(hydratedCustom))
+        window.dispatchEvent(
+          new CustomEvent(INTEGRATIONS_CHANGED_EVENT, { detail: { integrations: hydratedCustom } })
+        )
+
+        setCfgTargetId((prev) => {
+          if (prev !== '__new__' && hydratedCustom.some((c) => c.id === prev)) return prev
+          const first = hydratedCustom[0]
+          if (!first) return '__new__'
+          const validRoleId = effectiveRoles.some((r) => r.id === first.roleId)
+            ? first.roleId
+            : effectiveRoles[0]?.id || 'Ventas'
+          const roleObj = effectiveRoles.find((r) => r.id === validRoleId)
+          setCfgName(first.name)
+          setCfgSystemType(first.systemType)
+          setCfgRoleId(validRoleId)
+          setCfgPerms(cloneSectionPermissions(getRoleSectionPermissions(roleObj)))
+          return first.id
+        })
+      } catch (err) {
+        if (cancelled) return
+        const msg = err instanceof Error ? err.message : 'No se pudieron cargar las integraciones del servidor.'
+        toast.warning(msg, 'Integraciones')
+      }
+    }
+    void hydrateIntegrations()
+    return () => {
+      cancelled = true
+    }
+  }, [currentUserId, activeSetting])
 
   const mapModuleToLegacyResource = (moduleName: string): ExternalApiResource => {
     if (moduleName === 'CRM') return 'clientes'
@@ -2122,7 +2225,7 @@ export function SettingsSection({
     setExtModalOpen(true)
   }
 
-  const commitIntegrationAndRoleToGlobal = (params: {
+  const commitIntegrationAndRoleToGlobal = async (params: {
     targetIntegrationId: string | null
     name: string
     systemType: ExternalSystemType
@@ -2136,7 +2239,7 @@ export function SettingsSection({
     roleId: RoleKey
     newRoleName: string
     perms: RoleSectionPermissions
-  }): { ok: boolean; savedIntegrationId?: string; savedRoleId?: RoleKey } => {
+  }): Promise<{ ok: boolean; savedIntegrationId?: string; savedRoleId?: RoleKey }> => {
     const cleanName = params.name.trim()
     if (!cleanName) {
       toast.warning(
@@ -2149,8 +2252,9 @@ export function SettingsSection({
     let nextRolesList = roleDefinitions
     let resolvedRole: RoleDefinition | undefined
     let effectivePerms: RoleSectionPermissions = cloneSectionPermissions(params.perms)
+    const isCreatingRole = params.roleMode === 'newRole'
 
-    if (params.roleMode === 'newRole') {
+    if (isCreatingRole) {
       const cleanRoleName = params.newRoleName.trim() || `API · ${cleanName}`
       const normalized = cleanRoleName.toLowerCase()
       const duplicate = roleDefinitions.some(
@@ -2216,14 +2320,136 @@ export function SettingsSection({
       }
     }
 
-    persistRoleDefinitions(nextRolesList)
-
     const enabledCount = getEnabledSectionEntries(effectivePerms).length
     const derivedLegacyPerms = deriveLegacyCrudSummaryFromRole(effectivePerms)
+    let resolvedRoleId = resolvedRole?.id || params.roleId
     const roleDisplay = resolvedRole ? getRoleCardTitle(resolvedRole) : params.roleId
-    const resolvedRoleId = resolvedRole?.id || params.roleId
     const cleanRate = Math.min(5000, Math.max(10, Number(params.rateLimitPerMin) || 120))
     const nowIso = new Date().toISOString()
+
+    if (isApiAuthenticated()) {
+      try {
+        if (resolvedRole && (isCreatingRole || !isGeneralAdminRole(resolvedRole))) {
+          const savedRole = await saveRoleApi(resolvedRole, !isCreatingRole)
+          resolvedRole = savedRole
+          resolvedRoleId = savedRole.id
+          nextRolesList = isCreatingRole
+            ? [savedRole, ...roleDefinitions]
+            : roleDefinitions.map((r) => (r.id === savedRole.id ? savedRole : r))
+        }
+        persistRoleDefinitions(nextRolesList)
+
+        const resolvedDescription =
+          params.description.trim() ||
+          (params.targetIntegrationId
+            ? `Integración API vinculada al rol ${roleDisplay}`
+            : `Acceso API externo (${params.systemType}) gobernado por el rol ${roleDisplay}.`)
+
+        if (params.targetIntegrationId && isUuid(params.targetIntegrationId)) {
+          const savedRec = await updateCustomIntegrationApi(
+            params.targetIntegrationId,
+            {
+              name: cleanName,
+              systemType: params.systemType,
+              description: resolvedDescription,
+              environment: params.environment,
+              status: params.status,
+              roleId: resolvedRoleId,
+              webhookCallbackUrl: params.webhookCallbackUrl.trim(),
+              ipAllowlist: params.ipAllowlist.trim(),
+              rateLimitPerMin: cleanRate,
+            },
+            nextRolesList
+          )
+          const updatedIntegs = externalIntegrations.map((rec) => {
+            if (rec.id === params.targetIntegrationId) {
+              return {
+                ...savedRec,
+                apiKeySecret: issuedSecretsById[rec.id] || rec.apiKeySecret || '',
+              }
+            }
+            if (rec.roleId === resolvedRoleId) {
+              return { ...rec, permissions: derivedLegacyPerms }
+            }
+            return rec
+          })
+          persistExternalIntegrations(updatedIntegs)
+          recordAudit({
+            category: 'integrations',
+            action: 'Configuración global de integración y rol actualizada',
+            detail: `${cleanName} · Rol: ${roleDisplay} (${enabledCount} secciones, 0 usuarios consumidos)`,
+            user: 'Andrea Morales',
+          })
+          toast.success(
+            `"${cleanName}" y los permisos de "${roleDisplay}" (${enabledCount} secciones) se guardaron en el servidor.`,
+            'Configuración global guardada'
+          )
+          return {
+            ok: true,
+            savedIntegrationId: savedRec.id,
+            savedRoleId: resolvedRoleId,
+          }
+        }
+
+        const createdRes = await createCustomIntegrationApi(
+          {
+            name: cleanName,
+            systemType: params.systemType,
+            description: resolvedDescription,
+            environment: params.environment,
+            status: params.status,
+            roleId: resolvedRoleId,
+            webhookCallbackUrl: params.webhookCallbackUrl.trim(),
+            ipAllowlist: params.ipAllowlist.trim(),
+            rateLimitPerMin: cleanRate,
+          },
+          nextRolesList
+        )
+        const inMemSecret = createdRes.apiKeySecret
+        setIssuedSecretsById((prev) => ({
+          ...prev,
+          [createdRes.record.id]: inMemSecret,
+        }))
+        const newRecWithSessionSecret: ExternalIntegrationRecord = {
+          ...createdRes.record,
+          apiKeySecret: inMemSecret,
+        }
+        const updatedOtherIntegs = externalIntegrations.map((rec) =>
+          rec.roleId === resolvedRoleId ? { ...rec, permissions: derivedLegacyPerms } : rec
+        )
+        persistExternalIntegrations([newRecWithSessionSecret, ...updatedOtherIntegs])
+        setRevealedKeyId(createdRes.record.id)
+        setNewlyIssuedKeyBanner({
+          integrationId: createdRes.record.id,
+          integrationName: createdRes.record.name,
+          apiKeySecret: inMemSecret,
+        })
+        recordAudit({
+          category: 'integrations',
+          action: 'Nueva integración API y permisos registrados globalmente',
+          detail: `${createdRes.record.name} (${createdRes.record.systemType}) · Rol: ${roleDisplay} (${enabledCount} secciones) · 0 usuarios consumidos`,
+          user: 'Andrea Morales',
+        })
+        toast.success(
+          `Integración "${createdRes.record.name}" vinculada a "${roleDisplay}" (${enabledCount} secciones) guardada en el servidor.`,
+          'Configuración global guardada'
+        )
+        return {
+          ok: true,
+          savedIntegrationId: createdRes.record.id,
+          savedRoleId: resolvedRoleId,
+        }
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'No se pudo guardar la integración personalizada en el servidor.'
+        toast.error(msg, 'Integraciones API')
+        return { ok: false }
+      }
+    }
+
+    persistRoleDefinitions(nextRolesList)
 
     if (params.targetIntegrationId) {
       const updatedIntegs = externalIntegrations.map((rec) => {
@@ -2362,13 +2588,13 @@ export function SettingsSection({
     setExtRolePermsDraft(cloneSectionPermissions(getRoleSectionPermissions(roleObj)))
   }
 
-  const handleSaveInlineIntegrationConfig = (e: React.FormEvent) => {
+  const handleSaveInlineIntegrationConfig = async (e: React.FormEvent) => {
     e.preventDefault()
     const isCreatingNew = cfgTargetId === '__new__'
     const existingRec = !isCreatingNew
       ? externalIntegrations.find((item) => item.id === cfgTargetId)
       : undefined
-    const res = commitIntegrationAndRoleToGlobal({
+    const res = await commitIntegrationAndRoleToGlobal({
       targetIntegrationId: existingRec ? existingRec.id : null,
       name: cfgName,
       systemType: cfgSystemType,
@@ -2391,9 +2617,9 @@ export function SettingsSection({
     }
   }
 
-  const handleSaveExternalIntegration = (e: React.FormEvent) => {
+  const handleSaveExternalIntegration = async (e: React.FormEvent) => {
     e.preventDefault()
-    const res = commitIntegrationAndRoleToGlobal({
+    const res = await commitIntegrationAndRoleToGlobal({
       targetIntegrationId: extEditingId,
       name: extDraft.name,
       systemType: extDraft.systemType,
@@ -2422,7 +2648,39 @@ export function SettingsSection({
     }
   }
 
-  const handleRotateExternalKey = (rec: ExternalIntegrationRecord) => {
+  const handleRotateExternalKey = async (rec: ExternalIntegrationRecord) => {
+    if (isApiAuthenticated() && isUuid(rec.id)) {
+      try {
+        const rotated = await rotateCustomIntegrationKeyApi(rec.id, roleDefinitions)
+        const newSecret = rotated.apiKeySecret
+        setIssuedSecretsById((prev) => ({ ...prev, [rec.id]: newSecret }))
+        const updated = externalIntegrations.map((item) =>
+          item.id === rec.id ? { ...rotated.record, apiKeySecret: newSecret } : item
+        )
+        persistExternalIntegrations(updated)
+        setRevealedKeyId(rec.id)
+        setNewlyIssuedKeyBanner({
+          integrationId: rec.id,
+          integrationName: rec.name,
+          apiKeySecret: newSecret,
+        })
+        recordAudit({
+          category: 'security',
+          action: 'Rotación de credencial API externa',
+          detail: `${rec.name} · Nuevo prefijo ${rotated.record.apiKeyPrefix}`,
+          user: 'Andrea Morales',
+        })
+        toast.success(
+          `Nueva llave API generada para "${rec.name}". La credencial anterior fue invalidada.`,
+          'Seguridad API'
+        )
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'No se pudo rotar la API Key.'
+        toast.error(msg, 'Seguridad API')
+      }
+      return
+    }
+
     const { apiKeyPrefix, apiKeySecret } = generateExternalApiKey(rec.environment)
     const updated = externalIntegrations.map((item) =>
       item.id === rec.id
@@ -2453,12 +2711,27 @@ export function SettingsSection({
     )
   }
 
-  const handleSetExternalStatus = (
+  const handleSetExternalStatus = async (
     rec: ExternalIntegrationRecord,
     nextStatus: 'active' | 'paused' | 'revoked'
   ) => {
+    let serverUpdated: ExternalIntegrationRecord | null = null
+    if (isApiAuthenticated() && isUuid(rec.id)) {
+      try {
+        serverUpdated = await updateCustomIntegrationStatusApi(rec.id, nextStatus, roleDefinitions)
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'No se pudo cambiar el estado de la API Key.'
+        toast.error(msg, 'Integraciones API')
+        return
+      }
+    }
+
     const updated = externalIntegrations.map((item) =>
-      item.id === rec.id ? { ...item, status: nextStatus } : item
+      item.id === rec.id
+        ? serverUpdated
+          ? { ...serverUpdated, apiKeySecret: issuedSecretsById[rec.id] || item.apiKeySecret }
+          : { ...item, status: nextStatus }
+        : item
     )
     persistExternalIntegrations(updated)
     const statusText =
@@ -2476,7 +2749,23 @@ export function SettingsSection({
     toast.info(`Integración "${rec.name}" marcada como ${statusText}.`, 'Integraciones API')
   }
 
-  const handleDeleteExternalIntegration = (rec: ExternalIntegrationRecord) => {
+  const handleDeleteExternalIntegration = async (rec: ExternalIntegrationRecord) => {
+    if (isApiAuthenticated() && isUuid(rec.id)) {
+      try {
+        await deleteCustomIntegrationApi(rec.id)
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'No se pudo eliminar la integración.'
+        toast.error(msg, 'Integraciones API')
+        return
+      }
+    }
+
+    setIssuedSecretsById((prev) => {
+      if (!(rec.id in prev)) return prev
+      const next = { ...prev }
+      delete next[rec.id]
+      return next
+    })
     const remaining = externalIntegrations.filter((item) => item.id !== rec.id)
     persistExternalIntegrations(remaining)
     if (newlyIssuedKeyBanner?.integrationId === rec.id) setNewlyIssuedKeyBanner(null)
@@ -2494,6 +2783,13 @@ export function SettingsSection({
   }
 
   const handleCopyApiKey = (secret: string, label: string) => {
+    if (!secret) {
+      toast.info(
+        'Por seguridad, la credencial completa solo está disponible al emitir o rotar la llave. Usa "Rotar llave" para generar una nueva.',
+        'Llave API protegida'
+      )
+      return
+    }
     if (navigator.clipboard?.writeText) {
       navigator.clipboard.writeText(secret).catch(() => {})
     }
@@ -2513,13 +2809,57 @@ export function SettingsSection({
     setSimResult(null)
   }
 
-  const handleRunCrudSimulation = (overrideIntegrationId?: unknown) => {
+  const handleRunCrudSimulation = async (overrideIntegrationId?: unknown) => {
     const targetId =
       typeof overrideIntegrationId === 'string' && overrideIntegrationId
         ? overrideIntegrationId
         : simIntegrationId || analyzerIntegrationId || externalIntegrations[0]?.id
     const rec = externalIntegrations.find((item) => item.id === targetId)
     if (!rec) return
+
+    if (isApiAuthenticated() && isUuid(rec.id)) {
+      let parsedPayload: unknown = undefined
+      if (simMethod !== 'GET' && simPayload.trim()) {
+        try {
+          parsedPayload = JSON.parse(simPayload)
+        } catch {
+          parsedPayload = simPayload
+        }
+      }
+      try {
+        const res = await testCustomIntegrationApi(
+          rec.id,
+          {
+            moduleName: simModule,
+            sectionName: simSection,
+            method: simMethod,
+            payload: parsedPayload,
+          },
+          roleDefinitions
+        )
+        const updated = externalIntegrations.map((item) =>
+          item.id === rec.id
+            ? {
+                ...res.integration,
+                apiKeySecret: issuedSecretsById[rec.id] || item.apiKeySecret,
+              }
+            : item
+        )
+        persistExternalIntegrations(updated)
+        setExpandedIntegLogIds((prev) => ({ ...prev, [res.log.id]: true }))
+        setSimResult({
+          statusCode: res.statusCode,
+          latencyMs: res.latencyMs,
+          body: JSON.stringify(res.body, null, 2),
+        })
+        return
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Error al probar endpoint en el servidor.'
+        toast.error(msg, 'Simulador CRUD')
+        return
+      }
+    }
+
     const linkedRole = roleDefinitions.find((r) => r.id === rec.roleId)
     const roleName = linkedRole ? getRoleCardTitle(linkedRole) : rec.roleId
     const perms = getRoleSectionPermissions(linkedRole)
@@ -2693,7 +3033,7 @@ export function SettingsSection({
     }))
   }
 
-  const handleInstallMarketplaceApp = (app: CommercialMarketplaceApp) => {
+  const handleInstallMarketplaceApp = async (app: CommercialMarketplaceApp) => {
     if (installingMarketplaceIds[app.id]) return
 
     const existing = commercialIntegrations.find((item) => item.marketplaceId === app.id)
@@ -2704,6 +3044,62 @@ export function SettingsSection({
 
     setInstallingMarketplaceIds((prev) => ({ ...prev, [app.id]: true }))
     const chosenInterval = marketplaceIntervalDrafts[app.id] || app.defaultSyncInterval
+
+    if (isApiAuthenticated()) {
+      try {
+        const created = await createCommercialIntegrationApi({
+          marketplaceId: app.id,
+          name: app.name,
+          vendor: app.vendor,
+          category: app.category,
+          description: app.description,
+          enabled: true,
+          environment: 'production',
+          syncInterval: chosenInterval,
+          endpointLabel: app.endpointLabel,
+          endpointUrl: '',
+          apiKeyLabel: app.apiKeyLabel,
+          apiKey: '',
+          apiSecretLabel: app.apiSecretLabel,
+          apiSecret: '',
+          dataSyncedLabel: app.dataSyncedLabel,
+        })
+        setCommercialIntegrations((prev) => {
+          if (prev.some((item) => item.marketplaceId === app.id)) return prev
+          const updated = [created, ...prev]
+          writeStoredJson(STORAGE_KEYS.commercialIntegrations, updated)
+          window.dispatchEvent(
+            new CustomEvent(COMMERCIAL_INTEGRATIONS_CHANGED_EVENT, {
+              detail: { commercialIntegrations: updated },
+            })
+          )
+          return updated
+        })
+        const syncMeta =
+          COMMERCIAL_SYNC_INTERVALS.find((s) => s.id === chosenInterval) ||
+          COMMERCIAL_SYNC_INTERVALS[1]
+        recordAudit({
+          category: 'integrations',
+          action: 'Dependencias e integración comercial instaladas',
+          detail: `${app.name} (${app.category}) · Intervalo inicial: ${syncMeta.label} · Pendiente de configurar credenciales`,
+          user: 'Andrea Morales',
+        })
+        toast.success(
+          `Dependencias de "${app.name}" instaladas correctamente. Ahora haz clic en "Configurar" para ingresar tus credenciales.`,
+          'Marketplace de Integraciones'
+        )
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'No se pudo instalar la integración.'
+        toast.error(msg, 'Marketplace de Integraciones')
+      } finally {
+        setInstallingMarketplaceIds((prev) => {
+          const next = { ...prev }
+          delete next[app.id]
+          return next
+        })
+      }
+      return
+    }
 
     const timerId = window.setTimeout(() => {
       const nowIso = new Date().toISOString()
@@ -2766,12 +3162,23 @@ export function SettingsSection({
     installTimersRef.current.push(timerId)
   }
 
-  const handleChangeCommercialSyncInterval = (
+  const handleChangeCommercialSyncInterval = async (
     rec: CommercialIntegrationRecord,
     nextInterval: CommercialSyncInterval
   ) => {
+    let savedRecord: CommercialIntegrationRecord | null = null
+    if (isApiAuthenticated() && isUuid(rec.id)) {
+      try {
+        savedRecord = await updateCommercialIntegrationApi(rec.id, { syncInterval: nextInterval })
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'No se pudo actualizar el intervalo.'
+        toast.error(msg, 'Intervalo de sincronización')
+        return
+      }
+    }
+
     const updated = commercialIntegrations.map((item) =>
-      item.id === rec.id ? { ...item, syncInterval: nextInterval } : item
+      item.id === rec.id ? savedRecord || { ...item, syncInterval: nextInterval } : item
     )
     persistCommercialIntegrations(updated)
     setCommDraftsById((prev) =>
@@ -2791,7 +3198,7 @@ export function SettingsSection({
     )
   }
 
-  const handleSaveCommercialConfig = (rec: CommercialIntegrationRecord, e?: React.FormEvent) => {
+  const handleSaveCommercialConfig = async (rec: CommercialIntegrationRecord, e?: React.FormEvent) => {
     if (e) e.preventDefault()
     const draft = getCommercialDraft(rec)
     const cleanEndpoint = draft.endpointUrl.trim()
@@ -2810,11 +3217,28 @@ export function SettingsSection({
       COMMERCIAL_SYNC_INTERVALS.find((s) => s.id === draft.syncInterval) ||
       COMMERCIAL_SYNC_INTERVALS[1]
 
-    const nextRecord: CommercialIntegrationRecord = {
+    let nextRecord: CommercialIntegrationRecord = {
       ...draft,
       endpointUrl: cleanEndpoint,
       apiKey: cleanKey,
       apiSecret: cleanSecret,
+    }
+
+    if (isApiAuthenticated() && isUuid(rec.id)) {
+      try {
+        nextRecord = await updateCommercialIntegrationApi(rec.id, {
+          enabled: draft.enabled,
+          environment: draft.environment,
+          syncInterval: draft.syncInterval,
+          endpointUrl: cleanEndpoint,
+          apiKey: cleanKey,
+          apiSecret: cleanSecret,
+        })
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'No se pudieron guardar las credenciales.'
+        toast.error(msg, 'Integración comercial')
+        return
+      }
     }
 
     const updated = commercialIntegrations.map((item) =>
@@ -2839,8 +3263,51 @@ export function SettingsSection({
     )
   }
 
-  const handleRunCommercialSync = (rec: CommercialIntegrationRecord) => {
+  const handleRunCommercialSync = async (rec: CommercialIntegrationRecord) => {
     const current = getCommercialDraft(rec)
+    if (isApiAuthenticated() && isUuid(rec.id)) {
+      try {
+        if (commDraftsById[rec.id]) {
+          await updateCommercialIntegrationApi(rec.id, {
+            enabled: current.enabled,
+            environment: current.environment,
+            syncInterval: current.syncInterval,
+            endpointUrl: current.endpointUrl.trim(),
+            apiKey: current.apiKey.trim(),
+            apiSecret: current.apiSecret.trim(),
+          })
+        }
+        const synced = await syncCommercialIntegrationApi(rec.id)
+        const updated = commercialIntegrations.map((item) =>
+          item.id === rec.id ? synced : item
+        )
+        persistCommercialIntegrations(updated)
+        setCommDraftsById((prev) => {
+          const next = { ...prev }
+          delete next[rec.id]
+          return next
+        })
+        if (synced.recentLogs[0]) {
+          setExpandedIntegLogIds((prev) => ({ ...prev, [synced.recentLogs[0].id]: true }))
+        }
+        if (synced.lastSyncStatus === 'error') {
+          toast.warning(
+            synced.recentLogs[0]?.summary || `La sincronización de "${rec.name}" reportó error.`,
+            'Consulta comercial'
+          )
+        } else {
+          toast.success(
+            `AES Nexus consultó "${synced.name}" correctamente. Revisa el payload en Logs de Integración.`,
+            'Sincronización completada'
+          )
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Error al ejecutar la sincronización.'
+        toast.error(msg, 'Consulta comercial')
+      }
+      return
+    }
+
     const nowIso = new Date().toISOString()
     const latencyMs = 34 + Math.floor(Math.random() * 58)
     const catalogApp = COMMERCIAL_MARKETPLACE_CATALOG.find(
@@ -2943,10 +3410,20 @@ export function SettingsSection({
     }
   }
 
-  const handleToggleCommercialStatus = (rec: CommercialIntegrationRecord) => {
+  const handleToggleCommercialStatus = async (rec: CommercialIntegrationRecord) => {
     const nextEnabled = !rec.enabled
+    let savedRecord: CommercialIntegrationRecord | null = null
+    if (isApiAuthenticated() && isUuid(rec.id)) {
+      try {
+        savedRecord = await updateCommercialIntegrationApi(rec.id, { enabled: nextEnabled })
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'No se pudo actualizar el conector.'
+        toast.error(msg, 'Integraciones comerciales')
+        return
+      }
+    }
     const updated = commercialIntegrations.map((item) =>
-      item.id === rec.id ? { ...item, enabled: nextEnabled } : item
+      item.id === rec.id ? savedRecord || { ...item, enabled: nextEnabled } : item
     )
     persistCommercialIntegrations(updated)
     setCommDraftsById((prev) =>
@@ -2964,7 +3441,16 @@ export function SettingsSection({
     )
   }
 
-  const handleUninstallCommercialInteg = (rec: CommercialIntegrationRecord) => {
+  const handleUninstallCommercialInteg = async (rec: CommercialIntegrationRecord) => {
+    if (isApiAuthenticated() && isUuid(rec.id)) {
+      try {
+        await deleteCommercialIntegrationApi(rec.id)
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'No se pudo desinstalar el conector.'
+        toast.error(msg, 'Integraciones comerciales')
+        return
+      }
+    }
     const remaining = commercialIntegrations.filter((item) => item.id !== rec.id)
     persistCommercialIntegrations(remaining)
     setCommDraftsById((prev) => {
@@ -2985,8 +3471,17 @@ export function SettingsSection({
     )
   }
 
-  const handleClearIntegrationLogs = () => {
+  const handleClearIntegrationLogs = async () => {
     const targetIntegrationId = integLogIntegrationFilter
+    if (isApiAuthenticated()) {
+      try {
+        await clearIntegrationLogsApi(targetIntegrationId)
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'No se pudieron limpiar los logs.'
+        toast.error(msg, 'Logs de Integración')
+        return
+      }
+    }
     const updatedExternal = externalIntegrations.map((item) => {
       if (targetIntegrationId !== 'all' && item.id !== targetIntegrationId) return item
       return {
@@ -6305,8 +6800,11 @@ export function SettingsSection({
                 }
 
                 const renderExternalIntegrationCard = (rec: ExternalIntegrationRecord) => {
-                  const isKeyRevealed = revealedKeyId === rec.id
-                  const maskedKey = `${rec.apiKeyPrefix}••••••••••••••••••••${rec.apiKeySecret.slice(-4)}`
+                  const sessionSecret = issuedSecretsById[rec.id] || rec.apiKeySecret || ''
+                  const isKeyRevealed = Boolean(sessionSecret) && revealedKeyId === rec.id
+                  const maskedKey = sessionSecret
+                    ? `${rec.apiKeyPrefix}••••••••••••••••••••${sessionSecret.slice(-4)}`
+                    : `${rec.apiKeyPrefix}••••••••••••••••••••`
                   const linkedRole = roleDefinitions.find((r) => r.id === rec.roleId)
                   const linkedRoleTitle = linkedRole ? getRoleCardTitle(linkedRole) : rec.roleId
                   const rolePerms = getRoleSectionPermissions(linkedRole)
@@ -6428,13 +6926,22 @@ export function SettingsSection({
                       <div className="ext-integ-cred-bar">
                         <div className="ext-integ-cred-token">
                           <span className="ext-cred-label">Bearer Token</span>
-                          <code>{isKeyRevealed ? rec.apiKeySecret : maskedKey}</code>
+                          <code>{isKeyRevealed ? sessionSecret : maskedKey}</code>
                         </div>
                         <div className="ext-integ-cred-btns">
                           <button
                             type="button"
                             className="button button-ghost button-sm"
-                            onClick={() => setRevealedKeyId(isKeyRevealed ? null : rec.id)}
+                            onClick={() => {
+                              if (!sessionSecret) {
+                                toast.info(
+                                  'Por seguridad, el secreto completo solo se muestra al emitir o rotar la llave. Usa "Rotar llave" para generar una nueva credencial.',
+                                  'Llave API protegida'
+                                )
+                                return
+                              }
+                              setRevealedKeyId(isKeyRevealed ? null : rec.id)
+                            }}
                           >
                             {isKeyRevealed ? <EyeOff size={13} /> : <Eye size={13} />}
                             {isKeyRevealed ? 'Ocultar' : 'Revelar'}
@@ -6442,7 +6949,7 @@ export function SettingsSection({
                           <button
                             type="button"
                             className="button button-ghost button-sm"
-                            onClick={() => handleCopyApiKey(rec.apiKeySecret, rec.name)}
+                            onClick={() => handleCopyApiKey(sessionSecret, rec.name)}
                           >
                             <Copy size={13} /> Copiar
                           </button>
@@ -7467,8 +7974,16 @@ export function SettingsSection({
                                       ? 'OK'
                                       : simResult.statusCode === 201
                                       ? 'Created'
+                                      : simResult.statusCode === 400
+                                      ? 'Bad Request'
                                       : simResult.statusCode === 401
                                       ? 'Unauthorized'
+                                      : simResult.statusCode === 404
+                                      ? 'Not Found'
+                                      : simResult.statusCode === 429
+                                      ? 'Too Many Requests'
+                                      : simResult.statusCode >= 500
+                                      ? 'Server Error'
                                       : 'Forbidden'}
                                   </span>
                                   <span className="tabular-nums">{simResult.latencyMs} ms</span>
@@ -9632,8 +10147,16 @@ export function SettingsSection({
                         ? 'OK'
                         : simResult.statusCode === 201
                         ? 'Created'
+                        : simResult.statusCode === 400
+                        ? 'Bad Request'
                         : simResult.statusCode === 401
                         ? 'Unauthorized'
+                        : simResult.statusCode === 404
+                        ? 'Not Found'
+                        : simResult.statusCode === 429
+                        ? 'Too Many Requests'
+                        : simResult.statusCode >= 500
+                        ? 'Server Error'
                         : 'Forbidden'}
                     </span>
                     <span className="tabular-nums">{simResult.latencyMs} ms</span>

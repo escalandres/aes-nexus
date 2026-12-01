@@ -592,8 +592,8 @@ export class SearchService {
       })
     }
 
-    indexItems.push(
-      {
+    if (canView('Finanzas', 'Pagos Bancarios')) {
+      indexItems.push({
         id: 'help-ebp-guide',
         entityType: 'help',
         groupLabel: 'Guías del sistema',
@@ -603,8 +603,10 @@ export class SearchService {
         iconKind: 'help',
         priorityBoost: 55,
         target: { module: 'Finanzas', section: 'Pagos Bancarios' },
-      },
-      {
+      })
+    }
+    if (canView('Reportes', 'Estado de Resultados')) {
+      indexItems.push({
         id: 'help-pnl-guide',
         entityType: 'help',
         groupLabel: 'Guías del sistema',
@@ -614,8 +616,8 @@ export class SearchService {
         iconKind: 'help',
         priorityBoost: 55,
         target: { module: 'Reportes', section: 'Estado de Resultados' },
-      }
-    )
+      })
+    }
 
     const scoredByQuery =
       parsed.searchTokens.length === 0

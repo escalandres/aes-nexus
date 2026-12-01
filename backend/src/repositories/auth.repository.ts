@@ -74,15 +74,23 @@ interface ApiKeyRow extends QueryResultRow {
   organization_id: string
   name: string
   system_type: string
+  description: string
+  environment: 'production' | 'sandbox'
   role_id: string
   api_key_prefix: string
   api_key_hash: string
   status: 'active' | 'paused' | 'revoked'
+  webhook_callback_url: string
+  ip_allowlist: string
   rate_limit_per_min: number
+  requests_count: string | number
+  last_used_at: Date | string | null
+  recent_logs: Array<Record<string, unknown>> | null
   external_id: string | null
   external_source: string | null
   external_synced_at: Date | string | null
   created_at: Date | string
+  updated_at?: Date | string | null
 }
 
 function mapOrganizationRow(row: OrganizationRow): CoreOrganizationRecord {
@@ -125,15 +133,23 @@ function mapApiKeyRow(row: ApiKeyRow): ExternalApiKeyRecord {
     organizationId: row.organization_id,
     name: row.name,
     externalSystem: row.system_type,
+    description: row.description || '',
+    environment: row.environment === 'sandbox' ? 'sandbox' : 'production',
     roleId: row.role_id,
     keyPrefix: row.api_key_prefix,
     keyHash: row.api_key_hash,
     status: row.status,
-    rateLimitPerMin: row.rate_limit_per_min,
+    webhookCallbackUrl: row.webhook_callback_url || '',
+    ipAllowlist: row.ip_allowlist || '',
+    rateLimitPerMin: Number(row.rate_limit_per_min) || 120,
+    requestsCount: Number(row.requests_count) || 0,
+    lastUsedAt: toNullableIsoString(row.last_used_at),
+    recentLogs: Array.isArray(row.recent_logs) ? row.recent_logs : [],
     externalId: row.external_id,
     externalSource: row.external_source,
     externalSyncedAt: toNullableIsoString(row.external_synced_at),
     createdAt: toIsoString(row.created_at),
+    updatedAt: toIsoString(row.updated_at ?? row.created_at),
   }
 }
 
@@ -268,8 +284,10 @@ export class AuthRepository {
     if (isPostgresEnabled()) {
       const res = await queryPg<ApiKeyRow>(
         `
-          SELECT id, organization_id, name, system_type, role_id, api_key_prefix, api_key_hash,
-                 status, rate_limit_per_min, external_id, external_source, external_synced_at, created_at
+          SELECT id, organization_id, name, system_type, description, environment, role_id,
+                 api_key_prefix, api_key_hash, status, webhook_callback_url, ip_allowlist,
+                 rate_limit_per_min, requests_count, last_used_at, recent_logs,
+                 external_id, external_source, external_synced_at, created_at, updated_at
           FROM cfg_external_integrations
           WHERE organization_id = $1 AND api_key_hash = $2 AND status = 'active'
           LIMIT 1
@@ -280,7 +298,77 @@ export class AuthRepository {
     }
 
     const db = readDb()
-    return db.apiKeys.find((k) => k.keyHash === keyHash && k.organizationId === organizationId && k.status === 'active')
+    const found = db.apiKeys.find(
+      (k) => k.keyHash === keyHash && k.organizationId === organizationId && k.status === 'active'
+    )
+    if (!found) return undefined
+    return {
+      ...found,
+      description: found.description || '',
+      environment: found.environment || 'production',
+      webhookCallbackUrl: found.webhookCallbackUrl || '',
+      ipAllowlist: found.ipAllowlist || '',
+      requestsCount: found.requestsCount ?? 0,
+      lastUsedAt: found.lastUsedAt ?? null,
+      recentLogs: Array.isArray(found.recentLogs) ? found.recentLogs : [],
+      updatedAt: found.updatedAt || found.createdAt,
+    }
+  }
+
+  async recordApiKeyUsage(
+    organizationId: string,
+    id: string,
+    logEntry?: Record<string, unknown>
+  ): Promise<void> {
+    const now = new Date().toISOString()
+    if (isPostgresEnabled()) {
+      if (logEntry) {
+        await queryPg(
+          `
+            UPDATE cfg_external_integrations
+            SET requests_count = requests_count + 1,
+                last_used_at = NOW(),
+                recent_logs = (
+                  SELECT COALESCE(jsonb_agg(item), '[]'::jsonb)
+                  FROM (
+                    SELECT item
+                    FROM jsonb_array_elements(jsonb_build_array($3::jsonb) || COALESCE(recent_logs, '[]'::jsonb)) AS item
+                    LIMIT 25
+                  ) sub
+                ),
+                updated_at = NOW()
+            WHERE organization_id = $1 AND id = $2
+          `,
+          [organizationId, id, JSON.stringify(logEntry)]
+        )
+      } else {
+        await queryPg(
+          `
+            UPDATE cfg_external_integrations
+            SET requests_count = requests_count + 1,
+                last_used_at = NOW(),
+                updated_at = NOW()
+            WHERE organization_id = $1 AND id = $2
+          `,
+          [organizationId, id]
+        )
+      }
+      return
+    }
+
+    const db = readDb()
+    const idx = db.apiKeys.findIndex((k) => k.organizationId === organizationId && k.id === id)
+    if (idx === -1) return
+    const curr = db.apiKeys[idx]
+    const prevLogs = Array.isArray(curr.recentLogs) ? curr.recentLogs : []
+    db.apiKeys[idx] = {
+      ...curr,
+      requestsCount: (curr.requestsCount ?? 0) + 1,
+      lastUsedAt: now,
+      recentLogs: logEntry ? [logEntry, ...prevLogs].slice(0, 25) : prevLogs,
+      updatedAt: now,
+    }
+    persistDb(db)
   }
 
   async listOrganizationsForUser(user: CoreUserRecord): Promise<CoreOrganizationRecord[]> {
@@ -434,8 +522,12 @@ export class AuthRepository {
     organizationId: string
     name: string
     externalSystem: string
+    description?: string
     roleId: string
     environment: 'production' | 'sandbox'
+    status?: 'active' | 'paused' | 'revoked'
+    webhookCallbackUrl?: string
+    ipAllowlist?: string
     rateLimitPerMin: number
     externalId?: string | null
   }): Promise<{ record: ExternalApiKeyRecord; plainSecret: string }> {
@@ -445,6 +537,10 @@ export class AuthRepository {
     const keyPrefix = plainSecret.slice(0, 16)
     const keyHash = hashSecretSha256(plainSecret)
     const normSys = params.externalSystem.trim().toLowerCase()
+    const description = params.description?.trim() || ''
+    const status = params.status || 'active'
+    const webhookCallbackUrl = params.webhookCallbackUrl?.trim() || ''
+    const ipAllowlist = params.ipAllowlist?.trim() || ''
     const externalId = params.externalId?.trim() || null
     const externalSyncedAt = externalId ? new Date().toISOString() : null
 
@@ -454,26 +550,34 @@ export class AuthRepository {
         `
           INSERT INTO cfg_external_integrations (
             id, organization_id, name, system_type, description, environment, status,
-            role_id, api_key_prefix, api_key_hash, rate_limit_per_min, permissions,
+            role_id, api_key_prefix, api_key_hash, webhook_callback_url, ip_allowlist,
+            rate_limit_per_min, permissions, recent_logs,
             external_id, external_source, external_synced_at
           )
           VALUES (
-            $1, $2, $3, $4, '', $5, 'active',
-            $6, $7, $8, $9, '[]'::jsonb,
-            $10, $11, $12
+            $1, $2, $3, $4, $5, $6, $7,
+            $8, $9, $10, $11, $12,
+            $13, '[]'::jsonb, '[]'::jsonb,
+            $14, $15, $16
           )
-          RETURNING id, organization_id, name, system_type, role_id, api_key_prefix, api_key_hash,
-                    status, rate_limit_per_min, external_id, external_source, external_synced_at, created_at
+          RETURNING id, organization_id, name, system_type, description, environment, role_id,
+                    api_key_prefix, api_key_hash, status, webhook_callback_url, ip_allowlist,
+                    rate_limit_per_min, requests_count, last_used_at, recent_logs,
+                    external_id, external_source, external_synced_at, created_at, updated_at
         `,
         [
           id,
           params.organizationId,
           params.name.trim(),
           normSys,
+          description,
           params.environment,
+          status,
           params.roleId,
           keyPrefix,
           keyHash,
+          webhookCallbackUrl,
+          ipAllowlist,
           params.rateLimitPerMin,
           externalId,
           externalId ? normSys : null,
@@ -484,20 +588,29 @@ export class AuthRepository {
     }
 
     const db = readDb()
+    const now = new Date().toISOString()
     const record: ExternalApiKeyRecord = {
       id: `ext_${crypto.randomUUID()}`,
       organizationId: params.organizationId,
       name: params.name.trim(),
       externalSystem: normSys,
+      description,
+      environment: params.environment,
       roleId: params.roleId,
       keyPrefix,
       keyHash,
-      status: 'active',
+      status,
+      webhookCallbackUrl,
+      ipAllowlist,
       rateLimitPerMin: params.rateLimitPerMin,
+      requestsCount: 0,
+      lastUsedAt: null,
+      recentLogs: [],
       externalId,
       externalSource: externalId ? normSys : null,
       externalSyncedAt,
-      createdAt: new Date().toISOString(),
+      createdAt: now,
+      updatedAt: now,
     }
     db.apiKeys.push(record)
     persistDb(db)

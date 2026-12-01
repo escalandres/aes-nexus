@@ -2,6 +2,7 @@ import express from 'express'
 import path from 'node:path'
 import { createApiRouter, createV1Router } from './backend/src/app.ts'
 import { env } from './backend/src/config/env.ts'
+import { databaseService } from './backend/src/services/databaseService.ts'
 import { startScheduler, stopScheduler } from './backend/src/services/scheduler.service.ts'
 
 async function startServer() {
@@ -35,6 +36,7 @@ async function startServer() {
 
   const shutdown = () => {
     stopScheduler()
+    void databaseService.disconnect()
     server.close()
   }
   process.on('SIGINT', shutdown)

@@ -4,14 +4,38 @@ import path from 'node:path'
 
 export type DbProviderSetting = 'auto' | 'neon' | 'docker' | 'local'
 
+export interface DatabaseConnectionParams {
+  host: string
+  port: number
+  database: string
+  user: string
+  password: string
+  sslMode: string
+}
+
+const VALID_SSL_MODES = new Set(['disable', 'allow', 'prefer', 'require', 'verify-ca', 'verify-full'])
+const VALID_PROVIDERS = new Set<DbProviderSetting>(['auto', 'neon', 'docker', 'local'])
+
+function isAdoNetPostgresString(raw: string): boolean {
+  return /(?:^|;)\s*(?:Host|Server)\s*=/i.test(raw)
+}
+
+function isPlaceholderValue(key: string, trimmed: string): boolean {
+  if (!trimmed || trimmed === 'a') return true
+  if ((key === 'DB_PORT' || key === 'PGPORT' || key === 'PORT') && trimmed.length === 1 && !/^\d$/.test(trimmed)) {
+    return true
+  }
+  return false
+}
+
 function isRealEnvValue(key: string, val: string | undefined): boolean {
   if (!val) return false
   const trimmed = val.trim()
-  if (!trimmed || trimmed === 'a') return false
+  if (isPlaceholderValue(key, trimmed)) return false
   if (key === 'DATABASE_URL' || key === 'DOCKER_DATABASE_URL') {
-    return /^postgres(?:ql)?:\/\//i.test(trimmed)
+    return /^postgres(?:ql)?:\/\//i.test(trimmed) || isAdoNetPostgresString(trimmed)
   }
-  if (key === 'PGPORT' || key === 'PORT') {
+  if (key === 'DB_PORT' || key === 'PGPORT' || key === 'PORT') {
     const n = Number(trimmed)
     return Number.isInteger(n) && n > 0 && n <= 65535
   }
@@ -59,54 +83,230 @@ function parsePort(raw: string | undefined, fallback: number): number {
   return Number.isInteger(n) && n > 0 && n <= 65535 ? n : fallback
 }
 
-const VALID_SSL_MODES = new Set(['disable', 'allow', 'prefer', 'require', 'verify-ca', 'verify-full'])
 function parseSslMode(raw: string | undefined): string {
-  const mode = raw?.trim().toLowerCase() || ''
+  const mode = raw?.trim().toLowerCase().replace(/_/g, '-') || ''
+  if (mode === 'verifyca') return 'verify-ca'
+  if (mode === 'verifyfull') return 'verify-full'
   return VALID_SSL_MODES.has(mode) ? mode : ''
 }
 
-const VALID_PROVIDERS = new Set<DbProviderSetting>(['auto', 'neon', 'docker', 'local'])
+function toAdoNetSslMode(sslMode?: string): string {
+  const normalized = parseSslMode(sslMode)
+  switch (normalized) {
+    case 'disable':
+      return 'Disable'
+    case 'allow':
+      return 'Allow'
+    case 'prefer':
+      return 'Prefer'
+    case 'verify-ca':
+      return 'VerifyCA'
+    case 'verify-full':
+      return 'VerifyFull'
+    case 'require':
+    default:
+      return 'Require'
+  }
+}
+
 function parseDbProvider(raw: string | undefined): DbProviderSetting {
   const normalized = normalizeEnvString(raw).toLowerCase() as DbProviderSetting
   return VALID_PROVIDERS.has(normalized) ? normalized : 'auto'
 }
-
-export function isValidPostgresUrl(raw: string): boolean {
-  if (!raw || !/^postgres(?:ql)?:\/\//i.test(raw)) return false
-  try {
-    const parsed = new URL(raw)
-    return Boolean(parsed.hostname && parsed.hostname.length > 1)
-  } catch {
-    return false
-  }
-}
-
-const rawDatabaseUrl = normalizeEnvString(process.env.DATABASE_URL)
-const rawDockerDatabaseUrl = normalizeEnvString(process.env.DOCKER_DATABASE_URL)
-const resolvedJwtSecret =
-  normalizeEnvString(process.env.JWT_SECRET) ||
-  normalizeEnvString(process.env.SESSION_SECRET) ||
-  EPHEMERAL_SIGNING_SECRET
 
 function parsePositiveInt(raw: string | undefined, fallback: number): number {
   const n = Number(normalizeEnvString(raw))
   return Number.isInteger(n) && n > 0 ? n : fallback
 }
 
+export function isValidPostgresUrl(raw: string): boolean {
+  if (!raw || !/^postgres(?:ql)?:\/\//i.test(raw)) return false
+  try {
+    const parsed = new URL(raw)
+    return Boolean(parsed.hostname && parsed.hostname.length > 0)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Builds the backend database_url string in Npgsql / ADO.NET format:
+ * $"Host={dbHost};Port={dbPort};Database={dbName};Username={dbUser};Password={dbPassword};SslMode=Require"
+ */
+export function buildAdoNetDatabaseUrl(params: {
+  host: string
+  port: number
+  database: string
+  user: string
+  password: string
+  sslMode?: string
+}): string {
+  const sslModeLabel = toAdoNetSslMode(params.sslMode)
+  return `Host=${params.host};Port=${params.port};Database=${params.database};Username=${params.user};Password=${params.password};SslMode=${sslModeLabel}`
+}
+
+export function parseAdoNetDatabaseUrl(raw: string): DatabaseConnectionParams | null {
+  if (!raw || !isAdoNetPostgresString(raw)) return null
+  const fields = new Map<string, string>()
+
+  for (const segment of raw.split(';')) {
+    const part = segment.trim()
+    if (!part) continue
+    const eqIdx = part.indexOf('=')
+    if (eqIdx <= 0) continue
+    const key = part.slice(0, eqIdx).trim().toLowerCase().replace(/\s+/g, '')
+    let val = part.slice(eqIdx + 1).trim()
+    if (
+      (val.startsWith('"') && val.endsWith('"')) ||
+      (val.startsWith("'") && val.endsWith("'"))
+    ) {
+      val = val.slice(1, -1)
+    }
+    fields.set(key, val)
+  }
+
+  const host = fields.get('host') || fields.get('server') || ''
+  const port = parsePort(fields.get('port'), 5432)
+  const database = fields.get('database') || fields.get('initialcatalog') || ''
+  const user = fields.get('username') || fields.get('user') || fields.get('userid') || ''
+  const password = fields.get('password') || fields.get('pwd') || ''
+  const sslMode = parseSslMode(fields.get('sslmode')) || 'require'
+
+  if (!host || !database || !user || !password) return null
+
+  return { host, port, database, user, password, sslMode }
+}
+
+export function toPostgresConnectionUri(params: {
+  host: string
+  port: number
+  database: string
+  user: string
+  password: string
+  sslMode?: string
+}): string {
+  if (!params.host || !params.database || !params.user || !params.password) return ''
+  const safeHost =
+    params.host.includes(':') && !params.host.startsWith('[')
+      ? `[${params.host}]`
+      : params.host
+  const effectiveSslMode = parseSslMode(params.sslMode) || 'require'
+  const uri = `postgresql://${encodeURIComponent(params.user)}:${encodeURIComponent(params.password)}@${safeHost}:${params.port}/${encodeURIComponent(params.database)}?sslmode=${effectiveSslMode}`
+  return isValidPostgresUrl(uri) ? uri : ''
+}
+
+function parsePostgresUriToParams(raw: string): DatabaseConnectionParams | null {
+  if (!isValidPostgresUrl(raw)) return null
+  try {
+    const parsed = new URL(raw)
+    const host = parsed.hostname
+    const port = parsePort(parsed.port || '5432', 5432)
+    const database = decodeURIComponent(parsed.pathname.replace(/^\/+/, ''))
+    const user = decodeURIComponent(parsed.username)
+    const password = decodeURIComponent(parsed.password)
+    const sslMode = parseSslMode(parsed.searchParams.get('sslmode') || undefined)
+    if (!host || !database || !user) return null
+    return { host, port, database, user, password, sslMode }
+  } catch {
+    return null
+  }
+}
+
+// Primary discrete DB_* variables (from .env) with PG* fallback
+const rawDbHost = normalizeEnvString(process.env.DB_HOST)
+const rawDbPort = normalizeEnvString(process.env.DB_PORT)
+const rawDbName = normalizeEnvString(process.env.DB_NAME)
+const rawDbUser = normalizeEnvString(process.env.DB_USER)
+const rawDbPassword = normalizeEnvString(process.env.DB_PASSWORD)
+const rawDbSslMode = parseSslMode(process.env.DB_SSL_MODE) || parseSslMode(process.env.PGSSLMODE)
+
+const usesPrimaryDbVars = Boolean(rawDbHost || rawDbName || rawDbUser || rawDbPassword)
+
+const discreteHost = rawDbHost || normalizeEnvString(process.env.PGHOST)
+const discretePort = parsePort(rawDbPort, parsePort(process.env.PGPORT, 5432))
+const discreteDatabase = rawDbName || normalizeEnvString(process.env.PGDATABASE)
+const discreteUser = rawDbUser || normalizeEnvString(process.env.PGUSER)
+const discretePassword = rawDbPassword || normalizeEnvString(process.env.PGPASSWORD)
+const discreteSslMode = rawDbSslMode || (usesPrimaryDbVars ? 'require' : '')
+
+const hasDiscreteDbConfig = Boolean(
+  discreteHost.length > 0 &&
+    discreteDatabase.length > 0 &&
+    discreteUser.length > 0 &&
+    discretePassword.length > 0
+)
+
+const rawDatabaseUrl = normalizeEnvString(process.env.DATABASE_URL)
+const rawDockerDatabaseUrl = normalizeEnvString(process.env.DOCKER_DATABASE_URL)
+const parsedAdoNetFromEnv = parseAdoNetDatabaseUrl(rawDatabaseUrl)
+
+// Resolve both:
+// 1. `database_url` in exact Npgsql / ADO.NET format:
+//    Host={dbHost};Port={dbPort};Database={dbName};Username={dbUser};Password={dbPassword};SslMode=Require
+// 2. `databaseUrl` as standard PostgreSQL URI (`postgresql://...`) for pg & Prisma drivers
+let resolvedAdoNetDatabaseUrl = ''
+let resolvedPostgresUri = ''
+let resolvedPgParams: DatabaseConnectionParams = {
+  host: discreteHost,
+  port: discretePort,
+  database: discreteDatabase,
+  user: discreteUser,
+  password: discretePassword,
+  sslMode: discreteSslMode,
+}
+
+if (hasDiscreteDbConfig) {
+  resolvedPgParams = {
+    host: discreteHost,
+    port: discretePort,
+    database: discreteDatabase,
+    user: discreteUser,
+    password: discretePassword,
+    sslMode: discreteSslMode || 'require',
+  }
+  resolvedAdoNetDatabaseUrl = buildAdoNetDatabaseUrl(resolvedPgParams)
+  resolvedPostgresUri = toPostgresConnectionUri(resolvedPgParams)
+  if (resolvedPostgresUri && !isValidPostgresUrl(process.env.DATABASE_URL || '')) {
+    process.env.DATABASE_URL = resolvedPostgresUri
+  }
+} else if (parsedAdoNetFromEnv) {
+  resolvedPgParams = parsedAdoNetFromEnv
+  resolvedAdoNetDatabaseUrl = buildAdoNetDatabaseUrl(parsedAdoNetFromEnv)
+  resolvedPostgresUri = toPostgresConnectionUri(parsedAdoNetFromEnv)
+  if (resolvedPostgresUri) {
+    process.env.DATABASE_URL = resolvedPostgresUri
+  }
+} else if (isValidPostgresUrl(rawDatabaseUrl)) {
+  resolvedPostgresUri = rawDatabaseUrl
+  const parsedFromUri = parsePostgresUriToParams(rawDatabaseUrl)
+  if (parsedFromUri) {
+    resolvedAdoNetDatabaseUrl = buildAdoNetDatabaseUrl(parsedFromUri)
+  }
+}
+
+const resolvedJwtSecret =
+  normalizeEnvString(process.env.JWT_SECRET) ||
+  normalizeEnvString(process.env.SESSION_SECRET) ||
+  EPHEMERAL_SIGNING_SECRET
+
 export const env = {
   nodeEnv: normalizeEnvString(process.env.NODE_ENV) || 'development',
   port: parsePort(process.env.PORT, 3000),
   dbProvider: parseDbProvider(process.env.DB_PROVIDER),
-  databaseUrl: isValidPostgresUrl(rawDatabaseUrl) ? rawDatabaseUrl : '',
+  // Exact ADO.NET / Npgsql format built from DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD
+  database_url: resolvedAdoNetDatabaseUrl,
+  // Standard postgresql:// URI compatible with pg & Prisma Client
+  databaseUrl: resolvedPostgresUri,
   dockerDatabaseUrl: isValidPostgresUrl(rawDockerDatabaseUrl) ? rawDockerDatabaseUrl : '',
-  pg: {
-    host: normalizeEnvString(process.env.PGHOST),
-    port: parsePort(process.env.PGPORT, 5432),
-    database: normalizeEnvString(process.env.PGDATABASE),
-    user: normalizeEnvString(process.env.PGUSER),
-    password: normalizeEnvString(process.env.PGPASSWORD),
-    sslMode: parseSslMode(process.env.PGSSLMODE),
+  db: {
+    host: discreteHost,
+    port: discretePort,
+    name: discreteDatabase,
+    user: discreteUser,
+    password: discretePassword,
+    sslMode: resolvedPgParams.sslMode,
   },
+  pg: resolvedPgParams,
   corsOrigin: normalizeEnvString(process.env.CORS_ORIGIN),
   jwtSecret: resolvedJwtSecret,
   jwtIssuer: normalizeEnvString(process.env.JWT_ISSUER) || 'aes-nexus-api',
@@ -117,4 +317,7 @@ export const env = {
   oidcJwksUri: normalizeEnvString(process.env.OIDC_JWKS_URI),
   oidcIssuer: normalizeEnvString(process.env.OIDC_ISSUER),
   oidcAudience: normalizeEnvString(process.env.OIDC_AUDIENCE),
+  rateLimitWindowMs: parsePositiveInt(process.env.API_RATE_LIMIT_WINDOW_MS, 15 * 60 * 1000),
+  rateLimitMax: parsePositiveInt(process.env.API_RATE_LIMIT_MAX, 600),
+  authRateLimitMax: parsePositiveInt(process.env.AUTH_RATE_LIMIT_MAX, 25),
 } as const

@@ -65,7 +65,7 @@ const createCommercialIntegrationSchema = z.object({
   environment: z.enum(['production', 'sandbox']).optional(),
   syncInterval: z.enum(['5m', '15m', '30m', '1h', '6h', '24h', 'manual']).optional(),
   endpointLabel: z.string().trim().max(120).optional(),
-  endpointUrl: z.string().trim().min(8).max(500),
+  endpointUrl: z.string().trim().max(500).optional(),
   apiKeyLabel: z.string().trim().max(120).optional(),
   apiKey: z.string().trim().max(500).optional(),
   apiSecretLabel: z.string().trim().max(120).optional(),
@@ -77,13 +77,50 @@ const updateCommercialIntegrationSchema = z.object({
   enabled: z.boolean().optional(),
   environment: z.enum(['production', 'sandbox']).optional(),
   syncInterval: z.enum(['5m', '15m', '30m', '1h', '6h', '24h', 'manual']).optional(),
-  endpointUrl: z.string().trim().min(8).max(500).optional(),
+  endpointUrl: z.string().trim().max(500).optional(),
   apiKey: z.string().trim().max(500).optional(),
   apiSecret: z.string().trim().max(500).optional(),
 })
 
 const updateApiKeyStatusSchema = z.object({
   status: z.enum(['active', 'paused', 'revoked']),
+})
+
+const createCustomIntegrationSchema = externalReferenceInputSchema
+  .extend({
+    name: z.string().trim().min(2).max(140),
+    systemType: z.string().trim().min(2).max(40).optional(),
+    externalSystem: z.string().trim().min(2).max(40).optional(),
+    description: z.string().trim().max(400).optional(),
+    environment: z.enum(['production', 'sandbox']).optional(),
+    status: z.enum(['active', 'paused', 'revoked']).optional(),
+    roleId: z.string().trim().min(1).max(80),
+    webhookCallbackUrl: z.string().trim().max(300).optional(),
+    ipAllowlist: z.string().trim().max(300).optional(),
+    rateLimitPerMin: z.number().int().min(10).max(5000).optional(),
+  })
+  .refine((d) => Boolean(d.systemType || d.externalSystem), {
+    message: 'Se requiere systemType o externalSystem.',
+  })
+
+const updateCustomIntegrationSchema = z.object({
+  name: z.string().trim().min(2).max(140).optional(),
+  systemType: z.string().trim().min(2).max(40).optional(),
+  externalSystem: z.string().trim().min(2).max(40).optional(),
+  description: z.string().trim().max(400).optional(),
+  environment: z.enum(['production', 'sandbox']).optional(),
+  status: z.enum(['active', 'paused', 'revoked']).optional(),
+  roleId: z.string().trim().min(1).max(80).optional(),
+  webhookCallbackUrl: z.string().trim().max(300).optional(),
+  ipAllowlist: z.string().trim().max(300).optional(),
+  rateLimitPerMin: z.number().int().min(10).max(5000).optional(),
+})
+
+const testCustomIntegrationSchema = z.object({
+  moduleName: z.string().trim().min(1).max(80),
+  sectionName: z.string().trim().min(1).max(120),
+  method: z.enum(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']).default('GET'),
+  payload: z.unknown().optional(),
 })
 
 const createTicketSchema = externalReferenceInputSchema.extend({
@@ -261,6 +298,74 @@ export class ConfiguracionController {
   updateApiKeyStatus = async (req: Request, res: Response): Promise<void> => {
     const body = updateApiKeyStatusSchema.parse(req.body)
     res.json(await this.service.updateApiKeyStatus(req.tenantContext!, String(req.params.id), body.status))
+  }
+
+  getCustomIntegration = async (req: Request, res: Response): Promise<void> => {
+    res.json(await this.service.getCustomIntegration(req.tenantContext!, String(req.params.id)))
+  }
+
+  createCustomIntegration = async (req: Request, res: Response): Promise<void> => {
+    const normalized = normalizeExternalPayload(req.body as Record<string, unknown>)
+    const body = createCustomIntegrationSchema.parse(normalized)
+    res.status(201).json(
+      await this.service.createCustomIntegration(req.tenantContext!, {
+        name: body.name,
+        systemType: body.systemType || body.externalSystem || 'Otro',
+        description: body.description,
+        environment: body.environment,
+        status: body.status,
+        roleId: body.roleId,
+        webhookCallbackUrl: body.webhookCallbackUrl,
+        ipAllowlist: body.ipAllowlist,
+        rateLimitPerMin: body.rateLimitPerMin,
+        externalId: body.externalId,
+        externalSource: body.externalSource,
+      })
+    )
+  }
+
+  updateCustomIntegration = async (req: Request, res: Response): Promise<void> => {
+    const body = updateCustomIntegrationSchema.parse(req.body)
+    res.json(
+      await this.service.updateCustomIntegration(req.tenantContext!, String(req.params.id), {
+        name: body.name,
+        systemType: body.systemType || body.externalSystem,
+        description: body.description,
+        environment: body.environment,
+        status: body.status,
+        roleId: body.roleId,
+        webhookCallbackUrl: body.webhookCallbackUrl,
+        ipAllowlist: body.ipAllowlist,
+        rateLimitPerMin: body.rateLimitPerMin,
+      })
+    )
+  }
+
+  rotateCustomIntegrationKey = async (req: Request, res: Response): Promise<void> => {
+    res.json(await this.service.rotateCustomIntegrationKey(req.tenantContext!, String(req.params.id)))
+  }
+
+  deleteCustomIntegration = async (req: Request, res: Response): Promise<void> => {
+    await this.service.deleteCustomIntegration(req.tenantContext!, String(req.params.id))
+    res.status(204).send()
+  }
+
+  testCustomIntegrationEndpoint = async (req: Request, res: Response): Promise<void> => {
+    const body = testCustomIntegrationSchema.parse(req.body)
+    res.json(
+      await this.service.testCustomIntegrationEndpoint(req.tenantContext!, String(req.params.id), body)
+    )
+  }
+
+  clearIntegrationLogs = async (req: Request, res: Response): Promise<void> => {
+    const integrationIdRaw =
+      typeof req.query.integrationId === 'string'
+        ? req.query.integrationId.trim()
+        : typeof req.body?.integrationId === 'string'
+        ? req.body.integrationId.trim()
+        : 'all'
+    await this.service.clearIntegrationLogs(req.tenantContext!, integrationIdRaw || 'all')
+    res.status(204).send()
   }
 
   getSchedulerStatus = async (_req: Request, res: Response): Promise<void> => {

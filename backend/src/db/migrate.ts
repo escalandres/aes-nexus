@@ -3,7 +3,7 @@ import { getActiveDbMode, isPostgresEnabled, migratePostgresSchema } from './pos
 async function main() {
   if (!isPostgresEnabled()) {
     console.error(
-      'No hay una base PostgreSQL configurada en .env. Configura DATABASE_URL (Neon) o DOCKER_DATABASE_URL (Docker) con DB_PROVIDER=neon|docker|auto.'
+      'No hay una base PostgreSQL configurada en .env. Configura DB_HOST, DB_PORT, DB_NAME, DB_USER y DB_PASSWORD (o DATABASE_URL / DOCKER_DATABASE_URL).'
     )
     process.exit(1)
   }

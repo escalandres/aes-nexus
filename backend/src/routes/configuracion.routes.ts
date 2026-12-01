@@ -249,10 +249,81 @@ configuracionRouter.delete(
   requireSectionAccess('Configuración', 'Integraciones', 'full'),
   controller.deleteCommercialIntegration
 )
+configuracionRouter.get(
+  '/api-keys/:id',
+  requireSectionAccess('Configuración', 'Integraciones', 'view'),
+  controller.getCustomIntegration
+)
+configuracionRouter.post(
+  '/api-keys',
+  requireSectionAccess('Configuración', 'Integraciones', 'create'),
+  controller.createCustomIntegration
+)
+configuracionRouter.put(
+  '/api-keys/:id',
+  requireSectionAccess('Configuración', 'Integraciones', 'edit'),
+  controller.updateCustomIntegration
+)
+configuracionRouter.patch(
+  '/api-keys/:id',
+  requireSectionAccess('Configuración', 'Integraciones', 'edit'),
+  controller.updateCustomIntegration
+)
 configuracionRouter.patch(
   '/api-keys/:id/status',
   requireSectionAccess('Configuración', 'Integraciones', 'edit'),
   controller.updateApiKeyStatus
+)
+configuracionRouter.post(
+  '/api-keys/:id/rotate',
+  requireSectionAccess('Configuración', 'Integraciones', 'edit'),
+  controller.rotateCustomIntegrationKey
+)
+configuracionRouter.delete(
+  '/api-keys/:id',
+  requireSectionAccess('Configuración', 'Integraciones', 'full'),
+  controller.deleteCustomIntegration
+)
+configuracionRouter.post(
+  '/api-keys/:id/test',
+  requireSectionAccess('Configuración', 'Integraciones', 'edit'),
+  controller.testCustomIntegrationEndpoint
+)
+
+configuracionRouter.post(
+  '/custom-integrations',
+  requireSectionAccess('Configuración', 'Integraciones', 'create'),
+  controller.createCustomIntegration
+)
+configuracionRouter.put(
+  '/custom-integrations/:id',
+  requireSectionAccess('Configuración', 'Integraciones', 'edit'),
+  controller.updateCustomIntegration
+)
+configuracionRouter.patch(
+  '/custom-integrations/:id',
+  requireSectionAccess('Configuración', 'Integraciones', 'edit'),
+  controller.updateCustomIntegration
+)
+configuracionRouter.post(
+  '/custom-integrations/:id/rotate',
+  requireSectionAccess('Configuración', 'Integraciones', 'edit'),
+  controller.rotateCustomIntegrationKey
+)
+configuracionRouter.delete(
+  '/custom-integrations/:id',
+  requireSectionAccess('Configuración', 'Integraciones', 'full'),
+  controller.deleteCustomIntegration
+)
+configuracionRouter.post(
+  '/custom-integrations/:id/test',
+  requireSectionAccess('Configuración', 'Integraciones', 'edit'),
+  controller.testCustomIntegrationEndpoint
+)
+configuracionRouter.delete(
+  '/integration-logs',
+  requireSectionAccess('Configuración', 'Integraciones', 'edit'),
+  controller.clearIntegrationLogs
 )
 
 // Auditoría (desde Configuración)
