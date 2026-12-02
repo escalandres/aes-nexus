@@ -151,16 +151,19 @@ import {
   deleteCustomIntegrationApi,
   deleteRoleApi,
   fetchIntegrationsApi,
+  fetchNotificationStatusApi,
   fetchRolesApi,
   isApiAuthenticated,
   isUuid,
   rotateCustomIntegrationKeyApi,
+  saveNotificationPreferencesApi,
   saveRoleApi,
   syncCommercialIntegrationApi,
   testCustomIntegrationApi,
   updateCommercialIntegrationApi,
   updateCustomIntegrationApi,
   updateCustomIntegrationStatusApi,
+  type NotificationProviderStatus,
 } from '../services/erpApiService'
 
 export interface GeneralSettings {
@@ -455,6 +458,60 @@ export function SettingsSection({
       audioChime: typeof savedNotif.audioChime === 'boolean' ? savedNotif.audioChime : audioChime,
     }
   })
+
+  const [notifProviderStatus, setNotifProviderStatus] =
+    useState<NotificationProviderStatus | null>(null)
+
+  useEffect(() => {
+    if (!isApiAuthenticated()) return
+    let cancelled = false
+    void fetchNotificationStatusApi()
+      .then((status) => {
+        if (cancelled) return
+        setNotifProviderStatus(status)
+        const ns = (status.notificationSettings || {}) as Record<string, unknown>
+        const pushObj =
+          ns.pushAlerts && typeof ns.pushAlerts === 'object'
+            ? (ns.pushAlerts as Record<string, unknown>)
+            : null
+        const emailObj =
+          ns.emailAlerts && typeof ns.emailAlerts === 'object'
+            ? (ns.emailAlerts as Record<string, unknown>)
+            : null
+        setNotifPreferences((prev) => ({
+          pushStockAlerts:
+            pushObj && typeof pushObj.enabled === 'boolean'
+              ? pushObj.enabled
+              : prev.pushStockAlerts,
+          emailStockAlerts:
+            emailObj && typeof emailObj.enabled === 'boolean'
+              ? emailObj.enabled
+              : prev.emailStockAlerts,
+          salesOrdersAlerts:
+            typeof ns.salesOrdersAlerts === 'boolean'
+              ? ns.salesOrdersAlerts
+              : prev.salesOrdersAlerts,
+          receivablesAlerts:
+            typeof ns.receivablesAlerts === 'boolean'
+              ? ns.receivablesAlerts
+              : prev.receivablesAlerts,
+          weeklySummaryEmail:
+            typeof ns.weeklySummaryEmail === 'boolean'
+              ? ns.weeklySummaryEmail
+              : prev.weeklySummaryEmail,
+          audioChime:
+            typeof ns.audioChime === 'boolean'
+              ? ns.audioChime
+              : pushObj && typeof pushObj.sound === 'boolean'
+              ? pushObj.sound
+              : prev.audioChime,
+        }))
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   // Keep pushStockAlerts synchronized if toggled from Topbar or ExecutiveDashboard
   useEffect(() => {
@@ -1461,16 +1518,18 @@ export function SettingsSection({
     toast.success(t('settings.security.savedToast'), t('settings.item.Seguridad'))
   }
 
-  const handleSaveNotifications = () => {
+  const handleSaveNotifications = async () => {
+    let parsedPush: Record<string, unknown> = {}
+    let parsedEmail: Record<string, unknown> = {}
     try {
       const savedPush = localStorage.getItem('nexus_stock_push_alerts_config')
-      const parsedPush = savedPush ? JSON.parse(savedPush) : {}
+      parsedPush = savedPush ? JSON.parse(savedPush) : {}
       parsedPush.enabled = notifPreferences.pushStockAlerts
       parsedPush.sound = notifPreferences.audioChime
       localStorage.setItem('nexus_stock_push_alerts_config', JSON.stringify(parsedPush))
 
       const savedEmail = localStorage.getItem('nexus_stock_email_alerts_config')
-      const parsedEmail = savedEmail ? JSON.parse(savedEmail) : {}
+      parsedEmail = savedEmail ? JSON.parse(savedEmail) : {}
       parsedEmail.enabled = notifPreferences.emailStockAlerts
       localStorage.setItem('nexus_stock_email_alerts_config', JSON.stringify(parsedEmail))
 
@@ -1484,6 +1543,21 @@ export function SettingsSection({
       window.dispatchEvent(new CustomEvent('nexus_push_config_changed', { detail: { enabled: notifPreferences.pushStockAlerts } }))
     } catch {
       // fallback
+    }
+    if (isApiAuthenticated()) {
+      try {
+        await saveNotificationPreferencesApi({
+          lowStockAlerts: notifPreferences.pushStockAlerts || notifPreferences.emailStockAlerts,
+          salesOrdersAlerts: notifPreferences.salesOrdersAlerts,
+          receivablesAlerts: notifPreferences.receivablesAlerts,
+          weeklySummaryEmail: notifPreferences.weeklySummaryEmail,
+          audioChime: notifPreferences.audioChime,
+          pushAlerts: parsedPush,
+          emailAlerts: parsedEmail,
+        })
+      } catch {
+        // fallback already stored locally
+      }
     }
     recordAudit({
       category: 'settings',
@@ -6004,6 +6078,39 @@ export function SettingsSection({
                   </label>
                 </div>
               </div>
+
+              {notifProviderStatus && (
+                <div className="settings-section-card" style={{ marginTop: '14px' }}>
+                  <div className="card-header-row">
+                    <div>
+                      <h3>Proveedores de Despacho (Resend y Web Push)</h3>
+                      <p>Estado real de los canales transaccionales configurados en el servidor.</p>
+                    </div>
+                  </div>
+                  <div className="notif-toggle-row">
+                    <div>
+                      <strong>Correo Transaccional (Resend)</strong>
+                      <p>
+                        {notifProviderStatus.email.configured
+                          ? `API Key activa · Remitente: ${notifProviderStatus.email.fromEmail}`
+                          : 'Pendiente: define RESEND_API_KEY y RESEND_FROM_EMAIL en .env para enviar correos reales.'}
+                      </p>
+                    </div>
+                    <span className={`badge ${notifProviderStatus.email.configured ? 'badge-success' : 'badge-warning'}`}>
+                      {notifProviderStatus.email.configured ? 'Configurado' : 'Pendiente .env'}
+                    </span>
+                  </div>
+                  <div className="notif-toggle-row">
+                    <div>
+                      <strong>Web Push Nativo (VAPID + Service Worker)</strong>
+                      <p>
+                        Dispositivos activos en esta organización: <strong>{notifProviderStatus.webPush.activeSubscriptionsCount}</strong> · Origen VAPID: {notifProviderStatus.webPush.vapidSource === 'env' ? 'Variables .env' : 'Llave efímera dev'}
+                      </p>
+                    </div>
+                    <span className="badge badge-success">Activo</span>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

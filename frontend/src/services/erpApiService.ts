@@ -3537,3 +3537,133 @@ export async function deleteCommercialIntegrationApi(id: string): Promise<void> 
     method: 'DELETE',
   })
 }
+
+// ============================================================================
+// NOTIFICATIONS (RESEND EMAIL & WEB PUSH VAPID)
+// ============================================================================
+
+export interface NotificationDeliveryLogItem {
+  id: string
+  channel: 'email' | 'web_push'
+  provider: 'resend' | 'web-push'
+  eventType: string
+  recipient: string
+  subject: string
+  status: 'sent' | 'failed' | 'unconfigured' | 'skipped'
+  providerMessageId: string | null
+  errorMessage: string | null
+  createdAt: string
+}
+
+export interface NotificationProviderStatus {
+  email: {
+    provider: 'resend'
+    configured: boolean
+    fromEmail: string
+  }
+  webPush: {
+    provider: 'web-push'
+    configured: boolean
+    vapidPublicKey: string
+    vapidSource: 'env' | 'ephemeral-dev'
+    activeSubscriptionsCount: number
+    subscriptions: Array<{
+      id: string
+      userId: string | null
+      endpointHost: string
+      userAgent: string
+      active: boolean
+      lastNotifiedAt: string | null
+      createdAt: string
+    }>
+  }
+  notificationSettings: Record<string, unknown>
+  recentDeliveries: NotificationDeliveryLogItem[]
+}
+
+export interface StockAlertItemInput {
+  sku: string
+  name: string
+  stock: number
+  minStock: number
+  unitOfMeasure?: string
+  warehouseName?: string
+}
+
+export async function fetchVapidPublicKeyApi(): Promise<{
+  publicKey: string
+  source: 'env' | 'ephemeral-dev'
+}> {
+  return apiRequest('/notificaciones/vapid-public-key', { method: 'GET' })
+}
+
+export async function fetchNotificationStatusApi(): Promise<NotificationProviderStatus> {
+  return apiRequest('/notificaciones/status', { method: 'GET' })
+}
+
+export async function subscribeWebPushApi(input: {
+  endpoint: string
+  keys: { p256dh: string; auth: string }
+  userAgent?: string
+}) {
+  return apiRequest('/notificaciones/push/subscribe', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  })
+}
+
+export async function unsubscribeWebPushApi(
+  endpoint: string
+): Promise<{ unsubscribed: boolean }> {
+  return apiRequest('/notificaciones/push/unsubscribe', {
+    method: 'DELETE',
+    body: JSON.stringify({ endpoint }),
+  })
+}
+
+export async function sendTestWebPushApi(input?: {
+  title?: string
+  body?: string
+  vibrate?: boolean
+  highPriority?: boolean
+  items?: StockAlertItemInput[]
+}): Promise<{
+  sentCount: number
+  failedCount: number
+  totalSubscriptions: number
+  status: 'sent' | 'failed' | 'skipped'
+  log: NotificationDeliveryLogItem
+}> {
+  return apiRequest('/notificaciones/push/test', {
+    method: 'POST',
+    body: JSON.stringify(input ?? {}),
+  })
+}
+
+export async function sendTestEmailAlertApi(input?: {
+  recipients?: string[]
+  includePurchaseLink?: boolean
+  items?: StockAlertItemInput[]
+}): Promise<{
+  sent: boolean
+  status: 'sent' | 'failed' | 'unconfigured' | 'skipped'
+  provider: 'resend'
+  messageId: string | null
+  error: string | null
+  log: NotificationDeliveryLogItem
+}> {
+  return apiRequest('/notificaciones/email/test', {
+    method: 'POST',
+    body: JSON.stringify(input ?? {}),
+  })
+}
+
+export async function saveNotificationPreferencesApi(
+  patch: Record<string, unknown>
+): Promise<Record<string, unknown>> {
+  return apiRequest('/configuracion/notificaciones', {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  })
+}
+

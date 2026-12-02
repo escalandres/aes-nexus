@@ -1031,6 +1031,31 @@ export interface CommercialIntegrationEntity extends TenantScopedEntity {
   recentLogs: Array<Record<string, unknown>>
 }
 
+export interface PushSubscriptionEntity extends TenantScopedEntity {
+  userId: string | null
+  endpoint: string
+  p256dh: string
+  auth: string
+  userAgent: string
+  active: boolean
+  lastNotifiedAt: string | null
+}
+
+export interface NotificationDeliveryLogEntity {
+  id: string
+  organizationId: string
+  channel: 'email' | 'web_push'
+  provider: 'resend' | 'web-push'
+  eventType: string
+  recipient: string
+  subject: string
+  status: 'sent' | 'failed' | 'unconfigured' | 'skipped'
+  providerMessageId: string | null
+  errorMessage: string | null
+  metadata: Record<string, unknown>
+  createdAt: string
+}
+
 export interface SupportTicketNoteEntity {
   id: string
   author: string
@@ -1100,6 +1125,8 @@ export interface DatabaseState {
   workspaceSettings: WorkspaceSettingsEntity[]
   categoryStockThresholds: CategoryStockThresholdEntity[]
   commercialIntegrations: CommercialIntegrationEntity[]
+  pushSubscriptions: PushSubscriptionEntity[]
+  notificationDeliveryLogs: NotificationDeliveryLogEntity[]
   supportTickets: SupportTicketEntity[]
   subsidiaries: SubsidiaryEntity[]
   departments: DepartmentEntity[]
@@ -3237,6 +3264,8 @@ function createInitialSeed(): DatabaseState {
         metadata: null,
       },
     ],
+    pushSubscriptions: [],
+    notificationDeliveryLogs: [],
     auditLogs: [],
     idempotencyKeys: [],
     folioSequences: {},
@@ -3347,6 +3376,12 @@ export function readDb(): DatabaseState {
       }
       if (!Array.isArray(parsed.commercialIntegrations)) {
         parsed.commercialIntegrations = seed.commercialIntegrations
+      }
+      if (!Array.isArray(parsed.pushSubscriptions)) {
+        parsed.pushSubscriptions = []
+      }
+      if (!Array.isArray(parsed.notificationDeliveryLogs)) {
+        parsed.notificationDeliveryLogs = []
       }
       if (!Array.isArray(parsed.supportTickets)) {
         parsed.supportTickets = seed.supportTickets

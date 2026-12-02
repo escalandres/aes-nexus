@@ -9,7 +9,6 @@ import {
 } from '../db/postgres.ts'
 import {
   DEFAULT_ORG_ID,
-  hashPasswordScrypt,
   hashSecretSha256,
   persistDb,
   readDb,
@@ -19,6 +18,7 @@ import {
   type RoleDefinitionEntity,
 } from '../db/storage.ts'
 import type { RoleSectionPermissions } from '../types/common.ts'
+import { hashPassword } from '../utils/passwordHash.ts'
 
 interface OrganizationRow extends QueryResultRow {
   id: string
@@ -435,7 +435,7 @@ export class AuthRepository {
         .slice(0, 2)
         .map((part) => part[0]?.toUpperCase() || '')
         .join('') || 'AD'
-    const passwordHash = hashPasswordScrypt(params.password)
+    const passwordHash = await hashPassword(params.password)
     const externalId = params.externalId?.trim() || null
     const externalSource = params.externalSource?.trim().toLowerCase() || null
     const externalSyncedAt = externalId ? new Date().toISOString() : null
@@ -516,6 +516,32 @@ export class AuthRepository {
     db.users.push(user)
     persistDb(db)
     return user
+  }
+
+  async updateUserPasswordHash(userId: string, passwordHash: string): Promise<void> {
+    if (isPostgresEnabled()) {
+      await queryPg(
+        `
+          UPDATE core_users
+          SET password_hash = $2,
+              updated_at = NOW()
+          WHERE id = $1
+        `,
+        [userId, passwordHash]
+      )
+      return
+    }
+
+    const db = readDb()
+    const idx = db.users.findIndex((u) => u.id === userId)
+    if (idx !== -1) {
+      db.users[idx] = {
+        ...db.users[idx],
+        passwordHash,
+        updatedAt: new Date().toISOString(),
+      }
+      persistDb(db)
+    }
   }
 
   async createExternalApiKey(params: {

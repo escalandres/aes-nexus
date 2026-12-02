@@ -17,6 +17,7 @@ import type {
 } from '../types/common.ts'
 import { CompraService, type CreateReceptionInput } from './compra.service.ts'
 import { resolveExternalFields } from './integrations.service.ts'
+import { notificacionesService } from './notificaciones.service.ts'
 
 function round2(n: number): number {
   return Math.round((n + Number.EPSILON) * 100) / 100
@@ -612,6 +613,17 @@ export class OperacionesService {
       externalSyncedAt: updated.externalSyncedAt,
     })
 
+    if (updated.stockQuantity <= updated.minStock) {
+      void notificacionesService.notifyLowStockBreach(ctx.organizationId, {
+        sku: updated.sku,
+        name: updated.productName || updated.sku,
+        stock: updated.stockQuantity,
+        minStock: updated.minStock,
+        unitOfMeasure: updated.unitOfMeasure || 'Pza',
+        warehouseName: updated.warehouseName || undefined,
+      })
+    }
+
     return updated
   }
 
@@ -673,6 +685,17 @@ export class OperacionesService {
       summary: `Ajuste ${deltaQuantity > 0 ? `+${deltaQuantity}` : deltaQuantity} para ${existing.sku} (${adjusted.movement.folio}): ${input.reason.trim()}.`,
     })
 
+    if (adjusted.item.stockQuantity <= adjusted.item.minStock) {
+      void notificacionesService.notifyLowStockBreach(ctx.organizationId, {
+        sku: adjusted.item.sku,
+        name: adjusted.item.productName || adjusted.item.sku,
+        stock: adjusted.item.stockQuantity,
+        minStock: adjusted.item.minStock,
+        unitOfMeasure: adjusted.item.unitOfMeasure || 'Pza',
+        warehouseName: adjusted.item.warehouseName || undefined,
+      })
+    }
+
     return adjusted
   }
 
@@ -695,6 +718,17 @@ export class OperacionesService {
       entityId: id,
       summary: `Actualización de mínimo de stock para ${existing.sku} de ${existing.minStock} a ${input.minStock}.`,
     })
+
+    if (updated.stockQuantity <= updated.minStock) {
+      void notificacionesService.notifyLowStockBreach(ctx.organizationId, {
+        sku: updated.sku,
+        name: updated.productName || updated.sku,
+        stock: updated.stockQuantity,
+        minStock: updated.minStock,
+        unitOfMeasure: updated.unitOfMeasure || 'Pza',
+        warehouseName: updated.warehouseName || undefined,
+      })
+    }
 
     return updated
   }
@@ -858,6 +892,24 @@ export class OperacionesService {
       externalSource: ext.externalSource,
       externalSyncedAt: ext.externalSyncedAt,
     })
+
+    if (input.applyInventory) {
+      const updatedInv = await this.opsRepo.findInventoryByProductAndWarehouse(
+        ctx.organizationId,
+        product.id,
+        sourceWh.id
+      )
+      if (updatedInv && updatedInv.stockQuantity <= updatedInv.minStock) {
+        void notificacionesService.notifyLowStockBreach(ctx.organizationId, {
+          sku: updatedInv.sku,
+          name: updatedInv.productName || product.name,
+          stock: updatedInv.stockQuantity,
+          minStock: updatedInv.minStock,
+          unitOfMeasure: updatedInv.unitOfMeasure || 'Pza',
+          warehouseName: updatedInv.warehouseName || sourceWh.name,
+        })
+      }
+    }
 
     return created
   }

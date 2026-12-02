@@ -320,4 +320,10 @@ export const env = {
   rateLimitWindowMs: parsePositiveInt(process.env.API_RATE_LIMIT_WINDOW_MS, 15 * 60 * 1000),
   rateLimitMax: parsePositiveInt(process.env.API_RATE_LIMIT_MAX, 600),
   authRateLimitMax: parsePositiveInt(process.env.AUTH_RATE_LIMIT_MAX, 25),
+  resendApiKey: normalizeEnvString(process.env.RESEND_API_KEY),
+  resendFromEmail:
+    normalizeEnvString(process.env.RESEND_FROM_EMAIL) || 'AES Nexus ERP <onboarding@resend.dev>',
+  vapidPublicKey: normalizeEnvString(process.env.VAPID_PUBLIC_KEY),
+  vapidPrivateKey: normalizeEnvString(process.env.VAPID_PRIVATE_KEY),
+  vapidSubject: normalizeEnvString(process.env.VAPID_SUBJECT) || 'mailto:soporte@aes-nexus.local',
 } as const

@@ -10,7 +10,6 @@ import type { QueryResultRow } from 'pg'
 import { isPostgresEnabled, queryPg, toIsoString, toNullableIsoString, withPgTransaction } from '../db/postgres.ts'
 import { getPrismaClientReady } from '../db/prisma.ts'
 import {
-  hashPasswordScrypt,
   hashSecretSha256,
   paginateArray,
   persistDb,
@@ -25,6 +24,7 @@ import {
   type WorkspaceSettingsEntity,
 } from '../db/storage.ts'
 import type { PaginatedResult, PaginationQuery, RoleSectionPermissions } from '../types/common.ts'
+import { hashPassword } from '../utils/passwordHash.ts'
 
 export interface PublicWorkspaceUser {
   id: string
@@ -588,7 +588,7 @@ export class ConfiguracionRepository {
         .slice(0, 2)
         .map((p) => p[0]?.toUpperCase() || '')
         .join('') || 'US'
-    const passwordHash = hashPasswordScrypt(input.password)
+    const passwordHash = await hashPassword(input.password)
     const roles = input.roles
     const primaryRole = roles[0]
 
@@ -677,7 +677,7 @@ export class ConfiguracionRepository {
     if (isPostgresEnabled()) {
       await withPgTransaction(organizationId, async (client) => {
         if (patch.fullName !== undefined || patch.password !== undefined) {
-          const passwordHash = patch.password ? hashPasswordScrypt(patch.password) : undefined
+          const passwordHash = patch.password ? await hashPassword(patch.password) : undefined
           const initials = patch.fullName
             ? patch.fullName
                 .trim()
@@ -738,7 +738,7 @@ export class ConfiguracionRepository {
       ...curr,
       fullName,
       avatarInitials,
-      passwordHash: patch.password ? hashPasswordScrypt(patch.password) : curr.passwordHash,
+      passwordHash: patch.password ? await hashPassword(patch.password) : curr.passwordHash,
       status: patch.status ?? curr.status,
       rolesByOrg: patch.roles
         ? { ...curr.rolesByOrg, [organizationId]: patch.roles }

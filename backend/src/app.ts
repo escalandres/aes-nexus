@@ -1,5 +1,6 @@
 import express from 'express'
 import { ipKeyGenerator, rateLimit } from 'express-rate-limit'
+import { pinoHttp } from 'pino-http'
 import { env } from './config/env.ts'
 import { AppError } from './errors/AppError.ts'
 import { errorHandlerMiddleware } from './middlewares/errorHandler.ts'
@@ -17,6 +18,7 @@ import { gastosRouter } from './routes/gastos.routes.ts'
 import { healthRouter } from './routes/health.routes.ts'
 import { integrationsRouter } from './routes/integrations.routes.ts'
 import { inventarioRouter } from './routes/inventario.routes.ts'
+import { notificacionesRouter } from './routes/notificaciones.routes.ts'
 import { operacionesRouter } from './routes/operaciones.routes.ts'
 import { productoRouter } from './routes/producto.routes.ts'
 import { reportesRouter } from './routes/reportes.routes.ts'
@@ -28,6 +30,71 @@ function resolveRateLimitIp(req: express.Request): string {
   const normalized = normalizeClientIp(req.ip || req.socket.remoteAddress) || '127.0.0.1'
   return ipKeyGenerator(normalized)
 }
+
+function resolveLogPath(req: express.Request): string {
+  const raw = req.originalUrl || req.url || '/'
+  const qIdx = raw.indexOf('?')
+  return qIdx >= 0 ? raw.slice(0, qIdx) : raw
+}
+
+const apiHttpLogger = pinoHttp<express.Request, express.Response>({
+  level: process.env.LOG_LEVEL?.trim() || 'info',
+  genReqId: (req) => req.requestId || 'unknown',
+  customAttributeKeys: {
+    reqId: 'requestId',
+    responseTime: 'latencyMs',
+  },
+  redact: {
+    paths: [
+      'req.headers.authorization',
+      'req.headers.cookie',
+      'req.headers["x-api-key"]',
+      'req.headers["x-auth-token"]',
+      'res.headers["set-cookie"]',
+    ],
+    censor: '[REDACTED]',
+  },
+  serializers: {
+    req(serializedReq) {
+      const rawReq = serializedReq.raw as express.Request | undefined
+      return {
+        id: serializedReq.id,
+        method: serializedReq.method,
+        path: rawReq ? resolveLogPath(rawReq) : (serializedReq.url || '/').split('?')[0],
+        remoteAddress: normalizeClientIp(serializedReq.remoteAddress) || 'unknown',
+      }
+    },
+    res(serializedRes) {
+      return {
+        statusCode: serializedRes.statusCode,
+      }
+    },
+  },
+  autoLogging: {
+    ignore: (req) => req.method === 'OPTIONS',
+  },
+  customLogLevel: (_req, res, err) => {
+    if (err || res.statusCode >= 500) return 'error'
+    if (res.statusCode >= 400) return 'warn'
+    return 'info'
+  },
+  customSuccessObject: (req, res, val) => ({
+    ...val,
+    method: req.method,
+    path: resolveLogPath(req),
+    status: res.statusCode,
+  }),
+  customErrorObject: (req, res, _err, val) => ({
+    ...val,
+    method: req.method,
+    path: resolveLogPath(req),
+    status: res.statusCode,
+  }),
+  customSuccessMessage: (req, res, responseTime) =>
+    `${req.method} ${resolveLogPath(req)} ${res.statusCode} ${Math.round(responseTime)}ms`,
+  customErrorMessage: (req, res, err) =>
+    `${req.method} ${resolveLogPath(req)} ${res.statusCode} ${err.message}`,
+})
 
 const apiRateLimiter = rateLimit({
   windowMs: env.rateLimitWindowMs,
@@ -68,6 +135,7 @@ const authRateLimiter = rateLimit({
 
 function applyCommonApiMiddlewares(router: express.Router) {
   router.use(requestContextMiddleware)
+  router.use(apiHttpLogger)
 
   // Strict origin handling for cross-origin API calls (no wildcard with auth)
   const allowedOrigins = env.corsOrigin
@@ -116,6 +184,7 @@ function mountV1Routes(router: express.Router) {
   router.use('/reportes', reportesRouter)
   router.use('/search', searchRouter)
   router.use('/configuracion', configuracionRouter)
+  router.use('/notificaciones', notificacionesRouter)
   router.use('/soporte', soporteRouter)
 }
 

@@ -1,12 +1,12 @@
 import crypto from 'node:crypto'
 import { env } from '../config/env.ts'
-import { verifyPasswordScrypt } from '../db/storage.ts'
 import { AppError } from '../errors/AppError.ts'
 import { signSessionToken } from '../middlewares/tenantAuth.ts'
 import { AuditRepository } from '../repositories/audit.repository.ts'
 import { AuthRepository } from '../repositories/auth.repository.ts'
 import type { RoleSectionPermissions, SectionAccessLevel, TenantContext } from '../types/common.ts'
 import { validateIpAllowlist } from '../utils/ipAllowlist.ts'
+import { hashPassword, verifyPassword } from '../utils/passwordHash.ts'
 import { assertSafeExternalUrl } from '../utils/urlSecurity.ts'
 
 const LEVEL_RANK: Record<SectionAccessLevel, number> = {
@@ -103,15 +103,22 @@ export class AuthService {
       throw new AppError(401, 'UNAUTHORIZED', 'Credenciales inválidas.')
     }
 
+    let matchesEnvPasscode = false
     if (env.adminBootstrapPasscode && user.rolesByOrg[user.organizationIds[0]]?.includes('Administrador')) {
       const pBuf = Buffer.from(input.password, 'utf8')
       const eBuf = Buffer.from(env.adminBootstrapPasscode, 'utf8')
-      const matchesEnvPasscode = pBuf.length === eBuf.length && crypto.timingSafeEqual(pBuf, eBuf)
-      if (!matchesEnvPasscode && !verifyPasswordScrypt(input.password, user.passwordHash)) {
+      matchesEnvPasscode = pBuf.length === eBuf.length && crypto.timingSafeEqual(pBuf, eBuf)
+    }
+
+    if (!matchesEnvPasscode) {
+      const verification = await verifyPassword(input.password, user.passwordHash)
+      if (!verification.valid) {
         throw new AppError(401, 'UNAUTHORIZED', 'Credenciales inválidas.')
       }
-    } else if (!verifyPasswordScrypt(input.password, user.passwordHash)) {
-      throw new AppError(401, 'UNAUTHORIZED', 'Credenciales inválidas.')
+      if (verification.needsRehash) {
+        const upgradedHash = await hashPassword(input.password)
+        await this.authRepo.updateUserPasswordHash(user.id, upgradedHash)
+      }
     }
 
     const orgs = await this.authRepo.listOrganizationsForUser(user)
