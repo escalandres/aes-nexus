@@ -3667,3 +3667,68 @@ export async function saveNotificationPreferencesApi(
   })
 }
 
+export interface StorageAttachmentRecord {
+  id: string
+  organizationId: string
+  entityType: string
+  entityId: string
+  storageBucket: string
+  storageKey: string
+  fileName: string
+  mimeType: string
+  sizeBytes: number
+  sha256Checksum: string
+  createdBy: string | null
+  createdAt: string
+}
+
+export async function uploadStorageAttachmentApi(input: {
+  fileName: string
+  mimeType: string
+  contentBase64: string
+  entityType?: string
+  entityId?: string
+}): Promise<{
+  attachment: StorageAttachmentRecord
+  presignedUrl: string
+  provider: string
+}> {
+  return apiRequest('/storage/upload', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  })
+}
+
+export async function listStorageAttachmentsApi(filters?: {
+  entityType?: string
+  entityId?: string
+  limit?: number
+}): Promise<{ items: StorageAttachmentRecord[] }> {
+  const params = new URLSearchParams()
+  if (filters?.entityType) params.set('entityType', filters.entityType)
+  if (filters?.entityId) params.set('entityId', filters.entityId)
+  if (filters?.limit) params.set('limit', String(filters.limit))
+  const qs = params.toString()
+  return apiRequest(`/storage/objects${qs ? `?${qs}` : ''}`)
+}
+
+export async function getStorageAttachmentUrlApi(
+  id: string,
+  expiresIn = 900
+): Promise<{
+  attachment: StorageAttachmentRecord
+  presignedUrl: string
+  expiresIn: number
+  provider: string
+}> {
+  return apiRequest(`/storage/objects/${encodeURIComponent(id)}?expiresIn=${expiresIn}`)
+}
+
+export async function deleteStorageAttachmentApi(
+  id: string
+): Promise<{ deleted: true; id: string }> {
+  return apiRequest(`/storage/objects/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  })
+}
+

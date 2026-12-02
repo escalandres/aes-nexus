@@ -369,12 +369,12 @@ INSERT INTO pur_requisitions (
   items, notes
 )
 VALUES (
-  'r2a00001-0000-4000-8000-000000000001',
+  '17a00001-0000-4000-8000-000000000001',
   '00000000-0000-4000-8000-000000000001',
   'REQ-2026-001',
   '2026-11-01',
   'Andrea Morales Escala',
-  'w1a00001-0000-4000-8000-000000000001',
+  '1da00001-0000-4000-8000-000000000001',
   'Almacén Central Monterrey',
   'Alta',
   'Convertida a OC',
@@ -382,7 +382,7 @@ VALUES (
   41000.00,
   'MXN',
   'OC-2026-001',
-  '[{"productId":"p1a00001-0000-4000-8000-000000000001","sku":"HW-POS-100","name":"Terminal Punto de Venta Pro X1","quantity":5,"unitPrice":8200,"discountPct":0,"taxRate":16,"lineSubtotal":41000,"lineTax":6560,"lineTotal":47560}]'::jsonb,
+  '[{"productId":"16a00001-0000-4000-8000-000000000001","sku":"HW-POS-100","name":"Terminal Punto de Venta Pro X1","quantity":5,"unitPrice":8200,"discountPct":0,"taxRate":16,"lineSubtotal":41000,"lineTax":6560,"lineTotal":47560}]'::jsonb,
   'Reposición inicial de hardware POS para almacén central.'
 )
 ON CONFLICT (organization_id, folio) DO NOTHING;
@@ -393,13 +393,13 @@ INSERT INTO pur_orders (
   exchange_rate, subtotal, tax_amount, total, items, notes
 )
 VALUES (
-  'o2a00001-0000-4000-8000-000000000001',
+  '15a00001-0000-4000-8000-000000000001',
   '00000000-0000-4000-8000-000000000001',
   'OC-2026-001',
-  'r2a00001-0000-4000-8000-000000000001',
-  'v1a00001-0000-4000-8000-000000000001',
+  '17a00001-0000-4000-8000-000000000001',
+  '1ca00001-0000-4000-8000-000000000001',
   'Logística y Suministros del Norte S.A.',
-  'w1a00001-0000-4000-8000-000000000001',
+  '1da00001-0000-4000-8000-000000000001',
   'Almacén Central Monterrey',
   '2026-11-02',
   '2026-11-08',
@@ -409,7 +409,7 @@ VALUES (
   41000.00,
   6560.00,
   47560.00,
-  '[{"productId":"p1a00001-0000-4000-8000-000000000001","sku":"HW-POS-100","name":"Terminal Punto de Venta Pro X1","quantity":5,"unitPrice":8200,"discountPct":0,"taxRate":16,"lineSubtotal":41000,"lineTax":6560,"lineTotal":47560}]'::jsonb,
+  '[{"productId":"16a00001-0000-4000-8000-000000000001","sku":"HW-POS-100","name":"Terminal Punto de Venta Pro X1","quantity":5,"unitPrice":8200,"discountPct":0,"taxRate":16,"lineSubtotal":41000,"lineTax":6560,"lineTotal":47560}]'::jsonb,
   'Orden de compra recibida completamente en almacén central.'
 )
 ON CONFLICT (organization_id, folio) DO NOTHING;
@@ -420,19 +420,19 @@ INSERT INTO pur_receptions (
   received_by, received_at, status, lines, notes
 )
 VALUES (
-  'rc200001-0000-4000-8000-000000000001',
+  '18200001-0000-4000-8000-000000000001',
   '00000000-0000-4000-8000-000000000001',
   'REC-2026-001',
-  'o2a00001-0000-4000-8000-000000000001',
+  '15a00001-0000-4000-8000-000000000001',
   'OC-2026-001',
-  'v1a00001-0000-4000-8000-000000000001',
+  '1ca00001-0000-4000-8000-000000000001',
   'Logística y Suministros del Norte S.A.',
-  'w1a00001-0000-4000-8000-000000000001',
+  '1da00001-0000-4000-8000-000000000001',
   'Almacén Central Monterrey',
   'Andrea Morales Escala',
   '2026-11-08T16:00:00Z',
   'Completada',
-  '[{"productId":"p1a00001-0000-4000-8000-000000000001","sku":"HW-POS-100","name":"Terminal Punto de Venta Pro X1","orderedQty":5,"receivedQty":5,"unitCost":8200}]'::jsonb,
+  '[{"productId":"16a00001-0000-4000-8000-000000000001","sku":"HW-POS-100","name":"Terminal Punto de Venta Pro X1","orderedQty":5,"receivedQty":5,"unitCost":8200}]'::jsonb,
   'Recepción completa verificada sin incidencias.'
 )
 ON CONFLICT (organization_id, folio) DO NOTHING;
@@ -447,9 +447,9 @@ VALUES (
   '00000000-0000-4000-8000-000000000001',
   'FP-2026-001',
   'FAC-PRV-9910',
-  'o2a00001-0000-4000-8000-000000000001',
+  '15a00001-0000-4000-8000-000000000001',
   'OC-2026-001',
-  'v1a00001-0000-4000-8000-000000000001',
+  '1ca00001-0000-4000-8000-000000000001',
   'Logística y Suministros del Norte S.A.',
   '2026-11-08',
   '2026-12-08',
@@ -461,7 +461,7 @@ VALUES (
   47560.00,
   0.00,
   'Transferencia SPEI',
-  '[{"productId":"p1a00001-0000-4000-8000-000000000001","sku":"HW-POS-100","name":"Terminal Punto de Venta Pro X1","quantity":5,"unitPrice":8200,"discountPct":0,"taxRate":16,"lineSubtotal":41000,"lineTax":6560,"lineTotal":47560}]'::jsonb,
+  '[{"productId":"16a00001-0000-4000-8000-000000000001","sku":"HW-POS-100","name":"Terminal Punto de Venta Pro X1","quantity":5,"unitPrice":8200,"discountPct":0,"taxRate":16,"lineSubtotal":41000,"lineTax":6560,"lineTotal":47560}]'::jsonb,
   'Factura de proveedor asociada a OC-2026-001.'
 )
 ON CONFLICT (organization_id, folio) DO NOTHING;

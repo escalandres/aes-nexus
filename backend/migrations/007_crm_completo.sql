@@ -218,7 +218,7 @@ INSERT INTO crm_suppliers (
   external_id, external_source, external_synced_at
 )
 VALUES (
-  'v1a00001-0000-4000-8000-000000000001',
+  '1ca00001-0000-4000-8000-000000000001',
   '00000000-0000-4000-8000-000000000001',
   'PRV-001',
   'company',

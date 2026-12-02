@@ -34,3 +34,4 @@ GEMINI.local.md
 ai-transcripts/
 ai-logs/
 prompt-history/
+.neon

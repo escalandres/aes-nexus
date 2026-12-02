@@ -1075,6 +1075,22 @@ export interface SupportTicketEntity extends TenantScopedEntity {
   notes: SupportTicketNoteEntity[]
 }
 
+export interface AttachmentEntity {
+  id: string
+  organizationId: string
+  entityType: string
+  entityId: string
+  storageBucket: string
+  storageKey: string
+  fileName: string
+  mimeType: string
+  sizeBytes: number
+  sha256Checksum: string
+  isEncryptedSecret: boolean
+  createdBy: string | null
+  createdAt: string
+}
+
 export interface IdempotencyRecord {
   organizationId: string
   idempotencyKey: string
@@ -1128,6 +1144,7 @@ export interface DatabaseState {
   pushSubscriptions: PushSubscriptionEntity[]
   notificationDeliveryLogs: NotificationDeliveryLogEntity[]
   supportTickets: SupportTicketEntity[]
+  attachments: AttachmentEntity[]
   subsidiaries: SubsidiaryEntity[]
   departments: DepartmentEntity[]
   locations: LocationEntity[]
@@ -1410,7 +1427,7 @@ function createInitialSeed(): DatabaseState {
     ],
     vendors: [
       {
-        id: 'v1a00001-0000-4000-8000-000000000001',
+        id: '1ca00001-0000-4000-8000-000000000001',
         organizationId: DEFAULT_ORG_ID,
         vendorCode: 'PRV-001',
         entityType: 'company',
@@ -1438,7 +1455,7 @@ function createInitialSeed(): DatabaseState {
       {
         id: 'b1a00001-0000-4000-8000-000000000001',
         organizationId: DEFAULT_ORG_ID,
-        supplierId: 'v1a00001-0000-4000-8000-000000000001',
+        supplierId: '1ca00001-0000-4000-8000-000000000001',
         alias: 'BBVA Operativa Norte',
         bankName: 'BBVA México',
         clabe: '012580001234567892',
@@ -1465,8 +1482,8 @@ function createInitialSeed(): DatabaseState {
         phone: '+52 81 8000 1001',
         position: 'Dirección de Operaciones',
         departmentId: 'd1a00001-0000-4000-8000-000000000001',
-        locationId: 'l1a00001-0000-4000-8000-000000000001',
-        subsidiaryId: 's1a00001-0000-4000-8000-000000000001',
+        locationId: '12a00001-0000-4000-8000-000000000001',
+        subsidiaryId: '19a00001-0000-4000-8000-000000000001',
         status: 'Activo',
         contractType: 'Tiempo indeterminado',
         paymentFrequency: 'Quincenal',
@@ -1569,7 +1586,7 @@ function createInitialSeed(): DatabaseState {
     ],
     catalogItems: [
       {
-        id: 'p1a00001-0000-4000-8000-000000000001',
+        id: '16a00001-0000-4000-8000-000000000001',
         organizationId: DEFAULT_ORG_ID,
         sku: 'HW-POS-100',
         name: 'Terminal Punto de Venta Pro X1',
@@ -1611,7 +1628,7 @@ function createInitialSeed(): DatabaseState {
         total: 43500,
         items: [
           {
-            productId: 'p1a00001-0000-4000-8000-000000000001',
+            productId: '16a00001-0000-4000-8000-000000000001',
             sku: 'HW-POS-100',
             name: 'Terminal Punto de Venta Pro X1',
             quantity: 3,
@@ -1655,7 +1672,7 @@ function createInitialSeed(): DatabaseState {
         paymentMethod: 'Transferencia SPEI',
         items: [
           {
-            productId: 'p1a00001-0000-4000-8000-000000000001',
+            productId: '16a00001-0000-4000-8000-000000000001',
             sku: 'HW-POS-100',
             name: 'Terminal Punto de Venta Pro X1',
             quantity: 3,
@@ -1679,14 +1696,14 @@ function createInitialSeed(): DatabaseState {
     customerReturns: [],
     purchaseRequisitions: [
       {
-        id: 'r2a00001-0000-4000-8000-000000000001',
+        id: '17a00001-0000-4000-8000-000000000001',
         organizationId: DEFAULT_ORG_ID,
         folio: 'REQ-2026-001',
         requestDate: '2026-11-01',
         requesterName: 'Andrea Morales Escala',
         departmentId: 'd1a00001-0000-4000-8000-000000000001',
         departmentName: 'Dirección y Administración',
-        warehouseId: 'w1a00001-0000-4000-8000-000000000001',
+        warehouseId: '1da00001-0000-4000-8000-000000000001',
         warehouseName: 'Almacén Central Monterrey',
         priority: 'Alta',
         status: 'Convertida a OC',
@@ -1698,7 +1715,7 @@ function createInitialSeed(): DatabaseState {
         approvedAt: now,
         items: [
           {
-            productId: 'p1a00001-0000-4000-8000-000000000001',
+            productId: '16a00001-0000-4000-8000-000000000001',
             sku: 'HW-POS-100',
             name: 'Terminal Punto de Venta Pro X1',
             quantity: 5,
@@ -1721,13 +1738,13 @@ function createInitialSeed(): DatabaseState {
     ],
     purchaseOrders: [
       {
-        id: 'o2a00001-0000-4000-8000-000000000001',
+        id: '15a00001-0000-4000-8000-000000000001',
         organizationId: DEFAULT_ORG_ID,
         folio: 'OC-2026-001',
-        requisitionId: 'r2a00001-0000-4000-8000-000000000001',
-        supplierId: 'v1a00001-0000-4000-8000-000000000001',
+        requisitionId: '17a00001-0000-4000-8000-000000000001',
+        supplierId: '1ca00001-0000-4000-8000-000000000001',
         supplierName: 'Logística y Suministros del Norte S.A.',
-        warehouseId: 'w1a00001-0000-4000-8000-000000000001',
+        warehouseId: '1da00001-0000-4000-8000-000000000001',
         warehouseName: 'Almacén Central Monterrey',
         orderDate: '2026-11-02',
         expectedDate: '2026-11-08',
@@ -1739,7 +1756,7 @@ function createInitialSeed(): DatabaseState {
         total: 47560,
         items: [
           {
-            productId: 'p1a00001-0000-4000-8000-000000000001',
+            productId: '16a00001-0000-4000-8000-000000000001',
             sku: 'HW-POS-100',
             name: 'Terminal Punto de Venta Pro X1',
             quantity: 5,
@@ -1763,21 +1780,21 @@ function createInitialSeed(): DatabaseState {
     ],
     purchaseReceptions: [
       {
-        id: 'rc200001-0000-4000-8000-000000000001',
+        id: '18200001-0000-4000-8000-000000000001',
         organizationId: DEFAULT_ORG_ID,
         folio: 'REC-2026-001',
-        purchaseOrderId: 'o2a00001-0000-4000-8000-000000000001',
+        purchaseOrderId: '15a00001-0000-4000-8000-000000000001',
         purchaseOrderFolio: 'OC-2026-001',
-        supplierId: 'v1a00001-0000-4000-8000-000000000001',
+        supplierId: '1ca00001-0000-4000-8000-000000000001',
         supplierName: 'Logística y Suministros del Norte S.A.',
-        warehouseId: 'w1a00001-0000-4000-8000-000000000001',
+        warehouseId: '1da00001-0000-4000-8000-000000000001',
         warehouseName: 'Almacén Central Monterrey',
         receivedBy: 'Andrea Morales Escala',
         receivedAt: '2026-11-08T16:00:00.000Z',
         status: 'Completada',
         lines: [
           {
-            productId: 'p1a00001-0000-4000-8000-000000000001',
+            productId: '16a00001-0000-4000-8000-000000000001',
             sku: 'HW-POS-100',
             name: 'Terminal Punto de Venta Pro X1',
             orderedQty: 5,
@@ -1800,9 +1817,9 @@ function createInitialSeed(): DatabaseState {
         organizationId: DEFAULT_ORG_ID,
         folio: 'FP-2026-001',
         supplierInvoiceRef: 'FAC-PRV-9910',
-        purchaseOrderId: 'o2a00001-0000-4000-8000-000000000001',
+        purchaseOrderId: '15a00001-0000-4000-8000-000000000001',
         purchaseOrderFolio: 'OC-2026-001',
-        supplierId: 'v1a00001-0000-4000-8000-000000000001',
+        supplierId: '1ca00001-0000-4000-8000-000000000001',
         supplierName: 'Logística y Suministros del Norte S.A.',
         issueDate: '2026-11-08',
         dueDate: '2026-12-08',
@@ -1816,7 +1833,7 @@ function createInitialSeed(): DatabaseState {
         paymentMethod: 'Transferencia SPEI',
         items: [
           {
-            productId: 'p1a00001-0000-4000-8000-000000000001',
+            productId: '16a00001-0000-4000-8000-000000000001',
             sku: 'HW-POS-100',
             name: 'Terminal Punto de Venta Pro X1',
             quantity: 5,
@@ -1840,11 +1857,11 @@ function createInitialSeed(): DatabaseState {
     supplierReturns: [],
     warehouses: [
       {
-        id: 'w1a00001-0000-4000-8000-000000000001',
+        id: '1da00001-0000-4000-8000-000000000001',
         organizationId: DEFAULT_ORG_ID,
         code: 'ALM-CENT',
         name: 'Almacén Central Monterrey',
-        locationId: 'l1a00001-0000-4000-8000-000000000001',
+        locationId: '12a00001-0000-4000-8000-000000000001',
         locationType: 'Almacén / Bodega',
         city: 'Monterrey',
         state: 'Nuevo León',
@@ -1862,7 +1879,7 @@ function createInitialSeed(): DatabaseState {
         deletedAt: null,
       },
       {
-        id: 'w1a00001-0000-4000-8000-000000000002',
+        id: '1da00001-0000-4000-8000-000000000002',
         organizationId: DEFAULT_ORG_ID,
         code: 'ALM-CDMX',
         name: 'Almacén Central Vallejo',
@@ -1886,13 +1903,13 @@ function createInitialSeed(): DatabaseState {
     ],
     inventoryItems: [
       {
-        id: 'i1a00001-0000-4000-8000-000000000001',
+        id: '11a00001-0000-4000-8000-000000000001',
         organizationId: DEFAULT_ORG_ID,
-        productId: 'p1a00001-0000-4000-8000-000000000001',
+        productId: '16a00001-0000-4000-8000-000000000001',
         sku: 'HW-POS-100',
         productName: 'Terminal Punto de Venta Pro X1',
         category: 'Hardware',
-        warehouseId: 'w1a00001-0000-4000-8000-000000000001',
+        warehouseId: '1da00001-0000-4000-8000-000000000001',
         warehouseName: 'Almacén Central Monterrey',
         stockQuantity: 28,
         reservedQuantity: 4,
@@ -1912,14 +1929,14 @@ function createInitialSeed(): DatabaseState {
     ],
     stockMovements: [
       {
-        id: 'mv200001-0000-4000-8000-000000000001',
+        id: '14200001-0000-4000-8000-000000000001',
         organizationId: DEFAULT_ORG_ID,
         folio: 'MOV-2026-001',
         movementDate: '2026-11-08T16:00:00.000Z',
-        productId: 'p1a00001-0000-4000-8000-000000000001',
+        productId: '16a00001-0000-4000-8000-000000000001',
         sku: 'HW-POS-100',
         productName: 'Terminal Punto de Venta Pro X1',
-        warehouseId: 'w1a00001-0000-4000-8000-000000000001',
+        warehouseId: '1da00001-0000-4000-8000-000000000001',
         sourceWarehouseName: 'Almacén Central Monterrey',
         targetWarehouseId: null,
         targetWarehouseName: null,
@@ -1939,15 +1956,15 @@ function createInitialSeed(): DatabaseState {
     ],
     transfers: [
       {
-        id: 't2a00001-0000-4000-8000-000000000001',
+        id: '1ba00001-0000-4000-8000-000000000001',
         organizationId: DEFAULT_ORG_ID,
         folio: 'TRF-2026-001',
         transferDate: '2026-11-04',
         expectedArrival: '2026-11-05',
         completedDate: '2026-11-05',
-        fromWarehouseId: 'w1a00001-0000-4000-8000-000000000001',
+        fromWarehouseId: '1da00001-0000-4000-8000-000000000001',
         sourceWarehouseName: 'Almacén Central Monterrey',
-        toWarehouseId: 'w1a00001-0000-4000-8000-000000000002',
+        toWarehouseId: '1da00001-0000-4000-8000-000000000002',
         targetWarehouseName: 'Almacén Central Vallejo',
         status: 'Completado',
         transferMode: 'Inmediato',
@@ -1958,8 +1975,8 @@ function createInitialSeed(): DatabaseState {
         items: [
           {
             id: 'trfi-seed-1',
-            inventoryItemId: 'i1a00001-0000-4000-8000-000000000001',
-            productId: 'p1a00001-0000-4000-8000-000000000001',
+            inventoryItemId: '11a00001-0000-4000-8000-000000000001',
+            productId: '16a00001-0000-4000-8000-000000000001',
             sku: 'HW-POS-100',
             name: 'Terminal Punto de Venta Pro X1',
             unitOfMeasure: 'Pieza',
@@ -1980,7 +1997,7 @@ function createInitialSeed(): DatabaseState {
     ],
     shipments: [
       {
-        id: 'sh200001-0000-4000-8000-000000000001',
+        id: '1a200001-0000-4000-8000-000000000001',
         organizationId: DEFAULT_ORG_ID,
         folio: 'DESP-2026-001',
         orderId: null,
@@ -1988,7 +2005,7 @@ function createInitialSeed(): DatabaseState {
         clientId: 'c1a00001-0000-4000-8000-000000000001',
         clientCompany: 'Grupo Industrial Regio S.A. de C.V.',
         clientName: 'Laura Garza Montemayor',
-        warehouseId: 'w1a00001-0000-4000-8000-000000000001',
+        warehouseId: '1da00001-0000-4000-8000-000000000001',
         warehouseName: 'Almacén Central Monterrey',
         carrier: 'Logística del Valle',
         trackingNumber: 'LV-MTY-882104',
@@ -2404,9 +2421,9 @@ function createInitialSeed(): DatabaseState {
         organizationId: DEFAULT_ORG_ID,
         folio: 'CXP-2026-001',
         billId: 'fb200001-0000-4000-8000-000000000001',
-        purchaseOrderId: 'o2a00001-0000-4000-8000-000000000001',
+        purchaseOrderId: '15a00001-0000-4000-8000-000000000001',
         purchaseOrderFolio: 'OC-2026-001',
-        supplierId: 'v1a00001-0000-4000-8000-000000000001',
+        supplierId: '1ca00001-0000-4000-8000-000000000001',
         supplierCompany: 'Atlas Comercial',
         supplierContact: 'contacto@atlascomercial.mx',
         issueDate: '2026-10-28',
@@ -2435,7 +2452,7 @@ function createInitialSeed(): DatabaseState {
         billId: null,
         purchaseOrderId: null,
         purchaseOrderFolio: 'OC-2026-002',
-        supplierId: 'v1a00001-0000-4000-8000-000000000001',
+        supplierId: '1ca00001-0000-4000-8000-000000000001',
         supplierCompany: 'Atlas Comercial',
         supplierContact: 'contacto@atlascomercial.mx',
         issueDate: '2026-11-04',
@@ -2656,7 +2673,7 @@ function createInitialSeed(): DatabaseState {
         departmentId: 'd1a00001-0000-4000-8000-000000000001',
         departmentName: 'Dirección y Administración',
         costCenter: 'CC-100',
-        locationId: 'l1a00001-0000-4000-8000-000000000001',
+        locationId: '12a00001-0000-4000-8000-000000000001',
         locationName: 'Matriz Monterrey Centro',
         chartAccountId: null,
         accountCode: '6001-001',
@@ -2696,7 +2713,7 @@ function createInitialSeed(): DatabaseState {
         departmentId: 'd1a00001-0000-4000-8000-000000000001',
         departmentName: 'Operaciones y Logística',
         costCenter: 'CC-200',
-        locationId: 'l1a00001-0000-4000-8000-000000000001',
+        locationId: '12a00001-0000-4000-8000-000000000001',
         locationName: 'Almacén Central Vallejo',
         chartAccountId: null,
         accountCode: '6003-001',
@@ -2736,7 +2753,7 @@ function createInitialSeed(): DatabaseState {
         departmentId: 'd1a00001-0000-4000-8000-000000000001',
         departmentName: 'Finanzas y Tesorería',
         costCenter: 'CC-300',
-        locationId: 'l1a00001-0000-4000-8000-000000000001',
+        locationId: '12a00001-0000-4000-8000-000000000001',
         locationName: 'Sede Corporativa Reforma',
         chartAccountId: null,
         accountCode: '2005-001',
@@ -2879,7 +2896,7 @@ function createInitialSeed(): DatabaseState {
         departmentId: 'd1a00001-0000-4000-8000-000000000001',
         departmentName: 'Dirección y Administración',
         costCenter: 'CC-100',
-        locationId: 'l1a00001-0000-4000-8000-000000000001',
+        locationId: '12a00001-0000-4000-8000-000000000001',
         locationName: 'Matriz Monterrey Centro',
         chartAccountId: null,
         accountCode: '6001-001',
@@ -2912,7 +2929,7 @@ function createInitialSeed(): DatabaseState {
         departmentId: 'd1a00001-0000-4000-8000-000000000001',
         departmentName: 'Operaciones y Logística',
         costCenter: 'CC-200',
-        locationId: 'l1a00001-0000-4000-8000-000000000001',
+        locationId: '12a00001-0000-4000-8000-000000000001',
         locationName: 'Matriz Monterrey Centro',
         chartAccountId: null,
         accountCode: '6003-001',
@@ -3191,7 +3208,7 @@ function createInitialSeed(): DatabaseState {
     ],
     subsidiaries: [
       {
-        id: 's1a00001-0000-4000-8000-000000000001',
+        id: '19a00001-0000-4000-8000-000000000001',
         organizationId: DEFAULT_ORG_ID,
         code: 'EMP-MX-01',
         legalName: 'Brújula Estudio S.A. de C.V.',
@@ -3202,7 +3219,7 @@ function createInitialSeed(): DatabaseState {
         status: 'Activa',
         isHeadquarters: true,
         linkedDepartmentIds: ['d1a00001-0000-4000-8000-000000000001'],
-        linkedLocationIds: ['l1a00001-0000-4000-8000-000000000001'],
+        linkedLocationIds: ['12a00001-0000-4000-8000-000000000001'],
         externalId: null,
         externalSource: null,
         externalSyncedAt: null,
@@ -3230,7 +3247,7 @@ function createInitialSeed(): DatabaseState {
     ],
     locations: [
       {
-        id: 'l1a00001-0000-4000-8000-000000000001',
+        id: '12a00001-0000-4000-8000-000000000001',
         organizationId: DEFAULT_ORG_ID,
         code: 'SUC-MTY',
         name: 'Matriz Monterrey Centro',
@@ -3238,7 +3255,7 @@ function createInitialSeed(): DatabaseState {
         city: 'Monterrey',
         state: 'Nuevo León',
         address: 'Av. Ignacio Morones Prieto 2110',
-        subsidiaryId: 's1a00001-0000-4000-8000-000000000001',
+        subsidiaryId: '19a00001-0000-4000-8000-000000000001',
         status: 'Activa',
         externalId: null,
         externalSource: null,
@@ -3251,7 +3268,7 @@ function createInitialSeed(): DatabaseState {
     returnWorkflows: createDefaultReturnWorkflows(DEFAULT_ORG_ID, now),
     externalMappings: [
       {
-        id: 'm1a00001-0000-4000-8000-000000000001',
+        id: '13a00001-0000-4000-8000-000000000001',
         organizationId: DEFAULT_ORG_ID,
         entityType: 'client',
         entityId: 'c1a00001-0000-4000-8000-000000000001',
@@ -3266,6 +3283,7 @@ function createInitialSeed(): DatabaseState {
     ],
     pushSubscriptions: [],
     notificationDeliveryLogs: [],
+    attachments: [],
     auditLogs: [],
     idempotencyKeys: [],
     folioSequences: {},
@@ -3385,6 +3403,9 @@ export function readDb(): DatabaseState {
       }
       if (!Array.isArray(parsed.supportTickets)) {
         parsed.supportTickets = seed.supportTickets
+      }
+      if (!Array.isArray(parsed.attachments)) {
+        parsed.attachments = []
       }
       if (!Array.isArray(parsed.idempotencyKeys)) {
         parsed.idempotencyKeys = []

@@ -25,6 +25,7 @@ import { reportesRouter } from './routes/reportes.routes.ts'
 import { salesRouter } from './routes/sales.routes.ts'
 import { searchRouter } from './routes/search.routes.ts'
 import { soporteRouter } from './routes/soporte.routes.ts'
+import { storageRouter } from './routes/storage.routes.ts'
 
 function resolveRateLimitIp(req: express.Request): string {
   const normalized = normalizeClientIp(req.ip || req.socket.remoteAddress) || '127.0.0.1'
@@ -161,7 +162,15 @@ function applyCommonApiMiddlewares(router: express.Router) {
   })
 
   router.use(apiRateLimiter)
-  router.use(express.json({ limit: '2mb' }))
+  const uploadJsonParser = express.json({ limit: '15mb' })
+  const standardJsonParser = express.json({ limit: '2mb' })
+  router.use((req, res, next) => {
+    if (req.path === '/storage/upload' || req.path === '/v1/storage/upload') {
+      uploadJsonParser(req, res, next)
+      return
+    }
+    standardJsonParser(req, res, next)
+  })
 }
 
 function mountV1Routes(router: express.Router) {
@@ -186,6 +195,7 @@ function mountV1Routes(router: express.Router) {
   router.use('/configuracion', configuracionRouter)
   router.use('/notificaciones', notificacionesRouter)
   router.use('/soporte', soporteRouter)
+  router.use('/storage', storageRouter)
 }
 
 export function createV1Router() {

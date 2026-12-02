@@ -70,11 +70,16 @@ function hasDiscretePgConfig(): boolean {
   )
 }
 
-export function resolvePostgresTarget(): ResolvedPgTarget | null {
+export function resolvePostgresTarget(options?: { direct?: boolean }): ResolvedPgTarget | null {
   if (env.dbProvider === 'local') return null
 
+  const preferDirect = Boolean(options?.direct)
+  const neonConn = preferDirect
+    ? env.databaseUrlUnpooled || env.databaseUrl
+    : env.databaseUrl
+
   if (env.dbProvider === 'docker') {
-    const conn = env.dockerDatabaseUrl || env.databaseUrl
+    const conn = env.dockerDatabaseUrl || neonConn
     if (isValidPostgresUrl(conn)) {
       return {
         mode: 'docker-postgres',
@@ -97,11 +102,11 @@ export function resolvePostgresTarget(): ResolvedPgTarget | null {
   }
 
   if (env.dbProvider === 'neon') {
-    if (isValidPostgresUrl(env.databaseUrl)) {
+    if (isValidPostgresUrl(neonConn)) {
       return {
         mode: 'neon-postgres',
-        connectionString: env.databaseUrl,
-        ssl: resolveSslForTarget('neon-postgres', env.databaseUrl),
+        connectionString: neonConn,
+        ssl: resolveSslForTarget('neon-postgres', neonConn),
       }
     }
     if (hasDiscretePgConfig()) {
@@ -119,8 +124,8 @@ export function resolvePostgresTarget(): ResolvedPgTarget | null {
   }
 
   // Auto mode
-  if (isValidPostgresUrl(env.databaseUrl)) {
-    const parsed = new URL(env.databaseUrl)
+  if (isValidPostgresUrl(neonConn)) {
+    const parsed = new URL(neonConn)
     const urlSslMode = parsed.searchParams.get('sslmode')?.toLowerCase() || ''
     const effectiveSslMode = env.pg.sslMode || urlSslMode
     const requiresTls =
@@ -134,8 +139,8 @@ export function resolvePostgresTarget(): ResolvedPgTarget | null {
     const mode: 'neon-postgres' | 'docker-postgres' = isDocker ? 'docker-postgres' : 'neon-postgres'
     return {
       mode,
-      connectionString: env.databaseUrl,
-      ssl: resolveSslForTarget(mode, env.databaseUrl),
+      connectionString: neonConn,
+      ssl: resolveSslForTarget(mode, neonConn),
     }
   }
 
@@ -294,6 +299,28 @@ async function runIdempotentSchemaEnhancements(client: PoolClient): Promise<void
 
     CREATE INDEX IF NOT EXISTS idx_ntf_delivery_logs_org_created
       ON ntf_delivery_logs (organization_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS obj_attachments (
+      id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      organization_id     UUID NOT NULL REFERENCES core_organizations(id) ON DELETE CASCADE,
+      entity_type         VARCHAR(64) NOT NULL,
+      entity_id           UUID NOT NULL,
+      storage_bucket      VARCHAR(120) NOT NULL,
+      storage_key         VARCHAR(400) NOT NULL,
+      file_name           VARCHAR(240) NOT NULL,
+      mime_type           VARCHAR(120) NOT NULL,
+      size_bytes          BIGINT NOT NULL CHECK (size_bytes >= 0),
+      sha256_checksum     VARCHAR(64) NOT NULL,
+      is_encrypted_secret BOOLEAN NOT NULL DEFAULT FALSE,
+      created_by          UUID NULL REFERENCES core_users(id) ON DELETE SET NULL,
+      created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_obj_attachments_org_entity
+      ON obj_attachments (organization_id, entity_type, entity_id);
+
+    CREATE INDEX IF NOT EXISTS idx_obj_attachments_org_created
+      ON obj_attachments (organization_id, created_at DESC);
   `)
 
   // Seed default organization & built-in roles idempotently
@@ -406,7 +433,7 @@ async function runIdempotentSchemaEnhancements(client: PoolClient): Promise<void
         INSERT INTO int_external_id_mappings (
           id, organization_id, entity_type, entity_id, external_system, external_id, sync_direction
         )
-        VALUES ('m1a00001-0000-4000-8000-000000000001', $1, 'client', $2, 'shopify', 'shp_cus_894210', 'bidirectional')
+        VALUES ('13a00001-0000-4000-8000-000000000001', $1, 'client', $2, 'shopify', 'shp_cus_894210', 'bidirectional')
         ON CONFLICT (organization_id, external_system, entity_type, external_id) DO NOTHING
       `,
       [DEFAULT_ORG_ID, sampleClientId]
@@ -426,7 +453,7 @@ async function runIdempotentSchemaEnhancements(client: PoolClient): Promise<void
           external_id, external_source, external_synced_at
         )
         VALUES (
-          'v1a00001-0000-4000-8000-000000000001', $1, 'PRV-001', 'company',
+          '1ca00001-0000-4000-8000-000000000001', $1, 'PRV-001', 'company',
           'Logística y Suministros del Norte S.A.', 'Fernando Saldívar', 'cxp@logisticadelnorte.mx',
           '+52 81 8122 4400', 'LSN051120XY9', 'Logística y Hardware', 'Activo', 'MX', 'MXN',
           'Crédito 30 días', '[]'::jsonb, NULL, 'ERP-PRV-001', 'contpaqi', NOW()
@@ -450,7 +477,7 @@ async function runIdempotentSchemaEnhancements(client: PoolClient): Promise<void
           external_id, external_source, external_synced_at
         )
         VALUES (
-          'p1a00001-0000-4000-8000-000000000001', $1, 'HW-POS-100',
+          '16a00001-0000-4000-8000-000000000001', $1, 'HW-POS-100',
           'Terminal Punto de Venta Pro X1', 'Producto', 'Hardware', 'Pieza', 12500, 8200,
           16, 'MXN', 'Único', 'Activo', TRUE,
           'Terminal táctil industrial con impresora térmica integrada.',
@@ -474,7 +501,7 @@ async function runIdempotentSchemaEnhancements(client: PoolClient): Promise<void
   await client.query(
     `
       INSERT INTO admin_locations (id, organization_id, code, name, type, city, state, address, status)
-      VALUES ('l1a00001-0000-4000-8000-000000000001', $1, 'SUC-MTY', 'Matriz Monterrey Centro', 'Sucursal', 'Monterrey', 'Nuevo León', 'Av. Ignacio Morones Prieto 2110', 'Activa')
+      VALUES ('12a00001-0000-4000-8000-000000000001', $1, 'SUC-MTY', 'Matriz Monterrey Centro', 'Sucursal', 'Monterrey', 'Nuevo León', 'Av. Ignacio Morones Prieto 2110', 'Activa')
       ON CONFLICT (id) DO NOTHING
     `,
     [DEFAULT_ORG_ID]
@@ -516,7 +543,29 @@ async function applySqlMigrations(client: PoolClient): Promise<void> {
 }
 
 export async function migratePostgresSchema(): Promise<void> {
-  const pool = getPgPool()
+  const pooledTarget = resolvePostgresTarget()
+  const directTarget = resolvePostgresTarget({ direct: true })
+  const target = directTarget ?? pooledTarget
+  if (!target) {
+    throw new Error('DATABASE_URL no está configurada para ejecutar la migración de PostgreSQL.')
+  }
+
+  const usesDedicatedDirectPool = Boolean(
+    directTarget?.connectionString &&
+      pooledTarget?.connectionString &&
+      directTarget.connectionString !== pooledTarget.connectionString
+  )
+
+  const pool = usesDedicatedDirectPool
+    ? new Pool({
+        connectionString: target.connectionString,
+        ssl: target.ssl,
+        max: 2,
+        idleTimeoutMillis: 10000,
+        connectionTimeoutMillis: 15000,
+      })
+    : getPgPool()
+
   if (!pool) {
     throw new Error('DATABASE_URL no está configurada para ejecutar la migración de PostgreSQL.')
   }
@@ -543,6 +592,9 @@ export async function migratePostgresSchema(): Promise<void> {
     throw err
   } finally {
     client.release()
+    if (usesDedicatedDirectPool) {
+      await pool.end().catch(() => {})
+    }
   }
 }
 

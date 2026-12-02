@@ -1,4 +1,4 @@
-import { getActiveDbMode, isPostgresEnabled, migratePostgresSchema } from './postgres.ts'
+import { closePgPool, getActiveDbMode, isPostgresEnabled, migratePostgresSchema } from './postgres.ts'
 
 async function main() {
   if (!isPostgresEnabled()) {
@@ -10,11 +10,13 @@ async function main() {
 
   const mode = getActiveDbMode()
   await migratePostgresSchema()
+  await closePgPool()
   console.log(`Esquema maestro e índices de ID externo aplicados correctamente en ${mode}.`)
   process.exit(0)
 }
 
-main().catch((err) => {
+main().catch(async (err) => {
   console.error('Error ejecutando migración en PostgreSQL:', err instanceof Error ? err.message : err)
+  await closePgPool().catch(() => {})
   process.exit(1)
 })

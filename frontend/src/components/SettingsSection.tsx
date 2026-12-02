@@ -150,6 +150,7 @@ import {
   deleteCommercialIntegrationApi,
   deleteCustomIntegrationApi,
   deleteRoleApi,
+  deleteStorageAttachmentApi,
   fetchIntegrationsApi,
   fetchNotificationStatusApi,
   fetchRolesApi,
@@ -163,6 +164,7 @@ import {
   updateCommercialIntegrationApi,
   updateCustomIntegrationApi,
   updateCustomIntegrationStatusApi,
+  uploadStorageAttachmentApi,
   type NotificationProviderStatus,
 } from '../services/erpApiService'
 
@@ -193,6 +195,7 @@ export interface OrganizationSettings {
   certificateStatus: 'valid' | 'expiring' | 'none'
   logoDataUrl?: string
   logoFileName?: string
+  logoAttachmentId?: string
   branches: Array<{
     id: string
     name: string
@@ -1459,6 +1462,7 @@ export function SettingsSection({
       const dataUrl = typeof reader.result === 'string' ? reader.result : ''
       if (!dataUrl) return
       setLogoPreviewError(false)
+      const previousAttachmentId = org.logoAttachmentId
       const next: OrganizationSettings = {
         ...org,
         logoDataUrl: dataUrl,
@@ -1467,15 +1471,47 @@ export function SettingsSection({
       setOrg(next)
       persistAndBroadcastOrg(next)
       toast.success(t('settings.org.logoLoadedToast'), t('settings.org.logoCardTitle'))
+
+      if (isApiAuthenticated()) {
+        void uploadStorageAttachmentApi({
+          fileName: file.name,
+          mimeType: file.type || 'image/png',
+          contentBase64: dataUrl,
+          entityType: 'organization_logo',
+        })
+          .then((uploaded) => {
+            const updated: OrganizationSettings = {
+              ...next,
+              logoAttachmentId: uploaded.attachment.id,
+            }
+            setOrg(updated)
+            persistAndBroadcastOrg(updated)
+            if (previousAttachmentId && isUuid(previousAttachmentId)) {
+              void deleteStorageAttachmentApi(previousAttachmentId).catch(() => {})
+            }
+          })
+          .catch(() => {
+            // Preview local se mantiene si la API de almacenamiento no está disponible
+          })
+      }
     }
     reader.readAsDataURL(file)
   }
 
   const handleRemoveOrgLogo = () => {
     setLogoPreviewError(false)
-    const next: OrganizationSettings = { ...org, logoDataUrl: '', logoFileName: '' }
+    const previousAttachmentId = org.logoAttachmentId
+    const next: OrganizationSettings = {
+      ...org,
+      logoDataUrl: '',
+      logoFileName: '',
+      logoAttachmentId: undefined,
+    }
     setOrg(next)
     persistAndBroadcastOrg(next)
+    if (isApiAuthenticated() && previousAttachmentId && isUuid(previousAttachmentId)) {
+      void deleteStorageAttachmentApi(previousAttachmentId).catch(() => {})
+    }
     toast.info(t('settings.org.logoRemovedToast'), t('settings.org.logoCardTitle'))
   }
 
