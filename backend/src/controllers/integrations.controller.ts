@@ -6,6 +6,7 @@ import type { IntegrableEntityType } from '../types/common.ts'
 const ENTITY_TYPES = [
   'client',
   'supplier',
+  'supplier_bank_account',
   'employee',
   'payroll_run',
   'opportunity',
@@ -13,6 +14,7 @@ const ENTITY_TYPES = [
   'subsidiary',
   'department',
   'location',
+  'return_workflow',
   'product',
   'quote',
   'sales_order',

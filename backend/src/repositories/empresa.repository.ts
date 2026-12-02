@@ -178,7 +178,7 @@ export class EmpresaRepository {
   ): Promise<SubsidiaryEntity> {
     const prisma = await getPrismaClientReady()
     if (prisma) {
-      const created = await prisma.$transaction(async (tx) => {
+      const created = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
         const record = await tx.subsidiary.create({
           data: {
             organizationId,
@@ -267,7 +267,7 @@ export class EmpresaRepository {
             : null
           : existing.externalSyncedAt
 
-      const updated = await prisma.$transaction(async (tx) => {
+      const updated = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
         const record = await tx.subsidiary.update({
           where: { id },
           data: {

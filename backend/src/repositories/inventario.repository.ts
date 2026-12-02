@@ -24,12 +24,18 @@ function mapPrismaInventoryItem(row: InventoryItem): InventoryItemEntity {
     organizationId: row.organizationId,
     productId: row.productId,
     sku: row.sku,
+    productName: row.productName,
+    category: row.category,
     warehouseId: row.warehouseId,
+    warehouseName: row.warehouseName,
     stockQuantity: Number(row.stockQuantity),
     reservedQuantity: Number(row.reservedQuantity),
+    inTransitQuantity: Number(row.inTransitQuantity),
     minStock: Number(row.minStock),
     thresholdSource: row.thresholdSource,
     unitCost: Number(row.unitCost),
+    unitOfMeasure: row.unitOfMeasure,
+    locationBin: row.locationBin,
     externalId: row.externalId,
     externalSource: row.externalSource,
     externalSyncedAt: row.externalSyncedAt ? row.externalSyncedAt.toISOString() : null,
@@ -53,6 +59,7 @@ export class InventarioRepository {
           ? {
               OR: [
                 { sku: { contains: search, mode: 'insensitive' } },
+                { productName: { contains: search, mode: 'insensitive' } },
                 { thresholdSource: { contains: search, mode: 'insensitive' } },
                 { externalId: { contains: search, mode: 'insensitive' } },
               ],
@@ -94,7 +101,7 @@ export class InventarioRepository {
       rows as unknown as Array<Record<string, unknown>>,
       query,
       requestId,
-      ['sku', 'thresholdSource', 'externalId']
+      ['sku', 'productName', 'thresholdSource', 'externalId']
     )
   }
 
@@ -149,18 +156,24 @@ export class InventarioRepository {
   ): Promise<InventoryItemEntity> {
     const prisma = await getPrismaClientReady()
     if (prisma) {
-      const created = await prisma.$transaction(async (tx) => {
+      const created = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
         const record = await tx.inventoryItem.create({
           data: {
             organizationId,
             productId: input.productId,
             sku: input.sku,
+            productName: input.productName ?? null,
+            category: input.category ?? null,
             warehouseId: input.warehouseId,
+            warehouseName: input.warehouseName ?? null,
             stockQuantity: input.stockQuantity,
             reservedQuantity: input.reservedQuantity,
+            inTransitQuantity: input.inTransitQuantity,
             minStock: input.minStock,
             thresholdSource: input.thresholdSource,
             unitCost: input.unitCost,
+            unitOfMeasure: input.unitOfMeasure,
+            locationBin: input.locationBin ?? null,
             externalId: input.externalId ?? null,
             externalSource: input.externalSource ?? null,
             externalSyncedAt: input.externalSyncedAt ? new Date(input.externalSyncedAt) : null,
@@ -232,18 +245,24 @@ export class InventarioRepository {
             : null
           : existing.externalSyncedAt
 
-      const updated = await prisma.$transaction(async (tx) => {
+      const updated = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
         const record = await tx.inventoryItem.update({
           where: { id },
           data: {
             ...(patch.productId !== undefined ? { productId: patch.productId } : {}),
             ...(patch.sku !== undefined ? { sku: patch.sku } : {}),
+            ...(patch.productName !== undefined ? { productName: patch.productName } : {}),
+            ...(patch.category !== undefined ? { category: patch.category } : {}),
             ...(patch.warehouseId !== undefined ? { warehouseId: patch.warehouseId } : {}),
+            ...(patch.warehouseName !== undefined ? { warehouseName: patch.warehouseName } : {}),
             ...(patch.stockQuantity !== undefined ? { stockQuantity: patch.stockQuantity } : {}),
             ...(patch.reservedQuantity !== undefined ? { reservedQuantity: patch.reservedQuantity } : {}),
+            ...(patch.inTransitQuantity !== undefined ? { inTransitQuantity: patch.inTransitQuantity } : {}),
             ...(patch.minStock !== undefined ? { minStock: patch.minStock } : {}),
             ...(patch.thresholdSource !== undefined ? { thresholdSource: patch.thresholdSource } : {}),
             ...(patch.unitCost !== undefined ? { unitCost: patch.unitCost } : {}),
+            ...(patch.unitOfMeasure !== undefined ? { unitOfMeasure: patch.unitOfMeasure } : {}),
+            ...(patch.locationBin !== undefined ? { locationBin: patch.locationBin } : {}),
             externalId: nextExternalId ?? null,
             externalSource: nextExternalSource ?? null,
             externalSyncedAt: nextExternalSyncedAt,

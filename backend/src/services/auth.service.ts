@@ -1,11 +1,13 @@
 import crypto from 'node:crypto'
 import { env } from '../config/env.ts'
-import { verifyPasswordScrypt } from '../db/storage.ts'
 import { AppError } from '../errors/AppError.ts'
 import { signSessionToken } from '../middlewares/tenantAuth.ts'
 import { AuditRepository } from '../repositories/audit.repository.ts'
 import { AuthRepository } from '../repositories/auth.repository.ts'
 import type { RoleSectionPermissions, SectionAccessLevel, TenantContext } from '../types/common.ts'
+import { validateIpAllowlist } from '../utils/ipAllowlist.ts'
+import { hashPassword, verifyPassword } from '../utils/passwordHash.ts'
+import { assertSafeExternalUrl } from '../utils/urlSecurity.ts'
 
 const LEVEL_RANK: Record<SectionAccessLevel, number> = {
   none: 0,
@@ -101,15 +103,22 @@ export class AuthService {
       throw new AppError(401, 'UNAUTHORIZED', 'Credenciales inválidas.')
     }
 
+    let matchesEnvPasscode = false
     if (env.adminBootstrapPasscode && user.rolesByOrg[user.organizationIds[0]]?.includes('Administrador')) {
       const pBuf = Buffer.from(input.password, 'utf8')
       const eBuf = Buffer.from(env.adminBootstrapPasscode, 'utf8')
-      const matchesEnvPasscode = pBuf.length === eBuf.length && crypto.timingSafeEqual(pBuf, eBuf)
-      if (!matchesEnvPasscode && !verifyPasswordScrypt(input.password, user.passwordHash)) {
+      matchesEnvPasscode = pBuf.length === eBuf.length && crypto.timingSafeEqual(pBuf, eBuf)
+    }
+
+    if (!matchesEnvPasscode) {
+      const verification = await verifyPassword(input.password, user.passwordHash)
+      if (!verification.valid) {
         throw new AppError(401, 'UNAUTHORIZED', 'Credenciales inválidas.')
       }
-    } else if (!verifyPasswordScrypt(input.password, user.passwordHash)) {
-      throw new AppError(401, 'UNAUTHORIZED', 'Credenciales inválidas.')
+      if (verification.needsRehash) {
+        const upgradedHash = await hashPassword(input.password)
+        await this.authRepo.updateUserPasswordHash(user.id, upgradedHash)
+      }
     }
 
     const orgs = await this.authRepo.listOrganizationsForUser(user)
@@ -199,18 +208,31 @@ export class AuthService {
     input: {
       name: string
       externalSystem: string
+      description?: string
       roleId: string
       environment: 'production' | 'sandbox'
+      status?: 'active' | 'paused' | 'revoked'
+      webhookCallbackUrl?: string
+      ipAllowlist?: string
       rateLimitPerMin?: number
       externalId?: string | null
     }
   ) {
+    const safeCallbackUrl = input.webhookCallbackUrl?.trim()
+      ? assertSafeExternalUrl(input.webhookCallbackUrl)
+      : ''
+    const safeIpAllowlist = validateIpAllowlist(input.ipAllowlist)
+
     const { record, plainSecret } = await this.authRepo.createExternalApiKey({
       organizationId: ctx.organizationId,
       name: input.name,
       externalSystem: input.externalSystem,
+      description: input.description,
       roleId: input.roleId,
       environment: input.environment,
+      status: input.status,
+      webhookCallbackUrl: safeCallbackUrl,
+      ipAllowlist: safeIpAllowlist,
       rateLimitPerMin: input.rateLimitPerMin ?? 120,
       externalId: input.externalId,
     })
@@ -230,17 +252,27 @@ export class AuthService {
 
     return {
       id: record.id,
+      organizationId: record.organizationId,
       name: record.name,
       externalSystem: record.externalSystem,
+      systemType: record.externalSystem,
+      description: record.description,
+      environment: record.environment,
       roleId: record.roleId,
       keyPrefix: record.keyPrefix,
       apiKeySecret: plainSecret,
       status: record.status,
+      webhookCallbackUrl: record.webhookCallbackUrl,
+      ipAllowlist: record.ipAllowlist,
       rateLimitPerMin: record.rateLimitPerMin,
+      requestsCount: record.requestsCount,
+      lastUsedAt: record.lastUsedAt,
+      recentLogs: record.recentLogs,
       externalId: record.externalId,
       externalSource: record.externalSource,
       externalSyncedAt: record.externalSyncedAt,
       createdAt: record.createdAt,
+      updatedAt: record.updatedAt,
     }
   }
 }

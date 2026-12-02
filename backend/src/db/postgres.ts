@@ -63,7 +63,7 @@ function resolveSslForTarget(
 
 function hasDiscretePgConfig(): boolean {
   return Boolean(
-    env.pg.host.length > 1 &&
+    env.pg.host.length > 0 &&
       env.pg.database.length > 0 &&
       env.pg.user.length > 0 &&
       env.pg.password.length > 0
@@ -122,8 +122,14 @@ export function resolvePostgresTarget(): ResolvedPgTarget | null {
   if (isValidPostgresUrl(env.databaseUrl)) {
     const parsed = new URL(env.databaseUrl)
     const urlSslMode = parsed.searchParams.get('sslmode')?.toLowerCase() || ''
+    const effectiveSslMode = env.pg.sslMode || urlSslMode
+    const requiresTls =
+      effectiveSslMode === 'require' ||
+      effectiveSslMode === 'verify-ca' ||
+      effectiveSslMode === 'verify-full'
     const isDocker =
-      (isLocalOrDockerHost(parsed.hostname) || urlSslMode === 'disable' || env.pg.sslMode === 'disable') &&
+      !requiresTls &&
+      (isLocalOrDockerHost(parsed.hostname) || effectiveSslMode === 'disable') &&
       !parsed.hostname.includes('neon.tech')
     const mode: 'neon-postgres' | 'docker-postgres' = isDocker ? 'docker-postgres' : 'neon-postgres'
     return {
@@ -142,7 +148,12 @@ export function resolvePostgresTarget(): ResolvedPgTarget | null {
   }
 
   if (hasDiscretePgConfig()) {
+    const requiresTls =
+      env.pg.sslMode === 'require' ||
+      env.pg.sslMode === 'verify-ca' ||
+      env.pg.sslMode === 'verify-full'
     const isDocker =
+      !requiresTls &&
       (isLocalOrDockerHost(env.pg.host) || env.pg.sslMode === 'disable') &&
       !env.pg.host.includes('neon.tech')
     const mode: 'neon-postgres' | 'docker-postgres' = isDocker ? 'docker-postgres' : 'neon-postgres'
@@ -217,6 +228,8 @@ async function runIdempotentSchemaEnhancements(client: PoolClient): Promise<void
       ADD COLUMN IF NOT EXISTS external_synced_at TIMESTAMPTZ NULL;
 
     ALTER TABLE cfg_external_integrations
+      ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      ADD COLUMN IF NOT EXISTS recent_logs JSONB NOT NULL DEFAULT '[]'::jsonb,
       ADD COLUMN IF NOT EXISTS external_id VARCHAR(120) NULL,
       ADD COLUMN IF NOT EXISTS external_source VARCHAR(80) NULL,
       ADD COLUMN IF NOT EXISTS external_synced_at TIMESTAMPTZ NULL;
@@ -237,6 +250,50 @@ async function runIdempotentSchemaEnhancements(client: PoolClient): Promise<void
     CREATE UNIQUE INDEX IF NOT EXISTS uq_cfg_external_integrations_org_ext
       ON cfg_external_integrations (organization_id, external_source, external_id)
       WHERE external_id IS NOT NULL;
+
+    CREATE TABLE IF NOT EXISTS ntf_push_subscriptions (
+      id                 UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      organization_id    UUID NOT NULL REFERENCES core_organizations(id) ON DELETE RESTRICT,
+      user_id            UUID NULL REFERENCES core_users(id) ON DELETE SET NULL,
+      endpoint           TEXT NOT NULL,
+      p256dh             TEXT NOT NULL,
+      auth               TEXT NOT NULL,
+      user_agent         TEXT NOT NULL DEFAULT '',
+      active             BOOLEAN NOT NULL DEFAULT TRUE,
+      last_notified_at   TIMESTAMPTZ NULL,
+      external_id        VARCHAR(120) NULL,
+      external_source    VARCHAR(80) NULL,
+      external_synced_at TIMESTAMPTZ NULL,
+      created_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      deleted_at         TIMESTAMPTZ NULL
+    );
+
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_ntf_push_sub_org_endpoint_uq
+      ON ntf_push_subscriptions (organization_id, endpoint)
+      WHERE deleted_at IS NULL;
+
+    CREATE INDEX IF NOT EXISTS idx_ntf_push_sub_org_active
+      ON ntf_push_subscriptions (organization_id, active)
+      WHERE deleted_at IS NULL;
+
+    CREATE TABLE IF NOT EXISTS ntf_delivery_logs (
+      id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      organization_id     UUID NOT NULL REFERENCES core_organizations(id) ON DELETE RESTRICT,
+      channel             VARCHAR(24) NOT NULL,
+      provider            VARCHAR(32) NOT NULL,
+      event_type          VARCHAR(80) NOT NULL,
+      recipient           TEXT NOT NULL,
+      subject             TEXT NOT NULL DEFAULT '',
+      status              VARCHAR(24) NOT NULL,
+      provider_message_id TEXT NULL,
+      error_message       TEXT NULL,
+      metadata            JSONB NOT NULL DEFAULT '{}'::jsonb,
+      created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_ntf_delivery_logs_org_created
+      ON ntf_delivery_logs (organization_id, created_at DESC);
   `)
 
   // Seed default organization & built-in roles idempotently
@@ -424,15 +481,51 @@ async function runIdempotentSchemaEnhancements(client: PoolClient): Promise<void
   )
 }
 
+async function applySqlMigrations(client: PoolClient): Promise<void> {
+  const migrationsDir = path.resolve(import.meta.dirname, '../../migrations')
+  if (!fs.existsSync(migrationsDir)) return
+
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS sys_schema_migrations (
+      filename VARCHAR(180) PRIMARY KEY,
+      applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `)
+
+  const appliedRes = await client.query<{ filename: string }>(
+    `SELECT filename FROM sys_schema_migrations`
+  )
+  const applied = new Set(appliedRes.rows.map((r) => r.filename))
+
+  const files = fs
+    .readdirSync(migrationsDir)
+    .filter((f) => f.endsWith('.sql'))
+    .sort((a, b) => a.localeCompare(b))
+
+  for (const filename of files) {
+    if (applied.has(filename)) continue
+    const sql = fs.readFileSync(path.join(migrationsDir, filename), 'utf8')
+    if (sql.trim().length > 0) {
+      await client.query(sql)
+    }
+    await client.query(
+      `INSERT INTO sys_schema_migrations (filename) VALUES ($1) ON CONFLICT (filename) DO NOTHING`,
+      [filename]
+    )
+  }
+}
+
 export async function migratePostgresSchema(): Promise<void> {
   const pool = getPgPool()
   if (!pool) {
-    throw new Error('DATABASE_URL no está configurada para ejecutar la migración de Neon PostgreSQL.')
+    throw new Error('DATABASE_URL no está configurada para ejecutar la migración de PostgreSQL.')
   }
 
   const client = await pool.connect()
   try {
     await client.query('BEGIN')
+    await applySqlMigrations(client)
+
     const tableCheck = await client.query<{ tbl: string | null }>(
       `SELECT to_regclass('public.core_organizations') AS tbl`
     )
@@ -653,4 +746,13 @@ export async function checkDatabaseHealth(): Promise<{ mode: DbConnectionMode; o
     }
   }
   return { mode: 'local-store', ok: true }
+}
+
+export async function closePgPool(): Promise<void> {
+  schemaReadyPromise = null
+  if (pgPool) {
+    const poolToClose = pgPool
+    pgPool = null
+    await poolToClose.end().catch(() => {})
+  }
 }

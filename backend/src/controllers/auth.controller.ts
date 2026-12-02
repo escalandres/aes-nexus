@@ -23,8 +23,12 @@ const issueApiKeySchema = z.object({
     .min(1)
     .max(80)
     .regex(/^[a-z0-9][a-z0-9_.-]*$/),
+  description: z.string().trim().max(400).optional(),
   roleId: z.string().trim().min(1).max(80),
   environment: z.enum(['production', 'sandbox']).default('production'),
+  status: z.enum(['active', 'paused', 'revoked']).optional(),
+  webhookCallbackUrl: z.string().trim().max(300).optional(),
+  ipAllowlist: z.string().trim().max(300).optional(),
   rateLimitPerMin: z.number().int().min(1).max(100000).optional(),
   externalId: z.string().trim().min(1).max(120).nullable().optional(),
 })

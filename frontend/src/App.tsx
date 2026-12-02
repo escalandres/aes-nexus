@@ -189,7 +189,99 @@ import {
   GlobalSearchModal,
   type GlobalSearchIconKind,
   type GlobalSearchItem,
+  type GlobalSearchTarget,
 } from './components/GlobalSearchModal'
+import {
+  applyEbpBatchApi,
+  convertQuoteToOrderApi,
+  convertRequisitionToOrderApi,
+  createActivityApi,
+  createCatalogItemApi,
+  createCustomerReturnApi,
+  createDepartmentApi,
+  createEbpBatchApi,
+  createEmployeeApi,
+  createExpenseApi,
+  createLocationApi,
+  createMovementApi,
+  createOpportunityApi,
+  createPayrollRunApi,
+  createRecurringExpenseApi,
+  createRequisitionApi,
+  createSalesInvoiceApi,
+  createSubsidiaryApi,
+  createSupplierBillApi,
+  createSupplierReturnApi,
+  createTransactionApi,
+  createVendorRecordApi,
+  deleteActivityApi,
+  deleteCatalogItemApi,
+  deleteChartAccountApi,
+  deleteClientRecordApi,
+  deleteCustomerReturnApi,
+  deleteDepartmentApi,
+  deleteEbpBatchApi,
+  deleteEmployeeApi,
+  deleteExpenseApi,
+  deleteInventoryItemApi,
+  deleteLocationApi,
+  deleteOpportunityApi,
+  deleteOrderApi,
+  deletePayableApi,
+  deletePayrollRunApi,
+  deletePurchaseOrderApi,
+  deleteQuoteApi,
+  deleteReceivableApi,
+  deleteRecurringExpenseApi,
+  deleteRequisitionApi,
+  deleteSalesInvoiceApi,
+  deleteShipmentApi,
+  deleteSubsidiaryApi,
+  deleteSupplierBillApi,
+  deleteSupplierReturnApi,
+  deleteTransferApi,
+  deleteVendorRecordApi,
+  hydrateErpWorkspaceFromApi,
+  isApiAuthenticated,
+  isUuid,
+  payPayrollRunApi,
+  runRecurringExpenseApi,
+  saveBudgetApi,
+  syncChartAccountsDiffApi,
+  syncDepartmentsDiffApi,
+  syncEbpPacksDiffApi,
+  syncInventoryDiffApi,
+  syncLocationsDiffApi,
+  syncOrdersDiffApi,
+  syncPayablesDiffApi,
+  syncPurchaseOrdersDiffApi,
+  syncQuotesDiffApi,
+  syncReceivablesDiffApi,
+  syncShipmentsDiffApi,
+  syncSubsidiariesDiffApi,
+  syncSupplierBankAccountsApi,
+  syncTransfersDiffApi,
+  toggleBudgetApi,
+  toggleRecurringExpenseApi,
+  transitionCustomerReturnApi,
+  transitionSupplierReturnApi,
+  updateActivityApi,
+  updateBankAccountBalanceApi,
+  updateBankAccountPackValuesApi,
+  updateCatalogItemApi,
+  updateClientRecordApi,
+  updateCustomerReturnNotesApi,
+  updateEmployeeApi,
+  updateExpenseApi,
+  updateExpenseStatusApi,
+  updateOpportunityApi,
+  updatePayrollRunApi,
+  updateRecurringExpenseApi,
+  updateRequisitionStatusApi,
+  updateReturnWorkflowsApi,
+  updateSupplierReturnDetailsApi,
+  updateVendorRecordApi,
+} from './services/erpApiService'
 import {
   initialBankAccounts,
   initialReceivables,
@@ -252,6 +344,7 @@ const moduleDetails = {
 } as const
 
 type DirectoryRecord = {
+  id?: string
   clientCode?: string
   supplierCode?: string
   name: string
@@ -1067,6 +1160,35 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
   const [payrollRuns, setPayrollRuns] = useState<PayrollRunRecord[]>(() =>
     loadPersistedArray(ERP_DATA_STORAGE_KEYS.payrollRuns, initialPayrollRuns)
   )
+
+  const quotesRef = useRef(quotes)
+  quotesRef.current = quotes
+  const ordersRef = useRef(orders)
+  ordersRef.current = orders
+  const purchaseOrdersRef = useRef(purchaseOrders)
+  purchaseOrdersRef.current = purchaseOrders
+  const transfersRef = useRef(transfers)
+  transfersRef.current = transfers
+  const shipmentsRef = useRef(shipments)
+  shipmentsRef.current = shipments
+  const receivablesRef = useRef(receivables)
+  receivablesRef.current = receivables
+  const payablesRef = useRef(payables)
+  payablesRef.current = payables
+  const chartAccountsRef = useRef(chartAccounts)
+  chartAccountsRef.current = chartAccounts
+  const skipEbpFinanceSyncRef = useRef(false)
+
+  const runApiSync = (task: Promise<unknown>, fallbackTitle = 'Error de sincronización') => {
+    if (!isApiAuthenticated()) return
+    void task.catch((err) => {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'No se pudo sincronizar la operación con el servidor.'
+      toast.error(msg, fallbackTitle)
+    })
+  }
 
   const [marginAlertSettings, setMarginAlertSettings] = useState<MarginAlertSettings>(() =>
     loadMarginAlertSettings()
@@ -1892,12 +2014,14 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
   const [confirmDeleteAct, setConfirmDeleteAct] = useState(false)
 
   const handleUpdateEbpPacks = (next: BankFormatPack[]) => {
+    const prev = ebpPacks
     setEbpPacks(next)
     try {
       window.localStorage.setItem('aes_nexus_ebp_packs_v1', JSON.stringify(next))
     } catch {
       // ignore storage errors
     }
+    runApiSync(syncEbpPacksDiffApi(prev, next), 'Error al actualizar packs EBP')
   }
 
   const handleUpdateBankAccountPackValues = (
@@ -1917,6 +2041,10 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
             }
           : acc
       )
+    )
+    runApiSync(
+      updateBankAccountPackValuesApi(accountId, packId, values),
+      'Error al guardar configuración bancaria'
     )
   }
 
@@ -2001,6 +2129,9 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
   }
 
   const handlePayPayrollRun = (run: PayrollRunRecord) => {
+    if (isUuid(run.id)) {
+      runApiSync(payPayrollRunApi(run), 'Error al registrar pago de nómina')
+    }
     settlePayrollInFinance(run)
   }
 
@@ -2019,7 +2150,11 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
     const months = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic']
     const dateStr = `${String(now.getDate()).padStart(2, '0')} ${months[now.getMonth()]} ${now.getFullYear()}`
     const appliedAt = `${dateStr} · ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`
-
+    const syncedRemoteBatch = isUuid(batch.id)
+    if (syncedRemoteBatch) {
+      skipEbpFinanceSyncRef.current = true
+    }
+    try {
     if (batch.batchType === 'Nómina') {
       const targetRun = payrollRuns.find(
         (r) => r.id === batch.sourceRefId || r.folio === batch.sourceFolio
@@ -2129,6 +2264,12 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
         b.id === batch.id ? { ...b, status: 'Aplicado en banco', appliedAt } : b
       )
     )
+    } finally {
+      skipEbpFinanceSyncRef.current = false
+    }
+    if (syncedRemoteBatch) {
+      runApiSync(applyEbpBatchApi(batch.id), 'Error al aplicar lote EBP')
+    }
     toast.success(
       `Lote ${batch.folio} aplicado en Finanzas (${money(batch.totalAmount)} debitados de ${bankAcc.bankName} y póliza actualizada).`,
       'Dispersión bancaria aplicada'
@@ -2246,6 +2387,9 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
     nextAccounts: SupplierBankAccount[]
   ) => {
     const targetKey = supplierCompany.trim().toLowerCase()
+    const matchedSupplier = supplierRecords.find(
+      (s) => s.company.trim().toLowerCase() === targetKey
+    )
     setSupplierRecords((prev) =>
       prev.map((s) => {
         if (s.company.trim().toLowerCase() !== targetKey) return s
@@ -2265,6 +2409,12 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
         }
       })
     )
+    if (matchedSupplier?.id) {
+      runApiSync(
+        syncSupplierBankAccountsApi(matchedSupplier.id, nextAccounts),
+        'Error al sincronizar cuentas de proveedor'
+      )
+    }
     appendAuditLog({
       category: 'finance',
       action: 'Edición de cuentas bancarias de proveedor (EBP)',
@@ -2275,6 +2425,12 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
 
   const handleAddMovement = (mov: StockMovement) => {
     setMovements((prev) => [mov, ...prev])
+    if (!skipEbpFinanceSyncRef.current) {
+      const matchedWh = warehouses.find(
+        (w) => w.name === mov.targetWarehouse || w.name === mov.sourceWarehouse
+      )
+      runApiSync(createMovementApi(mov, matchedWh?.id), 'Error al registrar movimiento de inventario')
+    }
     const whLabel = mov.targetWarehouse || mov.sourceWarehouse || 'Almacén'
     appendAuditLog({
       category: 'inventory',
@@ -2289,10 +2445,12 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
       | InventoryItemLocation[]
       | ((prev: InventoryItemLocation[]) => InventoryItemLocation[])
   ) => {
+    const prevInventory = inventoryRef.current
     const nextInventory =
-      typeof updater === 'function' ? updater(inventoryRef.current) : updater
+      typeof updater === 'function' ? updater(prevInventory) : updater
     inventoryRef.current = nextInventory
     setInventory(nextInventory)
+    runApiSync(syncInventoryDiffApi(prevInventory, nextInventory), 'Error al sincronizar inventario')
 
     const syncRes = syncInventoryToCatalogOnUpdate(nextInventory, productsRef.current)
     if (syncRes.createdSkus.length > 0 || syncRes.updatedSkus.length > 0) {
@@ -2332,8 +2490,10 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
         movementsCount: movements.length,
         actorName: activeSessionProfile.name,
       })
+      const prevInv = inventoryRef.current
       inventoryRef.current = syncResult.nextInventory
       setInventory(syncResult.nextInventory)
+      runApiSync(syncInventoryDiffApi(prevInv, syncResult.nextInventory), 'Error al sincronizar inventario')
       syncResult.newMovements.forEach((m) => handleAddMovement(m))
 
       toast.success(
@@ -2345,6 +2505,17 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
     } else {
       toast.success(`"${newItem.name}" se guardó en el catálogo de ventas.`, 'Servicio registrado')
     }
+
+    runApiSync(
+      createCatalogItemApi(newItem).then((remoteId) => {
+        if (remoteId && remoteId !== newItem.id) {
+          const patched = productsRef.current.map((p) => (p.id === newItem.id ? { ...p, id: remoteId } : p))
+          productsRef.current = patched
+          setProducts(patched)
+        }
+      }),
+      'Error al guardar artículo en catálogo'
+    )
 
     appendAuditLog({
       category: 'sales',
@@ -2380,9 +2551,12 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
       movementsCount: movements.length,
       actorName: activeSessionProfile.name,
     })
+    const prevInv = inventoryRef.current
     inventoryRef.current = syncResult.nextInventory
     setInventory(syncResult.nextInventory)
+    runApiSync(syncInventoryDiffApi(prevInv, syncResult.nextInventory), 'Error al sincronizar inventario')
     syncResult.newMovements.forEach((m) => handleAddMovement(m))
+    runApiSync(updateCatalogItemApi(updatedItem), 'Error al actualizar catálogo')
 
     appendAuditLog({
       category: 'sales',
@@ -2441,20 +2615,35 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
         movementsCount: movements.length,
         actorName: activeSessionProfile.name,
       })
+      const prevInv = inventoryRef.current
       inventoryRef.current = syncResult.nextInventory
       setInventory(syncResult.nextInventory)
+      runApiSync(syncInventoryDiffApi(prevInv, syncResult.nextInventory), 'Error al sincronizar inventario')
     }
+
+    runApiSync(
+      createCatalogItemApi(duplicated).then((remoteId) => {
+        if (remoteId && remoteId !== duplicated.id) {
+          const patched = productsRef.current.map((p) => (p.id === duplicated.id ? { ...p, id: remoteId } : p))
+          productsRef.current = patched
+          setProducts(patched)
+        }
+      }),
+      'Error al duplicar artículo en catálogo'
+    )
 
     toast.success(`Se duplicó "${item.name}" (${duplicated.sku}) en catálogo.`, 'Artículo duplicado')
   }
 
   const handleToggleCatalogStatus = (item: ProductServiceItem) => {
     const nextStatus: 'Activo' | 'Inactivo' = item.status === 'Activo' ? 'Inactivo' : 'Activo'
+    const updatedItem: ProductServiceItem = { ...item, status: nextStatus, lastUpdated: 'Hoy' }
     const nextProducts = productsRef.current.map((p) =>
-      p.id === item.id ? { ...p, status: nextStatus, lastUpdated: 'Hoy' } : p
+      p.id === item.id ? updatedItem : p
     )
     productsRef.current = nextProducts
     setProducts(nextProducts)
+    runApiSync(updateCatalogItemApi(updatedItem), 'Error al cambiar estado del artículo')
     toast.info(`"${item.name}" ahora está ${nextStatus.toLowerCase()}.`, 'Estado actualizado')
   }
 
@@ -2463,16 +2652,21 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
     productsRef.current = nextProducts
     setProducts(nextProducts)
 
-    const removedInvCount = inventoryRef.current.filter((inv) =>
+    const removedInvItems = inventoryRef.current.filter((inv) =>
       matchesProductInventoryRow(inv, item)
-    ).length
+    )
+    const removedInvCount = removedInvItems.length
     if (removedInvCount > 0) {
       const nextInventory = inventoryRef.current.filter(
         (inv) => !matchesProductInventoryRow(inv, item)
       )
       inventoryRef.current = nextInventory
       setInventory(nextInventory)
+      removedInvItems.forEach((inv) => {
+        runApiSync(deleteInventoryItemApi(inv.id), 'Error al desvincular inventario')
+      })
     }
+    runApiSync(deleteCatalogItemApi(item.id), 'Error al eliminar artículo del catálogo')
 
     appendAuditLog({
       category: 'sales',
@@ -2497,10 +2691,21 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
 
   const handleAddTransaction = (txn: PaymentTransaction) => {
     setTransactions((prev) => [txn, ...prev])
+    if (!skipEbpFinanceSyncRef.current) {
+      runApiSync(createTransactionApi(txn), 'Error al registrar movimiento financiero')
+    }
   }
 
   const handleAddExpense = (exp: ExpenseRecord) => {
     setExpenses((prev) => [exp, ...prev])
+    runApiSync(
+      createExpenseApi(exp).then((remoteId) => {
+        if (remoteId && remoteId !== exp.id) {
+          setExpenses((prev) => prev.map((e) => (e.id === exp.id ? { ...e, id: remoteId } : e)))
+        }
+      }),
+      'Error al registrar gasto'
+    )
     appendAuditLog({
       category: 'finance',
       action: `Registro de gasto (${exp.expenseNature || exp.companyCategory || exp.category})`,
@@ -2511,6 +2716,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
 
   const handleUpdateExpense = (updated: ExpenseRecord) => {
     setExpenses((prev) => prev.map((e) => (e.id === updated.id ? updated : e)))
+    runApiSync(updateExpenseApi(updated), 'Error al actualizar póliza de gasto')
     appendAuditLog({
       category: 'finance',
       action: `Edición / reclasificación de gasto (${updated.expenseNature || updated.category})`,
@@ -2578,6 +2784,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
           : e
       )
     )
+    runApiSync(updateExpenseStatusApi(expenseId, nextStatus), 'Error al actualizar estado del gasto')
     appendAuditLog({
       category: 'finance',
       action: `Cambio de estado de gasto (${prevStatus} → ${nextStatus})`,
@@ -2595,11 +2802,20 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
   }
 
   const handleSaveExpenseBudget = (budget: ExpenseBudgetRule) => {
+    const isExisting = expenseBudgets.some((b) => b.id === budget.id)
     setExpenseBudgets((prev) => {
       const exists = prev.some((b) => b.id === budget.id)
       if (exists) return prev.map((b) => (b.id === budget.id ? budget : b))
       return [...prev, budget]
     })
+    runApiSync(
+      saveBudgetApi(budget, isExisting).then((remoteId) => {
+        if (remoteId && remoteId !== budget.id) {
+          setExpenseBudgets((prev) => prev.map((b) => (b.id === budget.id ? { ...b, id: remoteId } : b)))
+        }
+      }),
+      'Error al guardar presupuesto'
+    )
     appendAuditLog({
       category: 'finance',
       action: 'Configuración de presupuesto mensual',
@@ -2609,13 +2825,25 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
   }
 
   const handleToggleExpenseBudget = (budgetId: string) => {
+    const target = expenseBudgets.find((b) => b.id === budgetId)
     setExpenseBudgets((prev) =>
       prev.map((b) => (b.id === budgetId ? { ...b, active: !b.active } : b))
     )
+    if (target) {
+      runApiSync(toggleBudgetApi(target), 'Error al actualizar estado del presupuesto')
+    }
   }
 
   const handleAddRecurringExpense = (tpl: RecurringExpenseTemplate) => {
     setRecurringExpenses((prev) => [tpl, ...prev])
+    runApiSync(
+      createRecurringExpenseApi(tpl).then((remoteId) => {
+        if (remoteId && remoteId !== tpl.id) {
+          setRecurringExpenses((prev) => prev.map((t) => (t.id === tpl.id ? { ...t, id: remoteId } : t)))
+        }
+      }),
+      'Error al crear gasto recurrente'
+    )
     appendAuditLog({
       category: 'finance',
       action: 'Alta de plantilla de gasto recurrente',
@@ -2626,13 +2854,18 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
   }
 
   const handleToggleRecurringExpense = (tplId: string) => {
+    const target = recurringExpenses.find((t) => t.id === tplId)
     setRecurringExpenses((prev) =>
       prev.map((t) => (t.id === tplId ? { ...t, active: !t.active } : t))
     )
+    if (target) {
+      runApiSync(toggleRecurringExpenseApi(target), 'Error al actualizar gasto recurrente')
+    }
   }
 
   const handleUpdateRecurringExpense = (updated: RecurringExpenseTemplate) => {
     setRecurringExpenses((prev) => prev.map((t) => (t.id === updated.id ? updated : t)))
+    runApiSync(updateRecurringExpenseApi(updated), 'Error al actualizar plantilla recurrente')
     appendAuditLog({
       category: 'finance',
       action: 'Edición de plantilla de gasto recurrente',
@@ -2645,6 +2878,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
   const handleDeleteRecurringExpense = (tplId: string) => {
     const target = recurringExpenses.find((t) => t.id === tplId)
     setRecurringExpenses((prev) => prev.filter((t) => t.id !== tplId))
+    runApiSync(deleteRecurringExpenseApi(tplId), 'Error al eliminar plantilla recurrente')
     if (target) {
       appendAuditLog({
         category: 'finance',
@@ -2730,6 +2964,11 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
           : t
       )
     )
+    if (isUuid(tpl.id)) {
+      runApiSync(runRecurringExpenseApi(tpl.id), 'Error al ejecutar plantilla recurrente')
+    } else {
+      runApiSync(createExpenseApi(generated), 'Error al guardar póliza recurrente')
+    }
 
     appendAuditLog({
       category: 'finance',
@@ -2769,6 +3008,13 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
         return upd ? { ...t, lastGeneratedDate: upd.runIso, nextRunDate: upd.nextIso } : t
       })
     )
+    targets.forEach((tpl, idx) => {
+      if (isUuid(tpl.id)) {
+        runApiSync(runRecurringExpenseApi(tpl.id), 'Error al ejecutar gasto recurrente')
+      } else {
+        runApiSync(createExpenseApi(executions[idx].generated), 'Error al guardar póliza recurrente')
+      }
+    })
 
     const totalBatch = executions.reduce((s, ex) => s + ex.total, 0)
     const folios = executions.map((ex) => ex.folio).join(', ')
@@ -2786,6 +3032,14 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
 
   const handleAddSubsidiary = (sub: SubsidiaryRecord) => {
     setSubsidiaries((prev) => [sub, ...prev])
+    runApiSync(
+      createSubsidiaryApi(sub).then((remoteId) => {
+        if (remoteId && remoteId !== sub.id) {
+          setSubsidiaries((prev) => prev.map((s) => (s.id === sub.id ? { ...s, id: remoteId } : s)))
+        }
+      }),
+      'Error al crear subsidiaria'
+    )
     appendAuditLog({
       category: 'admin',
       crudOperation: 'CREATE',
@@ -2799,6 +3053,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
   }
 
   const handleUpdateSubsidiaries = (updatedSubs: SubsidiaryRecord[]) => {
+    const prevSubs = subsidiaries
     const prevById = new Map(subsidiaries.map((s) => [s.id, s]))
 
     updatedSubs.forEach((next) => {
@@ -2843,6 +3098,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
     })
 
     setSubsidiaries(updatedSubs)
+    runApiSync(syncSubsidiariesDiffApi(prevSubs, updatedSubs), 'Error al actualizar subsidiarias')
   }
 
   const handleDeleteSubsidiary = (subsidiaryId: string) => {
@@ -2851,6 +3107,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
     const unlinkedLocs = locations.filter((l) => (l.subsidiaryIds || []).includes(subsidiaryId)).length
 
     setSubsidiaries((prev) => prev.filter((s) => s.id !== subsidiaryId))
+    runApiSync(deleteSubsidiaryApi(subsidiaryId), 'Error al eliminar subsidiaria')
     setDepartments((prev) =>
       prev.map((d) => ({
         ...d,
@@ -2884,6 +3141,14 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
 
   const handleAddDepartment = (dep: DepartmentRecord) => {
     setDepartments((prev) => [dep, ...prev])
+    runApiSync(
+      createDepartmentApi(dep).then((remoteId) => {
+        if (remoteId && remoteId !== dep.id) {
+          setDepartments((prev) => prev.map((d) => (d.id === dep.id ? { ...d, id: remoteId } : d)))
+        }
+      }),
+      'Error al crear departamento'
+    )
     const subCodes = (dep.subsidiaryIds || [])
       .map((id) => subsidiaries.find((s) => s.id === id)?.code || id)
       .join(', ')
@@ -2902,6 +3167,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
   }
 
   const handleUpdateDepartments = (updatedDepartments: DepartmentRecord[]) => {
+    const prevDeps = departments
     const prevById = new Map(departments.map((d) => [d.id, d]))
     const subCodeById = new Map(subsidiaries.map((s) => [s.id, s.code]))
 
@@ -3028,11 +3294,13 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
     }
 
     setDepartments(updatedDepartments)
+    runApiSync(syncDepartmentsDiffApi(prevDeps, updatedDepartments), 'Error al actualizar departamentos')
   }
 
   const handleDeleteDepartment = (departmentId: string) => {
     const target = departments.find((d) => d.id === departmentId)
     setDepartments((prev) => prev.filter((d) => d.id !== departmentId))
+    runApiSync(deleteDepartmentApi(departmentId), 'Error al eliminar departamento')
     if (target) {
       appendAuditLog({
         category: 'admin',
@@ -3063,6 +3331,14 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
           : [],
     }
     setLocations((prev) => [normalizedLoc, ...prev])
+    runApiSync(
+      createLocationApi(normalizedLoc).then((remoteId) => {
+        if (remoteId && remoteId !== normalizedLoc.id) {
+          setLocations((prev) => prev.map((l) => (l.id === normalizedLoc.id ? { ...l, id: remoteId } : l)))
+        }
+      }),
+      'Error al crear ubicación física'
+    )
     const subCodes = normalizedLoc.subsidiaryIds
       .map((id) => subsidiaries.find((s) => s.id === id)?.code || id)
       .join(', ')
@@ -3106,6 +3382,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
   }
 
   const handleUpdateLocations = (updatedLocations: PhysicalLocationRecord[]) => {
+    const prevLocs = locations
     const prevById = new Map(locations.map((l) => [l.id, l]))
     const subCodeById = new Map(subsidiaries.map((s) => [s.id, s.code]))
 
@@ -3234,6 +3511,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
     }
 
     setLocations(updatedLocations)
+    runApiSync(syncLocationsDiffApi(prevLocs, updatedLocations), 'Error al actualizar ubicaciones')
     setWarehouses((prev) =>
       prev.map((w) => {
         const matched = updatedLocations.find(
@@ -3260,6 +3538,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
   const handleRemoveLocation = (locationId: string) => {
     const target = locations.find((l) => l.id === locationId)
     setLocations((prev) => prev.filter((l) => l.id !== locationId))
+    runApiSync(deleteLocationApi(locationId), 'Error al eliminar ubicación')
     if (target) {
       setWarehouses((prev) =>
         prev.filter(
@@ -3291,9 +3570,14 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
   }
 
   const handleUpdateBankAccountBalance = (accountId: string, delta: number) => {
+    const target = bankAccounts.find((acc) => acc.id === accountId)
+    const nextBalance = target ? target.balance + delta : undefined
     setBankAccounts((prev) =>
       prev.map((acc) => (acc.id === accountId ? { ...acc, balance: acc.balance + delta } : acc))
     )
+    if (!skipEbpFinanceSyncRef.current && target && typeof nextBalance === 'number') {
+      runApiSync(updateBankAccountBalanceApi(accountId, nextBalance), 'Error al actualizar saldo bancario')
+    }
   }
 
   const handleConvertToOrder = (quote: Quote) => {
@@ -3335,6 +3619,20 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
       )
     )
     setOrders((prevOrders) => [newOrder, ...prevOrders])
+    if (isUuid(quote.id)) {
+      runApiSync(
+        convertQuoteToOrderApi(quote).then((createdOrder) => {
+          const remoteId = typeof createdOrder?.id === 'string' ? createdOrder.id : undefined
+          if (remoteId) {
+            setOrders((prev) => prev.map((o) => (o.id === newOrder.id ? { ...o, id: remoteId } : o)))
+            setQuotes((prev) => prev.map((q) => (q.id === quote.id ? { ...q, convertedToOrderId: remoteId } : q)))
+          }
+        }),
+        'Error al convertir cotización en pedido'
+      )
+    } else {
+      runApiSync(syncOrdersDiffApi([], [newOrder]), 'Error al guardar pedido de venta')
+    }
     setSalesSection('Pedidos')
     toast.success(`La cotización ${quote.folio} se convirtió en el pedido ${folio}.`, 'Pedido de venta generado')
     appendAuditLog({
@@ -3370,6 +3668,15 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
         return acc
       })
     )
+    runApiSync(
+      createSalesInvoiceApi(invoice).then((createdInv) => {
+        const remoteId = typeof createdInv?.id === 'string' ? createdInv.id : undefined
+        if (remoteId && remoteId !== invoice.id) {
+          setReceivables((prev) => prev.map((r) => (r.id === invoice.id ? { ...r, id: remoteId } : r)))
+        }
+      }),
+      'Error al registrar factura de venta'
+    )
     appendAuditLog({
       category: 'sales',
       action: 'Creación de factura de venta',
@@ -3390,6 +3697,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
   ) => {
     setReturnWorkflows(next)
     saveStoredReturnWorkflows(next)
+    runApiSync(updateReturnWorkflowsApi(next), 'Error al guardar flujos de devolución')
     appendAuditLog({
       category: 'admin',
       crudOperation: 'UPDATE',
@@ -3462,6 +3770,18 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
       saveStoredCustomerReturns(next)
       return next
     })
+    runApiSync(
+      createCustomerReturnApi(created).then((remoteId) => {
+        if (remoteId && remoteId !== created.id) {
+          setCustomerReturns((prev) => {
+            const patched = prev.map((r) => (r.id === created.id ? { ...r, id: remoteId } : r))
+            saveStoredCustomerReturns(patched)
+            return patched
+          })
+        }
+      }),
+      'Error al registrar devolución de cliente'
+    )
     appendAuditLog({
       category: 'sales',
       crudOperation: 'CREATE',
@@ -3584,6 +3904,15 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
       saveStoredCustomerReturns(next)
       return next
     })
+    runApiSync(
+      transitionCustomerReturnApi(target.id, {
+        action: options?.approvedBy ? 'approve' : 'transition',
+        targetStatus: nextStatus,
+        note: options?.noteOverride,
+        creditNoteFolio,
+      }),
+      'Error al actualizar devolución de cliente'
+    )
 
     appendAuditLog({
       category: nextStatus === 'Nota de crédito emitida' ? 'finance' : 'sales',
@@ -3672,6 +4001,14 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
       saveStoredCustomerReturns(next)
       return next
     })
+    runApiSync(
+      transitionCustomerReturnApi(returnId, {
+        action: 'request_approval',
+        targetStatus,
+        note: noteOverride,
+      }),
+      'Error al solicitar aprobación RMA'
+    )
 
     appendAuditLog({
       category: 'sales',
@@ -3753,6 +4090,13 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
       saveStoredCustomerReturns(next)
       return next
     })
+    runApiSync(
+      transitionCustomerReturnApi(returnId, {
+        action: 'reject_approval',
+        note: reason,
+      }),
+      'Error al rechazar solicitud RMA'
+    )
     appendAuditLog({
       category: 'sales',
       crudOperation: 'UPDATE',
@@ -3785,6 +4129,10 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
       saveStoredCustomerReturns(next)
       return next
     })
+    runApiSync(
+      updateCustomerReturnNotesApi(returnId, mergedNotes),
+      'Error al actualizar notas del RMA'
+    )
     appendAuditLog({
       category: 'sales',
       crudOperation: 'UPDATE',
@@ -3847,6 +4195,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
       saveStoredCustomerReturns(next)
       return next
     })
+    runApiSync(deleteCustomerReturnApi(returnId), 'Error al eliminar devolución de cliente')
     if (target) {
       appendAuditLog({
         category: 'sales',
@@ -3915,6 +4264,18 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
       saveStoredSupplierReturns(next)
       return next
     })
+    runApiSync(
+      createSupplierReturnApi(created).then((remoteId) => {
+        if (remoteId && remoteId !== created.id) {
+          setSupplierReturns((prev) => {
+            const patched = prev.map((r) => (r.id === created.id ? { ...r, id: remoteId } : r))
+            saveStoredSupplierReturns(patched)
+            return patched
+          })
+        }
+      }),
+      'Error al registrar devolución a proveedor'
+    )
     appendAuditLog({
       category: 'inventory',
       crudOperation: 'CREATE',
@@ -4034,6 +4395,16 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
       saveStoredSupplierReturns(next)
       return next
     })
+    runApiSync(
+      transitionSupplierReturnApi(target.id, {
+        action: options?.approvedBy ? 'approve' : 'transition',
+        targetStatus: nextStatus,
+        note: options?.noteOverride,
+        creditNoteFolio,
+        rmaSupplierCode: options?.rmaOverride || target.rmaSupplierCode,
+      }),
+      'Error al actualizar devolución a proveedor'
+    )
 
     appendAuditLog({
       category: nextStatus === 'Acreditada / compensada' ? 'finance' : 'inventory',
@@ -4124,6 +4495,15 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
       saveStoredSupplierReturns(next)
       return next
     })
+    runApiSync(
+      transitionSupplierReturnApi(returnId, {
+        action: 'request_approval',
+        targetStatus,
+        note: noteOverride,
+        rmaSupplierCode: rmaOverride || target.rmaSupplierCode,
+      }),
+      'Error al solicitar aprobación RTV'
+    )
 
     appendAuditLog({
       category: 'inventory',
@@ -4205,6 +4585,13 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
       saveStoredSupplierReturns(next)
       return next
     })
+    runApiSync(
+      transitionSupplierReturnApi(returnId, {
+        action: 'reject_approval',
+        note: reason,
+      }),
+      'Error al rechazar aprobación RTV'
+    )
     appendAuditLog({
       category: 'inventory',
       crudOperation: 'UPDATE',
@@ -4247,6 +4634,10 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
       saveStoredSupplierReturns(next)
       return next
     })
+    runApiSync(
+      updateSupplierReturnDetailsApi(returnId, { notes: mergedNotes, rmaSupplierCode: nextRma }),
+      'Error al actualizar devolución a proveedor'
+    )
     appendAuditLog({
       category: 'inventory',
       crudOperation: 'UPDATE',
@@ -4310,6 +4701,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
       saveStoredSupplierReturns(next)
       return next
     })
+    runApiSync(deleteSupplierReturnApi(returnId), 'Error al eliminar devolución a proveedor')
     if (target) {
       appendAuditLog({
         category: 'inventory',
@@ -4327,6 +4719,14 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
 
   const handleCreateRequisition = (req: PurchaseRequisition) => {
     setRequisitions((prev) => [req, ...prev])
+    runApiSync(
+      createRequisitionApi(req).then((remoteId) => {
+        if (remoteId && remoteId !== req.id) {
+          setRequisitions((prev) => prev.map((r) => (r.id === req.id ? { ...r, id: remoteId } : r)))
+        }
+      }),
+      'Error al guardar requisición'
+    )
     toast.success(`Requisición ${req.folio} creada por ${money(req.estimatedTotal)}.`, 'Requisición registrada')
     appendAuditLog({
       category: 'inventory',
@@ -4353,6 +4753,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
         }
       })
     )
+    runApiSync(updateRequisitionStatusApi(reqId, status), 'Error al actualizar requisición')
     toast[status === 'Aprobada' ? 'success' : 'info'](
       `Requisición ${targetFolio || reqId} marcada como ${status.toLowerCase()}.`,
       status === 'Aprobada' ? 'Requisición aprobada' : 'Requisición rechazada'
@@ -4426,6 +4827,21 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
         r.id === req.id ? { ...r, status: 'Convertida a OC', linkedPoFolio: folio } : r
       )
     )
+    if (isUuid(req.id)) {
+      runApiSync(
+        convertRequisitionToOrderApi(req.id, supplierCompany, req.warehouseId, expectedDate, newPO.notes).then(
+          (res) => {
+            const createdPoId = (res as { data?: { id?: string } } | null)?.data?.id
+            if (createdPoId) {
+              setPurchaseOrders((prev) => prev.map((p) => (p.id === newPO.id ? { ...p, id: createdPoId } : p)))
+            }
+          }
+        ),
+        'Error al convertir requisición a OC'
+      )
+    } else {
+      runApiSync(syncPurchaseOrdersDiffApi([], [newPO]), 'Error al crear orden de compra')
+    }
     setPurchasesSection('Órdenes de compra')
     toast.success(
       `Requisición ${req.folio} convertida en orden de compra ${folio} para ${supplierCompany}.`,
@@ -4441,6 +4857,14 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
 
   const handleCreateSupplierBill = (bill: BillPayable) => {
     setPayables((prev) => [bill, ...prev])
+    runApiSync(
+      createSupplierBillApi(bill).then((remoteId) => {
+        if (remoteId && remoteId !== bill.id) {
+          setPayables((prev) => prev.map((b) => (b.id === bill.id ? { ...b, id: remoteId } : b)))
+        }
+      }),
+      'Error al registrar factura de proveedor'
+    )
     setChartAccounts((prev) =>
       prev.map((acc) => {
         if (acc.code === '2001-001') return { ...acc, balance: acc.balance + bill.total }
@@ -4646,6 +5070,193 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
     if (skipDataPersistRef.current) return
     savePersistedJson(ERP_DATA_STORAGE_KEYS.activities, activityRecords)
   }, [activityRecords])
+
+  const hydrationContextRef = useRef({
+    existingSuppliers: supplierRecords,
+    existingEmployees: employees,
+    existingSubsidiaries: subsidiaries,
+    existingDepartments: departments,
+    existingLocations: locations,
+  })
+  hydrationContextRef.current = {
+    existingSuppliers: supplierRecords,
+    existingEmployees: employees,
+    existingSubsidiaries: subsidiaries,
+    existingDepartments: departments,
+    existingLocations: locations,
+  }
+
+  useEffect(() => {
+    if (!authSession.token) return
+    let cancelled = false
+    void hydrateErpWorkspaceFromApi(hydrationContextRef.current)
+      .then((hydrated) => {
+        if (cancelled) return
+        if (hydrated.subsidiaries) setSubsidiaries(hydrated.subsidiaries)
+        if (hydrated.departments) setDepartments(hydrated.departments)
+        if (hydrated.locations) {
+          setLocations(hydrated.locations)
+          if (!hydrated.warehouses) {
+            setWarehouses(buildWarehousesFromLocations(hydrated.locations))
+          }
+        }
+        if (hydrated.warehouses) setWarehouses(hydrated.warehouses)
+        if (hydrated.returnWorkflows) {
+          setReturnWorkflows(hydrated.returnWorkflows)
+          saveStoredReturnWorkflows(hydrated.returnWorkflows)
+        }
+        if (hydrated.clients) setClientRecords(hydrated.clients)
+        if (hydrated.suppliers) setSupplierRecords(hydrated.suppliers)
+        if (hydrated.opportunities) setOpportunityRecords(hydrated.opportunities)
+        if (hydrated.activities) setActivityRecords(hydrated.activities)
+        if (hydrated.employees) setEmployees(hydrated.employees)
+        if (hydrated.payrollRuns) setPayrollRuns(hydrated.payrollRuns)
+        if (hydrated.products) {
+          productsRef.current = hydrated.products
+          setProducts(hydrated.products)
+        }
+        if (hydrated.quotes) {
+          quotesRef.current = hydrated.quotes
+          setQuotes(hydrated.quotes)
+        }
+        if (hydrated.orders) {
+          ordersRef.current = hydrated.orders
+          setOrders(hydrated.orders)
+        }
+        if (hydrated.customerReturns) {
+          setCustomerReturns(hydrated.customerReturns)
+          saveStoredCustomerReturns(hydrated.customerReturns)
+        }
+        if (hydrated.requisitions) setRequisitions(hydrated.requisitions)
+        if (hydrated.purchaseOrders) {
+          purchaseOrdersRef.current = hydrated.purchaseOrders
+          setPurchaseOrders(hydrated.purchaseOrders)
+        }
+        if (hydrated.supplierReturns) {
+          setSupplierReturns(hydrated.supplierReturns)
+          saveStoredSupplierReturns(hydrated.supplierReturns)
+        }
+        if (hydrated.inventory) {
+          inventoryRef.current = hydrated.inventory
+          setInventory(hydrated.inventory)
+        }
+        if (hydrated.movements) setMovements(hydrated.movements)
+        if (hydrated.transfers) {
+          transfersRef.current = hydrated.transfers
+          setTransfers(hydrated.transfers)
+        }
+        if (hydrated.shipments) {
+          shipmentsRef.current = hydrated.shipments
+          setShipments(hydrated.shipments)
+        }
+        if (hydrated.bankAccounts) setBankAccounts(hydrated.bankAccounts)
+        if (hydrated.receivables) {
+          receivablesRef.current = hydrated.receivables
+          setReceivables(hydrated.receivables)
+        }
+        if (hydrated.payables) {
+          payablesRef.current = hydrated.payables
+          setPayables(hydrated.payables)
+        }
+        if (hydrated.transactions) setTransactions(hydrated.transactions)
+        if (hydrated.chartAccounts) {
+          chartAccountsRef.current = hydrated.chartAccounts
+          setChartAccounts(hydrated.chartAccounts)
+        }
+        if (hydrated.ebpPacks) setEbpPacks(hydrated.ebpPacks)
+        if (hydrated.ebpBatches) setEbpBatches(hydrated.ebpBatches)
+        if (hydrated.expenses) setExpenses(hydrated.expenses)
+        if (hydrated.expenseBudgets) setExpenseBudgets(hydrated.expenseBudgets)
+        if (hydrated.recurringExpenses) setRecurringExpenses(hydrated.recurringExpenses)
+      })
+      .catch((err) => {
+        if (cancelled) return
+        const msg =
+          err instanceof Error && err.message
+            ? err.message
+            : 'No se pudieron cargar algunos datos del servidor.'
+        toast.warning(msg, 'Hidratación de sesión')
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [authSession.token, authSession.activeOrganizationId])
+
+  const handleUpdateQuotesSynced = (updater: Quote[] | ((prev: Quote[]) => Quote[])) => {
+    const prev = quotesRef.current
+    const next = typeof updater === 'function' ? updater(prev) : updater
+    quotesRef.current = next
+    setQuotes(next)
+    runApiSync(syncQuotesDiffApi(prev, next), 'Error al sincronizar cotizaciones')
+  }
+
+  const handleUpdateOrdersSynced = (updater: SalesOrder[] | ((prev: SalesOrder[]) => SalesOrder[])) => {
+    const prev = ordersRef.current
+    const next = typeof updater === 'function' ? updater(prev) : updater
+    ordersRef.current = next
+    setOrders(next)
+    runApiSync(syncOrdersDiffApi(prev, next), 'Error al sincronizar pedidos')
+  }
+
+  const handleUpdatePurchaseOrdersSynced = (
+    updater: PurchaseOrder[] | ((prev: PurchaseOrder[]) => PurchaseOrder[])
+  ) => {
+    const prev = purchaseOrdersRef.current
+    const next = typeof updater === 'function' ? updater(prev) : updater
+    purchaseOrdersRef.current = next
+    setPurchaseOrders(next)
+    runApiSync(syncPurchaseOrdersDiffApi(prev, next), 'Error al sincronizar órdenes de compra')
+  }
+
+  const handleUpdateTransfersSynced = (
+    updater: InventoryTransfer[] | ((prev: InventoryTransfer[]) => InventoryTransfer[])
+  ) => {
+    const prev = transfersRef.current
+    const next = typeof updater === 'function' ? updater(prev) : updater
+    transfersRef.current = next
+    setTransfers(next)
+    runApiSync(syncTransfersDiffApi(prev, next), 'Error al sincronizar traslados')
+  }
+
+  const handleUpdateShipmentsSynced = (
+    updater: ShipmentDelivery[] | ((prev: ShipmentDelivery[]) => ShipmentDelivery[])
+  ) => {
+    const prev = shipmentsRef.current
+    const next = typeof updater === 'function' ? updater(prev) : updater
+    shipmentsRef.current = next
+    setShipments(next)
+    runApiSync(syncShipmentsDiffApi(prev, next), 'Error al sincronizar envíos')
+  }
+
+  const handleUpdateReceivablesSynced = (
+    updater: InvoiceReceivable[] | ((prev: InvoiceReceivable[]) => InvoiceReceivable[])
+  ) => {
+    const prev = receivablesRef.current
+    const next = typeof updater === 'function' ? updater(prev) : updater
+    receivablesRef.current = next
+    setReceivables(next)
+    runApiSync(syncReceivablesDiffApi(prev, next), 'Error al sincronizar cuentas por cobrar')
+  }
+
+  const handleUpdatePayablesSynced = (
+    updater: BillPayable[] | ((prev: BillPayable[]) => BillPayable[])
+  ) => {
+    const prev = payablesRef.current
+    const next = typeof updater === 'function' ? updater(prev) : updater
+    payablesRef.current = next
+    setPayables(next)
+    runApiSync(syncPayablesDiffApi(prev, next), 'Error al sincronizar cuentas por pagar')
+  }
+
+  const handleUpdateChartAccountsSynced = (
+    updater: ChartAccount[] | ((prev: ChartAccount[]) => ChartAccount[])
+  ) => {
+    const prev = chartAccountsRef.current
+    const next = typeof updater === 'function' ? updater(prev) : updater
+    chartAccountsRef.current = next
+    setChartAccounts(next)
+    runApiSync(syncChartAccountsDiffApi(prev, next), 'Error al sincronizar catálogo contable')
+  }
 
   const handleResetTransactionalData = () => {
     clearTransactionalErpStorage()
@@ -5366,6 +5977,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
         })
         const clientData = response.data
         const newRecord: DirectoryRecord = {
+          id: clientData.id,
           clientCode: clientData.clientCode || clientForm.clientCode.trim() || undefined,
           name: clientData.name,
           company: clientData.company,
@@ -5424,50 +6036,60 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
         })
       }
 
-      setSupplierRecords((records) => [
-        {
-          supplierCode: createForm.supplierCode.trim() || undefined,
-          name,
-          company,
-          email: createForm.email.trim(),
-          phone: createForm.phone.trim(),
-          status: 'Activo',
-          lastActivity: 'Ahora',
-          initials: name.split(' ').map((part) => part[0]).slice(0, 2).join('').toUpperCase(),
-          color: 'blue',
-          country,
-          city: supplierAddresses[0]?.city,
-          state: supplierAddresses[0]?.state,
-          addresses: supplierAddresses,
-          rfc: createForm.rfc.trim().toUpperCase() || undefined,
-          currency: 'MXN',
-          bankName: createForm.bankName.trim() || undefined,
-          clabe: createForm.clabe.trim() || undefined,
-          accountNumber: createForm.accountNumber.trim() || undefined,
-          defaultReference: createForm.defaultReference.trim() || undefined,
-          bankPackValues: createForm.bankPackValues,
-          bankAccounts:
-            createForm.bankName.trim() || createForm.clabe.trim()
-              ? [
-                  {
-                    id: `sba_${Date.now()}`,
-                    alias: createForm.bankName.trim()
-                      ? `${createForm.bankName.trim()} Principal`
-                      : 'Cuenta Principal',
-                    bankName: createForm.bankName.trim(),
-                    clabe: createForm.clabe.trim(),
-                    accountNumber: createForm.accountNumber.trim() || undefined,
-                    currency: 'MXN',
-                    defaultReference: createForm.defaultReference.trim() || undefined,
-                    isDefault: true,
-                    active: true,
-                    bankPackValues: createForm.bankPackValues || {},
-                  },
-                ]
-              : [],
-        },
-        ...records,
-      ])
+      const localSupplierKey = `sup_${Date.now()}`
+      const newSupplier: DirectoryRecord = {
+        id: localSupplierKey,
+        supplierCode: createForm.supplierCode.trim() || undefined,
+        name,
+        company,
+        email: createForm.email.trim(),
+        phone: createForm.phone.trim(),
+        status: 'Activo',
+        lastActivity: 'Ahora',
+        initials: name.split(' ').map((part) => part[0]).slice(0, 2).join('').toUpperCase(),
+        color: 'blue',
+        country,
+        city: supplierAddresses[0]?.city,
+        state: supplierAddresses[0]?.state,
+        addresses: supplierAddresses,
+        rfc: createForm.rfc.trim().toUpperCase() || undefined,
+        currency: 'MXN',
+        bankName: createForm.bankName.trim() || undefined,
+        clabe: createForm.clabe.trim() || undefined,
+        accountNumber: createForm.accountNumber.trim() || undefined,
+        defaultReference: createForm.defaultReference.trim() || undefined,
+        bankPackValues: createForm.bankPackValues,
+        bankAccounts:
+          createForm.bankName.trim() || createForm.clabe.trim()
+            ? [
+                {
+                  id: `sba_${Date.now()}`,
+                  alias: createForm.bankName.trim()
+                    ? `${createForm.bankName.trim()} Principal`
+                    : 'Cuenta Principal',
+                  bankName: createForm.bankName.trim(),
+                  clabe: createForm.clabe.trim(),
+                  accountNumber: createForm.accountNumber.trim() || undefined,
+                  currency: 'MXN',
+                  defaultReference: createForm.defaultReference.trim() || undefined,
+                  isDefault: true,
+                  active: true,
+                  bankPackValues: createForm.bankPackValues || {},
+                },
+              ]
+            : [],
+      }
+      setSupplierRecords((records) => [newSupplier, ...records])
+      runApiSync(
+        createVendorRecordApi(newSupplier).then((remoteId) => {
+          if (remoteId && remoteId !== localSupplierKey) {
+            setSupplierRecords((records) =>
+              records.map((r) => (r.id === localSupplierKey ? { ...r, id: remoteId } : r))
+            )
+          }
+        }),
+        'Error al registrar proveedor'
+      )
       const suppMsg = `Proveedor “${name}” creado en esta sesión con sus direcciones.`
       setNotice(suppMsg)
       toast.success(suppMsg, 'Proveedor guardado')
@@ -5476,7 +6098,29 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
     if (createKind === 'opportunity') {
       const company = createForm.company.trim()
       const value = Number(createForm.value) || 0
-      setOpportunityRecords((records) => [...records, { company, person: createForm.name.trim() || 'Sin contacto', initials: company.split(' ').map((part) => part[0]).slice(0, 2).join('').toUpperCase(), color: 'blue', value, stage: 'Calificada', stageTone: 'green', date: 'Ahora' }])
+      const localOppId = `opp_${Date.now()}`
+      const newOpp = {
+        id: localOppId,
+        company,
+        person: createForm.name.trim() || 'Sin contacto',
+        initials: company.split(' ').map((part) => part[0]).slice(0, 2).join('').toUpperCase(),
+        color: 'blue',
+        value,
+        stage: 'Calificada',
+        stageTone: 'green' as const,
+        date: 'Ahora',
+      }
+      setOpportunityRecords((records) => [...records, newOpp])
+      runApiSync(
+        createOpportunityApi(newOpp).then((remoteId) => {
+          if (remoteId && remoteId !== localOppId) {
+            setOpportunityRecords((records) =>
+              records.map((o) => (o.id === localOppId ? { ...o, id: remoteId } : o))
+            )
+          }
+        }),
+        'Error al guardar oportunidad'
+      )
       const oppMsg = `Oportunidad de “${company}” creada con éxito.`
       setNotice(oppMsg)
       toast.success(oppMsg, 'Oportunidad creada')
@@ -5488,21 +6132,30 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
       const actIcon = createForm.activityIcon || 'check'
       const actTone: 'blue' | 'amber' | 'green' =
         actIcon === 'send' ? 'blue' : actIcon === 'phone' ? 'amber' : 'green'
-      setActivityRecords((records) => [
-        ...records,
-        {
-          id: `act_${Date.now()}`,
-          title,
-          company: createForm.company.trim() || 'Sin empresa',
-          date: actDate,
-          time: createForm.time,
-          icon: actIcon,
-          tone: actTone,
-          status: 'Pendiente',
-          owner: activeSessionProfile.name,
-          notes: createForm.activityNotes.trim() || undefined,
-        },
-      ])
+      const localActId = `act_${Date.now()}`
+      const newAct: CrmActivity = {
+        id: localActId,
+        title,
+        company: createForm.company.trim() || 'Sin empresa',
+        date: actDate,
+        time: createForm.time,
+        icon: actIcon,
+        tone: actTone,
+        status: 'Pendiente',
+        owner: activeSessionProfile.name,
+        notes: createForm.activityNotes.trim() || undefined,
+      }
+      setActivityRecords((records) => [...records, newAct])
+      runApiSync(
+        createActivityApi(newAct).then((remoteId) => {
+          if (remoteId && remoteId !== localActId) {
+            setActivityRecords((records) =>
+              records.map((a) => (a.id === localActId ? { ...a, id: remoteId } : a))
+            )
+          }
+        }),
+        'Error al registrar actividad'
+      )
       const actMsg = `Actividad “${title}” programada para el ${actDate} a las ${createForm.time}.`
       setNotice(actMsg)
       toast.success(actMsg, 'Actividad agendada')
@@ -7761,6 +8414,16 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                   installedPacks={ebpPacks}
                   onAddEmployee={(emp) => {
                     setEmployees((prev) => [emp, ...prev])
+                    void runApiSync(
+                      createEmployeeApi(emp).then((remoteId) => {
+                        if (remoteId) {
+                          setEmployees((prev) =>
+                            prev.map((e) => (e.id === emp.id ? { ...e, id: remoteId } : e))
+                          )
+                        }
+                      }),
+                      'Error al crear empleado'
+                    )
                     appendAuditLog({
                       category: 'users',
                       action: 'Alta de empleado',
@@ -7774,6 +8437,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                   }}
                   onUpdateEmployee={(updated) => {
                     setEmployees((prev) => prev.map((e) => (e.id === updated.id ? updated : e)))
+                    void runApiSync(updateEmployeeApi(updated), 'Error al actualizar empleado')
                     appendAuditLog({
                       category: 'users',
                       action: 'Actualización de empleado y acceso',
@@ -7796,6 +8460,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                       ? (employeeId) => {
                           const target = employees.find((e) => e.id === employeeId)
                           setEmployees((prev) => prev.filter((e) => e.id !== employeeId))
+                          void runApiSync(deleteEmployeeApi(employeeId), 'Error al eliminar empleado')
                           if (target) {
                             appendAuditLog({
                               category: 'users',
@@ -7830,10 +8495,23 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                   employees={employees}
                   payrollRuns={payrollRuns}
                   bankAccounts={bankAccounts}
-                  onAddPayrollRun={(run) => setPayrollRuns((prev) => [run, ...prev])}
-                  onUpdatePayrollRun={(updated) =>
+                  onAddPayrollRun={(run) => {
+                    setPayrollRuns((prev) => [run, ...prev])
+                    void runApiSync(
+                      createPayrollRunApi(run).then((remoteId) => {
+                        if (remoteId) {
+                          setPayrollRuns((prev) =>
+                            prev.map((r) => (r.id === run.id ? { ...r, id: remoteId } : r))
+                          )
+                        }
+                      }),
+                      'Error al crear nómina'
+                    )
+                  }}
+                  onUpdatePayrollRun={(updated) => {
                     setPayrollRuns((prev) => prev.map((r) => (r.id === updated.id ? updated : r)))
-                  }
+                    void runApiSync(updatePayrollRunApi(updated), 'Error al actualizar nómina')
+                  }}
                   onDeletePayrollRun={
                     canDeleteInSection(
                       'CRM',
@@ -7845,6 +8523,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                       ? (runId) => {
                           const target = payrollRuns.find((r) => r.id === runId)
                           setPayrollRuns((prev) => prev.filter((r) => r.id !== runId))
+                          void runApiSync(deletePayrollRunApi(runId), 'Error al eliminar nómina')
                           if (target) {
                             appendAuditLog({
                               category: 'finance',
@@ -7905,10 +8584,13 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                     if (!target) return
                     const nextStatus: CrmActivityStatus =
                       target.status === 'Completada' ? 'Pendiente' : 'Completada'
+                    const nextActivity: CrmActivity = { ...target, status: nextStatus }
                     setActivityRecords((prev) =>
-                      prev.map((item, idx) =>
-                        idx === actIdx ? { ...item, status: nextStatus } : item
-                      )
+                      prev.map((item, idx) => (idx === actIdx ? nextActivity : item))
+                    )
+                    void runApiSync(
+                      updateActivityApi(nextActivity),
+                      'Error al actualizar actividad'
                     )
                     toast.success(
                       nextStatus === 'Completada'
@@ -8236,7 +8918,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                 <QuotesSection
                   quotes={quotes}
                   products={syncedProducts}
-                  onUpdateQuotes={setQuotes}
+                  onUpdateQuotes={handleUpdateQuotesSynced}
                   onConvertToOrder={handleConvertToOrder}
                   onDeleteQuote={
                     canDeleteInSection(
@@ -8249,6 +8931,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                       ? (quoteId) => {
                           const target = quotes.find((q) => q.id === quoteId)
                           setQuotes((prev) => prev.filter((q) => q.id !== quoteId))
+                          void runApiSync(deleteQuoteApi(quoteId), 'Error al eliminar cotización')
                           if (target) {
                             appendAuditLog({
                               category: 'sales',
@@ -8276,7 +8959,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                 <OrdersSection
                   orders={orders}
                   products={syncedProducts}
-                  onUpdateOrders={setOrders}
+                  onUpdateOrders={handleUpdateOrdersSynced}
                   onDeleteOrder={
                     canDeleteInSection(
                       'Ventas',
@@ -8288,6 +8971,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                       ? (orderId) => {
                           const target = orders.find((o) => o.id === orderId)
                           setOrders((prev) => prev.filter((o) => o.id !== orderId))
+                          void runApiSync(deleteOrderApi(orderId), 'Error al eliminar pedido')
                           if (target) {
                             appendAuditLog({
                               category: 'sales',
@@ -8351,6 +9035,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                       ? (invoiceId) => {
                           const target = receivables.find((r) => r.id === invoiceId)
                           setReceivables((prev) => prev.filter((r) => r.id !== invoiceId))
+                          void runApiSync(deleteSalesInvoiceApi(invoiceId), 'Error al eliminar factura')
                           if (target) {
                             setOrders((prevOrders) =>
                               prevOrders.map((ord) => ({
@@ -8656,6 +9341,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                       ? (reqId) => {
                           const target = requisitions.find((r) => r.id === reqId)
                           setRequisitions((prev) => prev.filter((r) => r.id !== reqId))
+                          void runApiSync(deleteRequisitionApi(reqId), 'Error al eliminar requisición')
                           if (target) {
                             appendAuditLog({
                               category: 'inventory',
@@ -8687,7 +9373,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                     cost: p.cost ?? 0,
                     unitOfMeasure: p.unitOfMeasure,
                   }))}
-                  onUpdatePurchaseOrders={setPurchaseOrders}
+                  onUpdatePurchaseOrders={handleUpdatePurchaseOrdersSynced}
                   onUpdateInventory={handleUpdateInventorySynced}
                   inventory={inventory}
                   onAddMovement={handleAddMovement}
@@ -8705,6 +9391,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                       ? (poId) => {
                           const target = purchaseOrders.find((po) => po.id === poId)
                           setPurchaseOrders((prev) => prev.filter((po) => po.id !== poId))
+                          void runApiSync(deletePurchaseOrderApi(poId), 'Error al eliminar orden de compra')
                           if (target) {
                             appendAuditLog({
                               category: 'inventory',
@@ -8746,7 +9433,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                         activeSessionProfile.isActive
                       ))
                   }
-                  onUpdatePurchaseOrders={setPurchaseOrders}
+                  onUpdatePurchaseOrders={handleUpdatePurchaseOrdersSynced}
                   onUpdateInventory={handleUpdateInventorySynced}
                   onAddMovement={handleAddMovement}
                 />
@@ -8771,6 +9458,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                       ? (billId) => {
                           const target = payables.find((b) => b.id === billId)
                           setPayables((prev) => prev.filter((b) => b.id !== billId))
+                          void runApiSync(deleteSupplierBillApi(billId), 'Error al eliminar factura CxP')
                           if (target) {
                             appendAuditLog({
                               category: 'finance',
@@ -8944,7 +9632,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                     navigateToSalesSection('Catálogo')
                   }}
                   onUpdateInventory={handleUpdateInventorySynced}
-                  onUpdateTransfers={setTransfers}
+                  onUpdateTransfers={handleUpdateTransfersSynced}
                   onAddMovement={handleAddMovement}
                   onDeleteInventoryItem={
                     canDeleteInSection(
@@ -8957,6 +9645,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                       ? (itemId) => {
                           const target = inventory.find((it) => it.id === itemId)
                           handleUpdateInventorySynced((prev) => prev.filter((it) => it.id !== itemId))
+                          void runApiSync(deleteInventoryItemApi(itemId), 'Error al eliminar inventario')
                           if (target) {
                             appendAuditLog({
                               category: 'inventory',
@@ -8981,6 +9670,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                       ? (transferId) => {
                           const target = transfers.find((t) => t.id === transferId)
                           setTransfers((prev) => prev.filter((t) => t.id !== transferId))
+                          void runApiSync(deleteTransferApi(transferId), 'Error al eliminar traslado')
                           if (target) {
                             appendAuditLog({
                               category: 'inventory',
@@ -9008,7 +9698,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                   presetItem={presetTransferItem}
                   onClearPresetItem={() => setPresetTransferItem(null)}
                   onUpdateInventory={handleUpdateInventorySynced}
-                  onUpdateTransfers={setTransfers}
+                  onUpdateTransfers={handleUpdateTransfersSynced}
                   onAddMovement={handleAddMovement}
                   onDeleteTransfer={
                     canDeleteInSection(
@@ -9021,6 +9711,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                       ? (transferId) => {
                           const target = transfers.find((t) => t.id === transferId)
                           setTransfers((prev) => prev.filter((t) => t.id !== transferId))
+                          void runApiSync(deleteTransferApi(transferId), 'Error al eliminar traslado')
                           if (target) {
                             appendAuditLog({
                               category: 'inventory',
@@ -9051,7 +9742,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                     cost: p.cost ?? 0,
                     unitOfMeasure: p.unitOfMeasure,
                   }))}
-                  onUpdatePurchaseOrders={setPurchaseOrders}
+                  onUpdatePurchaseOrders={handleUpdatePurchaseOrdersSynced}
                   onUpdateInventory={handleUpdateInventorySynced}
                   inventory={inventory}
                   onAddMovement={handleAddMovement}
@@ -9070,6 +9761,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                       ? (poId) => {
                           const target = purchaseOrders.find((po) => po.id === poId)
                           setPurchaseOrders((prev) => prev.filter((po) => po.id !== poId))
+                          void runApiSync(deletePurchaseOrderApi(poId), 'Error al eliminar orden de compra')
                           if (target) {
                             appendAuditLog({
                               category: 'inventory',
@@ -9098,7 +9790,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
               ) : operationsSection === 'Entregas' ? (
                 <OperationsDeliveries
                   shipments={shipments}
-                  onUpdateShipments={setShipments}
+                  onUpdateShipments={handleUpdateShipmentsSynced}
                   onDeleteShipment={
                     canDeleteInSection(
                       'Operaciones',
@@ -9110,6 +9802,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                       ? (shipmentId) => {
                           const target = shipments.find((s) => s.id === shipmentId)
                           setShipments((prev) => prev.filter((s) => s.id !== shipmentId))
+                          void runApiSync(deleteShipmentApi(shipmentId), 'Error al eliminar envío')
                           if (target) {
                             appendAuditLog({
                               category: 'inventory',
@@ -9202,7 +9895,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                     email: c.email,
                     rfc: c.rfc,
                   }))}
-                  onUpdateReceivables={setReceivables}
+                  onUpdateReceivables={handleUpdateReceivablesSynced}
                   onDeleteReceivable={
                     canDeleteInSection(
                       'Finanzas',
@@ -9214,6 +9907,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                       ? (invoiceId) => {
                           const target = receivables.find((r) => r.id === invoiceId)
                           setReceivables((prev) => prev.filter((r) => r.id !== invoiceId))
+                          void runApiSync(deleteReceivableApi(invoiceId), 'Error al eliminar cobro')
                           if (target) {
                             setOrders((prevOrders) =>
                               prevOrders.map((ord) => ({
@@ -9246,7 +9940,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                     name: s.name,
                     email: s.email,
                   }))}
-                  onUpdatePayables={setPayables}
+                  onUpdatePayables={handleUpdatePayablesSynced}
                   onDeletePayable={
                     canDeleteInSection(
                       'Finanzas',
@@ -9258,6 +9952,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                       ? (billId) => {
                           const target = payables.find((b) => b.id === billId)
                           setPayables((prev) => prev.filter((b) => b.id !== billId))
+                          void runApiSync(deletePayableApi(billId), 'Error al eliminar pago CxP')
                           if (target) {
                             appendAuditLog({
                               category: 'finance',
@@ -9297,7 +9992,19 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                   payrollRuns={payrollRuns}
                   payables={payables}
                   onUpdatePacks={handleUpdateEbpPacks}
-                  onCreateBatch={(batch) => setEbpBatches((prev) => [batch, ...prev])}
+                  onCreateBatch={(batch) => {
+                    setEbpBatches((prev) => [batch, ...prev])
+                    void runApiSync(
+                      createEbpBatchApi(batch).then((remoteId) => {
+                        if (remoteId) {
+                          setEbpBatches((prev) =>
+                            prev.map((b) => (b.id === batch.id ? { ...b, id: remoteId } : b))
+                          )
+                        }
+                      }),
+                      'Error al crear lote EBP'
+                    )
+                  }}
                   onDeleteBatch={
                     canDeleteInSection(
                       'Finanzas',
@@ -9309,6 +10016,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                       ? (batchId) => {
                           const target = ebpBatches.find((b) => b.id === batchId)
                           setEbpBatches((prev) => prev.filter((b) => b.id !== batchId))
+                          void runApiSync(deleteEbpBatchApi(batchId), 'Error al eliminar lote EBP')
                           if (target) {
                             appendAuditLog({
                               category: 'finance',
@@ -9329,7 +10037,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
               ) : financeSection === 'Cuentas contables' ? (
                 <FinanceAccounting
                   accounts={chartAccounts}
-                  onUpdateAccounts={setChartAccounts}
+                  onUpdateAccounts={handleUpdateChartAccountsSynced}
                   onDeleteAccount={
                     canDeleteInSection(
                       'Finanzas',
@@ -9341,6 +10049,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                       ? (accountId) => {
                           const target = chartAccounts.find((a) => a.id === accountId)
                           setChartAccounts((prev) => prev.filter((a) => a.id !== accountId))
+                          void runApiSync(deleteChartAccountApi(accountId), 'Error al eliminar cuenta contable')
                           if (target) {
                             appendAuditLog({
                               category: 'finance',
@@ -9429,6 +10138,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                     ? (expenseId) => {
                         const target = expenses.find((ex) => ex.id === expenseId)
                         setExpenses((prev) => prev.filter((ex) => ex.id !== expenseId))
+                        void runApiSync(deleteExpenseApi(expenseId), 'Error al eliminar gasto')
                         if (target) {
                           appendAuditLog({
                             category: 'finance',
@@ -10504,6 +11214,15 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                         : s
                     )
                   )
+                  if (updatedSupplier.id) {
+                    void runApiSync(
+                      Promise.all([
+                        updateVendorRecordApi(updatedSupplier),
+                        syncSupplierBankAccountsApi(updatedSupplier.id, currentAccounts),
+                      ]),
+                      'Error al actualizar datos bancarios'
+                    )
+                  }
                   toast.success(
                     `Detalles bancarios de ${editingSupplierBank.company} (${currentAccounts.length} cuenta(s)) actualizados para lotes EBP.`,
                     'Proveedor actualizado'
@@ -10603,12 +11322,14 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                     s.email === rec.email && s.company === rec.company ? updated : s
                   )
                 )
+                void runApiSync(updateVendorRecordApi(updated), 'Error al actualizar proveedor')
               } else {
                 setClientRecords((prev) =>
                   prev.map((c) =>
                     c.email === rec.email && c.company === rec.company ? updated : c
                   )
                 )
+                void runApiSync(updateClientRecordApi(updated), 'Error al actualizar cliente')
               }
               setDetailDirectory({ kind: detailDirectory.kind, record: updated })
               toast.info(
@@ -10657,6 +11378,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
             )
               ? () => {
                   const targetName = editingDirectory.originalCompany
+                  const targetId = editingDirectory.record.id
                   const isSup = editingDirectory.kind === 'supplier'
                   if (isSup) {
                     setSupplierRecords((prev) =>
@@ -10668,6 +11390,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                           )
                       )
                     )
+                    void runApiSync(deleteVendorRecordApi(targetId), 'Error al eliminar proveedor')
                   } else {
                     setClientRecords((prev) =>
                       prev.filter(
@@ -10678,6 +11401,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                           )
                       )
                     )
+                    void runApiSync(deleteClientRecordApi(targetId), 'Error al eliminar cliente')
                   }
                   setEditingDirectory(null)
                   setDetailDirectory(null)
@@ -10692,27 +11416,33 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
               : undefined
           }
           onSave={(updated) => {
+            const mergedUpdated: DirectoryRecord = {
+              ...updated,
+              id: updated.id ?? editingDirectory.record.id,
+            }
             if (editingDirectory.kind === 'supplier') {
               setSupplierRecords((prev) =>
                 prev.map((s) =>
                   s.email === editingDirectory.originalEmail &&
                   s.company === editingDirectory.originalCompany
-                    ? updated
+                    ? mergedUpdated
                     : s
                 )
               )
+              void runApiSync(updateVendorRecordApi(mergedUpdated), 'Error al actualizar proveedor')
             } else {
               setClientRecords((prev) =>
                 prev.map((c) =>
                   c.email === editingDirectory.originalEmail &&
                   c.company === editingDirectory.originalCompany
-                    ? updated
+                    ? mergedUpdated
                     : c
                 )
               )
+              void runApiSync(updateClientRecordApi(mergedUpdated), 'Error al actualizar cliente')
             }
             toast.success(
-              `Ficha de ${updated.company} actualizada correctamente.`,
+              `Ficha de ${mergedUpdated.company} actualizada correctamente.`,
               editingDirectory.kind === 'supplier' ? 'Proveedor actualizado' : 'Cliente actualizado'
             )
             setEditingDirectory(null)
@@ -10765,22 +11495,27 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                     .slice(0, 2)
                     .map((p) => p[0]?.toUpperCase() || '')
                     .join('') || 'OP'
+                const existingOpp = opportunityRecords[editingOpportunity.index]
+                const updatedOpp = existingOpp
+                  ? {
+                      ...existingOpp,
+                      company: cleanCompany,
+                      person: editingOpportunity.person.trim() || 'Sin contacto',
+                      initials,
+                      value: cleanValue,
+                      stage: editingOpportunity.stage,
+                      stageTone,
+                      date: editingOpportunity.date.trim() || existingOpp.date,
+                    }
+                  : null
                 setOpportunityRecords((prev) =>
                   prev.map((item, idx) =>
-                    idx === editingOpportunity.index
-                      ? {
-                          ...item,
-                          company: cleanCompany,
-                          person: editingOpportunity.person.trim() || 'Sin contacto',
-                          initials,
-                          value: cleanValue,
-                          stage: editingOpportunity.stage,
-                          stageTone,
-                          date: editingOpportunity.date.trim() || item.date,
-                        }
-                      : item
+                    idx === editingOpportunity.index && updatedOpp ? updatedOpp : item
                   )
                 )
+                if (updatedOpp) {
+                  void runApiSync(updateOpportunityApi(updatedOpp), 'Error al actualizar oportunidad')
+                }
                 toast.success(
                   `Oportunidad de “${cleanCompany}” actualizada correctamente.`,
                   'Oportunidad actualizada'
@@ -10890,9 +11625,11 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                           onClick={() => {
                             const targetName = editingOpportunity.company
                             const targetIdx = editingOpportunity.index
+                            const targetOppId = opportunityRecords[targetIdx]?.id
                             setOpportunityRecords((prev) =>
                               prev.filter((_, idx) => idx !== targetIdx)
                             )
+                            void runApiSync(deleteOpportunityApi(targetOppId), 'Error al eliminar oportunidad')
                             setEditingOpportunity(null)
                             setConfirmDeleteOpp(false)
                             setNotice(`Oportunidad de “${targetName}” eliminada del pipeline.`)
@@ -10964,23 +11701,28 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                 e.preventDefault()
                 const cleanTitle = editingActivity.title.trim()
                 if (!cleanTitle) return
+                const existingAct = activityRecords[editingActivity.index]
+                const updatedAct: CrmActivity | null = existingAct
+                  ? {
+                      ...existingAct,
+                      title: cleanTitle,
+                      company: editingActivity.company.trim() || 'Sin empresa',
+                      date: editingActivity.date || CRM_TODAY_ISO,
+                      time: editingActivity.time,
+                      icon: editingActivity.icon,
+                      tone: editingActivity.tone,
+                      status: editingActivity.status,
+                      notes: editingActivity.notes.trim() || undefined,
+                    }
+                  : null
                 setActivityRecords((prev) =>
                   prev.map((item, idx) =>
-                    idx === editingActivity.index
-                      ? {
-                          ...item,
-                          title: cleanTitle,
-                          company: editingActivity.company.trim() || 'Sin empresa',
-                          date: editingActivity.date || CRM_TODAY_ISO,
-                          time: editingActivity.time,
-                          icon: editingActivity.icon,
-                          tone: editingActivity.tone,
-                          status: editingActivity.status,
-                          notes: editingActivity.notes.trim() || undefined,
-                        }
-                      : item
+                    idx === editingActivity.index && updatedAct ? updatedAct : item
                   )
                 )
+                if (updatedAct) {
+                  void runApiSync(updateActivityApi(updatedAct), 'Error al actualizar actividad')
+                }
                 toast.success(
                   `Actividad “${cleanTitle}” actualizada correctamente.`,
                   'Actividad actualizada'
@@ -11122,9 +11864,11 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                           onClick={() => {
                             const targetTitle = editingActivity.title
                             const targetIdx = editingActivity.index
+                            const targetActId = activityRecords[targetIdx]?.id
                             setActivityRecords((prev) =>
                               prev.filter((_, idx) => idx !== targetIdx)
                             )
+                            void runApiSync(deleteActivityApi(targetActId), 'Error al eliminar actividad')
                             setEditingActivity(null)
                             setConfirmDeleteAct(false)
                             setNotice(`Actividad “${targetTitle}” eliminada de la agenda.`)
@@ -11196,6 +11940,16 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
           onUpdateSupplierBankAccounts={handleUpdateSupplierBankAccounts}
           onCreateBatch={(batch) => {
             setEbpBatches((prev) => [batch, ...prev])
+            void runApiSync(
+              createEbpBatchApi(batch).then((remoteId) => {
+                if (remoteId) {
+                  setEbpBatches((prev) =>
+                    prev.map((b) => (b.id === batch.id ? { ...b, id: remoteId } : b))
+                  )
+                }
+              }),
+              'Error al crear lote EBP'
+            )
             navigateToFinanceSection('Pagos Bancarios')
           }}
         />
@@ -11220,6 +11974,51 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
         isOpen={isGlobalSearchOpen}
         items={globalSearchItems}
         onClose={() => setIsGlobalSearchOpen(false)}
+        onNavigateTarget={(target: GlobalSearchTarget) => {
+          setMenuOpen(false)
+          if (target.module === 'Inicio') {
+            navigateTo('Inicio')
+          } else if (target.module === 'CRM') {
+            if (target.action === 'new' && target.section === 'Clientes') {
+              openCreate('client')
+              return
+            }
+            navigateToCrmSection(target.section || 'Resumen')
+          } else if (target.module === 'Ventas') {
+            if (target.action === 'new' && target.section === 'Facturas') {
+              navigateToSalesSection('Facturas')
+              return
+            }
+            if (target.section === 'Facturas' && target.entityId) {
+              setPresetInvoiceIdToView(target.entityId)
+            }
+            navigateToSalesSection((target.section as SalesSectionTab) || 'Resumen')
+          } else if (target.module === 'Compras') {
+            navigateToPurchasesSection((target.section as PurchasesSectionTab) || 'Resumen')
+          } else if (target.module === 'Operaciones') {
+            navigateToOperationsSection(
+              (target.section as 'Inventario' | 'Traslados' | 'Compras' | 'Entregas' | 'Resumen') ||
+                'Inventario'
+            )
+          } else if (target.module === 'Finanzas') {
+            navigateToFinanceSection(
+              (target.section as 'Cobros' | 'Pagos' | 'Pagos Bancarios' | 'Cuentas contables' | 'Resumen') ||
+                'Cobros'
+            )
+          } else if (target.module === 'Gastos') {
+            navigateToExpensesSection((target.section as ExpensesSectionTab) || 'Resumen y control')
+          } else if (target.module === 'Reportes') {
+            navigateToReportsSection((target.section as ReportsSectionTab) || 'Resumen ejecutivo')
+          } else if (target.module === 'Administración') {
+            navigateToAdminSection((target.section as AdminSectionTab) || 'Subsidiarias')
+          } else if (target.module === 'Configuración') {
+            navigateToSettingSection(target.section || 'General')
+          } else if (target.module === 'Soporte' || target.module === 'Centro de ayuda') {
+            navigateTo('Centro de ayuda')
+          } else {
+            navigateTo(target.module)
+          }
+        }}
       />
 
       <WorkspaceSetupModal

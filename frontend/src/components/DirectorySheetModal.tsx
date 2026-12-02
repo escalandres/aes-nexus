@@ -30,6 +30,7 @@ import { useI18n } from '../i18n/I18nContext'
 import { getEntityCountryFields } from '../data/countryLocalization'
 
 export interface DirectoryProfile {
+  id?: string
   clientCode?: string
   supplierCode?: string
   name: string

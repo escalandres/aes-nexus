@@ -85,6 +85,20 @@ import { canAccessModule, canAccessSection } from '../data/accessControl'
 import { RevenueTargetChart } from './RevenueTargetChart'
 import { useToast } from './Toast'
 import { useI18n } from '../i18n/I18nContext'
+import {
+  fetchNotificationStatusApi,
+  fetchVapidPublicKeyApi,
+  isApiAuthenticated,
+  saveNotificationPreferencesApi,
+  sendTestEmailAlertApi,
+  sendTestWebPushApi,
+  subscribeWebPushApi,
+  type NotificationProviderStatus,
+} from '../services/erpApiService'
+import {
+  isWebPushSupported,
+  subscribeBrowserToWebPush,
+} from '../utils/webPushClient'
 
 type PurchasesKpiPeriod = 'Mensual' | 'Trimestral' | 'Anual'
 
@@ -365,8 +379,54 @@ export function ExecutiveDashboard({
   const [newEmailInput, setNewEmailInput] = useState('')
   const [newEmailError, setNewEmailError] = useState('')
   const [isSendingTest, setIsSendingTest] = useState(false)
+  const [isSendingPushTest, setIsSendingPushTest] = useState(false)
   const [lastTestSentAt, setLastTestSentAt] = useState<string | null>(null)
   const [showPreviewTemplate, setShowPreviewTemplate] = useState(false)
+  const [notifProviderStatus, setNotifProviderStatus] =
+    useState<NotificationProviderStatus | null>(null)
+
+  const refreshNotificationStatus = async () => {
+    if (!isApiAuthenticated()) return
+    try {
+      const status = await fetchNotificationStatusApi()
+      setNotifProviderStatus(status)
+      const ns = (status.notificationSettings || {}) as Record<string, unknown>
+      if (ns.emailAlerts && typeof ns.emailAlerts === 'object') {
+        setEmailConfig((prev) => {
+          const merged = { ...prev, ...(ns.emailAlerts as Record<string, unknown>) }
+          localStorage.setItem('nexus_stock_email_alerts_config', JSON.stringify(merged))
+          return merged
+        })
+      }
+      if (ns.pushAlerts && typeof ns.pushAlerts === 'object') {
+        const hasNotif = typeof window !== 'undefined' && 'Notification' in window
+        const browserPerm = hasNotif
+          ? (Notification.permission as 'granted' | 'denied' | 'default')
+          : 'default'
+        setPushConfig((prev) => {
+          const merged = {
+            ...prev,
+            ...(ns.pushAlerts as Record<string, unknown>),
+            permission: browserPerm,
+          }
+          localStorage.setItem('nexus_stock_push_alerts_config', JSON.stringify(merged))
+          return merged
+        })
+      }
+    } catch {
+      // fallback to local config
+    }
+  }
+
+  useEffect(() => {
+    void refreshNotificationStatus()
+  }, [])
+
+  useEffect(() => {
+    if (showStockConfigModal) {
+      void refreshNotificationStatus()
+    }
+  }, [showStockConfigModal])
 
   const { effectiveInventory, thresholdMetaById } = useMemo(() => {
     const meta = new Map<
@@ -500,8 +560,30 @@ export function ExecutiveDashboard({
         setPushConfig(next)
         localStorage.setItem('nexus_stock_push_alerts_config', JSON.stringify(next))
         if (perm === 'granted') {
+          let webPushRegistered = false
+          if (isApiAuthenticated() && isWebPushSupported()) {
+            try {
+              const vapid = await fetchVapidPublicKeyApi()
+              const browserSub = await subscribeBrowserToWebPush(vapid.publicKey)
+              await subscribeWebPushApi(browserSub)
+              await saveNotificationPreferencesApi({
+                lowStockAlerts: true,
+                pushAlerts: next,
+                audioChime: next.sound,
+              })
+              webPushRegistered = true
+              await refreshNotificationStatus()
+            } catch (pushErr) {
+              console.warn('Web Push SW registration fallback:', pushErr)
+            }
+          }
+          window.dispatchEvent(
+            new CustomEvent('nexus_push_config_changed', { detail: { enabled: true } })
+          )
           toast.success(
-            'Permiso de notificaciones push concedido. Recibirás alertas instantáneas cuando un producto caiga bajo el umbral mínimo.',
+            webPushRegistered
+              ? 'Dispositivo suscrito vía Web Push VAPID. Recibirás alertas en segundo plano cuando un SKU caiga bajo el umbral mínimo.'
+              : 'Permiso de notificaciones concedido. Recibirás alertas instantáneas cuando un producto caiga bajo el umbral mínimo.',
             'Notificaciones Push activadas'
           )
           if (pushConfig.sound) playNotificationChime()
@@ -528,6 +610,13 @@ export function ExecutiveDashboard({
     window.dispatchEvent(
       new CustomEvent('nexus_push_config_changed', { detail: { enabled: nextEnabled } })
     )
+    if (isApiAuthenticated()) {
+      void saveNotificationPreferencesApi({
+        lowStockAlerts: nextEnabled || emailConfig.enabled,
+        pushAlerts: next,
+        audioChime: next.sound,
+      }).catch(() => {})
+    }
     if (nextEnabled) {
       toast.success(
         'Notificaciones push activadas. Se mostrará una alerta persistente en el centro de notificaciones superior si un producto cae bajo su umbral.',
@@ -539,16 +628,33 @@ export function ExecutiveDashboard({
     }
   }
 
-  const handleSendTestPush = () => {
+  const handleSendTestPush = async () => {
     if (pushConfig.sound) playNotificationChime()
-    const criticalCount = lowStockItems.length > 0 ? lowStockItems.length : 2
-    const sampleItem = lowStockItems[0] || inventory[0] || {
-      sku: 'HW-SRV-RACK',
-      name: 'Servidor Rack 1U Xeon',
-      stock: 1,
-      minStock: 3,
-      unitOfMeasure: 'Pza',
-    }
+    const sampleItems = (lowStockItems.length > 0
+      ? lowStockItems
+      : inventory.length > 0
+      ? [inventory[0]]
+      : [
+          {
+            sku: 'HW-SRV-RACK',
+            name: 'Servidor Rack 1U Xeon',
+            stock: 1,
+            minStock: 3,
+            unitOfMeasure: 'Pza',
+            warehouseName: 'Almacén Central Vallejo',
+          },
+        ]
+    ).map((it) => ({
+      sku: it.sku,
+      name: it.name,
+      stock: it.stock,
+      minStock: it.minStock,
+      unitOfMeasure: it.unitOfMeasure || 'Pza',
+      warehouseName: it.warehouseName || 'Almacén principal',
+    }))
+
+    const criticalCount = sampleItems.length
+    const sampleItem = sampleItems[0]
 
     if (
       typeof window !== 'undefined' &&
@@ -565,6 +671,38 @@ export function ExecutiveDashboard({
       }
     }
 
+    if (isApiAuthenticated()) {
+      setIsSendingPushTest(true)
+      try {
+        const res = await sendTestWebPushApi({
+          vibrate: pushConfig.vibrate,
+          highPriority: pushConfig.highPriority,
+          items: sampleItems,
+        })
+        await refreshNotificationStatus()
+        if (res.sentCount > 0) {
+          toast.success(
+            `Web Push entregado a ${res.sentCount}/${res.totalSubscriptions} dispositivo(s) suscrito(s) para ${sampleItem.sku}.`,
+            'Web Push VAPID enviado'
+          )
+        } else {
+          toast.warning(
+            `[LOCAL] ⚠️ ${criticalCount} producto(s) bajo umbral (${sampleItem.sku}). No hay dispositivos Web Push suscritos aún en el servidor; haz clic en "Solicitar permiso al navegador" para registrar este dispositivo.`,
+            'Alerta visual emitida · Sin suscripción Push'
+          )
+        }
+        return
+      } catch (err) {
+        toast.warning(
+          err instanceof Error ? err.message : 'No se pudo completar el disparo Web Push remoto.',
+          'Aviso Push local emitido'
+        )
+        return
+      } finally {
+        setIsSendingPushTest(false)
+      }
+    }
+
     toast.warning(
       `[PUSH] ⚠️ ${criticalCount} producto(s) bajo umbral de seguridad: ${sampleItem.sku} disponible ${sampleItem.stock} (umbral mín. ${sampleItem.minStock}).`,
       'Notificación Push recibida'
@@ -577,6 +715,12 @@ export function ExecutiveDashboard({
     const next = { ...emailConfig, enabled: nextEnabled }
     setEmailConfig(next)
     localStorage.setItem('nexus_stock_email_alerts_config', JSON.stringify(next))
+    if (isApiAuthenticated()) {
+      void saveNotificationPreferencesApi({
+        lowStockAlerts: pushConfig.enabled || nextEnabled,
+        emailAlerts: next,
+      }).catch(() => {})
+    }
     if (nextEnabled) {
       toast.success(
         'Alertas por correo electrónico activadas. Se notificará a los destinatarios cuando las existencias alcancen su umbral mínimo.',
@@ -605,6 +749,9 @@ export function ExecutiveDashboard({
     const next = { ...emailConfig, recipients: [...emailConfig.recipients, email] }
     setEmailConfig(next)
     localStorage.setItem('nexus_stock_email_alerts_config', JSON.stringify(next))
+    if (isApiAuthenticated()) {
+      void saveNotificationPreferencesApi({ emailAlerts: next }).catch(() => {})
+    }
     setNewEmailInput('')
     setNewEmailError('')
     toast.success(`Se agregó ${email} a la lista de destinatarios.`, 'Destinatario añadido')
@@ -621,15 +768,64 @@ export function ExecutiveDashboard({
     }
     setEmailConfig(next)
     localStorage.setItem('nexus_stock_email_alerts_config', JSON.stringify(next))
+    if (isApiAuthenticated()) {
+      void saveNotificationPreferencesApi({ emailAlerts: next }).catch(() => {})
+    }
     toast.info(`Se eliminó ${emailToRemove} de la lista de alertas.`, 'Destinatario eliminado')
   }
 
-  const handleSendTestEmail = () => {
+  const handleSendTestEmail = async () => {
     if (emailConfig.recipients.length === 0) {
       toast.warning('Agrega al menos un destinatario para realizar la prueba.', 'Sin destinatarios')
       return
     }
     setIsSendingTest(true)
+    const itemsPayload = (lowStockItems.length > 0 ? lowStockItems : inventory.slice(0, 1)).map(
+      (it) => ({
+        sku: it.sku,
+        name: it.name,
+        stock: it.stock,
+        minStock: it.minStock,
+        unitOfMeasure: it.unitOfMeasure || 'Pza',
+        warehouseName: it.warehouseName || 'Almacén principal',
+      })
+    )
+
+    if (isApiAuthenticated()) {
+      try {
+        const res = await sendTestEmailAlertApi({
+          recipients: emailConfig.recipients,
+          includePurchaseLink: emailConfig.includePurchaseLink,
+          items: itemsPayload.length > 0 ? itemsPayload : undefined,
+        })
+        await refreshNotificationStatus()
+        if (res.sent) {
+          const now = new Date()
+          const timeStr = now.toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' })
+          setLastTestSentAt(timeStr)
+          toast.success(
+            `Correo real enviado vía Resend (ID: ${res.messageId || 'ok'}) a ${emailConfig.recipients.join(', ')}.`,
+            'Correo Resend enviado'
+          )
+        } else if (res.status === 'unconfigured') {
+          toast.warning(
+            res.error || 'Configura RESEND_API_KEY en el archivo .env del servidor para despachar correos reales con Resend.',
+            'Resend pendiente de API Key'
+          )
+        } else {
+          toast.error(res.error || 'No se pudo enviar el correo vía Resend.', 'Error en envío Resend')
+        }
+      } catch (err) {
+        toast.error(
+          err instanceof Error ? err.message : 'Error de red al invocar Resend.',
+          'Error de envío'
+        )
+      } finally {
+        setIsSendingTest(false)
+      }
+      return
+    }
+
     setTimeout(() => {
       setIsSendingTest(false)
       const now = new Date()
@@ -643,9 +839,24 @@ export function ExecutiveDashboard({
     }, 450)
   }
 
-  const handleSaveAllStockConfig = () => {
+  const handleSaveAllStockConfig = async () => {
     localStorage.setItem('nexus_stock_email_alerts_config', JSON.stringify(emailConfig))
     localStorage.setItem('nexus_stock_push_alerts_config', JSON.stringify(pushConfig))
+    window.dispatchEvent(
+      new CustomEvent('nexus_push_config_changed', { detail: { enabled: pushConfig.enabled } })
+    )
+    if (isApiAuthenticated()) {
+      try {
+        await saveNotificationPreferencesApi({
+          lowStockAlerts: pushConfig.enabled || emailConfig.enabled,
+          emailAlerts: emailConfig,
+          pushAlerts: pushConfig,
+          audioChime: pushConfig.sound,
+        })
+      } catch {
+        // non-blocking fallback
+      }
+    }
     toast.success(
       `Configuración de umbrales y notificaciones guardada. Push: ${
         pushConfig.enabled ? 'Activo' : 'Pausado'
@@ -3586,17 +3797,23 @@ export function ExecutiveDashboard({
                       <div className="test-preview-header-left">
                         <BellRing size={16} style={{ color: '#456a61' }} />
                         <div>
-                          <strong>Simular Notificación Push de Emergencia</strong>
-                          <p>Comprueba la llegada del aviso push en pantalla, el timbre sonoro y la alerta Toast integrada.</p>
+                          <strong>Disparar Web Push de Prueba (VAPID)</strong>
+                          <p>
+                            Envía una notificación push mediante el Service Worker registrado y muestra la alerta en pantalla.
+                            {notifProviderStatus && (
+                              <> Dispositivos suscritos: <strong>{notifProviderStatus.webPush.activeSubscriptionsCount}</strong>.</>
+                            )}
+                          </p>
                         </div>
                       </div>
                       <div className="test-preview-actions">
                         <button
                           type="button"
                           className="button button-primary btn-send-test"
+                          disabled={isSendingPushTest}
                           onClick={handleSendTestPush}
                         >
-                          <BellRing size={13} /> Probar Notificación Push Ahora
+                          <BellRing size={13} /> {isSendingPushTest ? 'Enviando Push...' : 'Probar Notificación Push Ahora'}
                         </button>
                       </div>
                     </div>
@@ -3614,12 +3831,18 @@ export function ExecutiveDashboard({
                         <span className={`status-indicator-dot ${emailConfig.enabled ? 'dot-active' : 'dot-inactive'}`} />
                         <strong>{emailConfig.enabled ? 'Alertas por correo activadas' : 'Alertas por correo pausadas'}</strong>
                         <span className="status-badge-pill">
-                          {emailConfig.enabled ? 'En tiempo real' : 'Inactivo'}
+                          {notifProviderStatus
+                            ? notifProviderStatus.email.configured
+                              ? 'Resend activo'
+                              : 'Resend sin API Key (.env)'
+                            : emailConfig.enabled
+                            ? 'En tiempo real'
+                            : 'Inactivo'}
                         </span>
                       </div>
                       <p>
                         {emailConfig.enabled
-                          ? `El sistema enviará un correo con el detalle de existencias a los destinatarios configurados cada vez que un producto alcance su umbral mínimo.`
+                          ? `El sistema despachará un correo vía Resend (${notifProviderStatus?.email.fromEmail || 'onboarding@resend.dev'}) con el detalle de existencias a los destinatarios configurados cuando un producto alcance su umbral mínimo.`
                           : 'No se enviarán correos electrónicos cuando el inventario caiga por debajo del stock mínimo. Solo se mostrará la alerta en el dashboard.'}
                       </p>
                     </div>

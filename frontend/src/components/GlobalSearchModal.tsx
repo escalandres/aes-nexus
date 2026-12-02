@@ -35,6 +35,7 @@ import {
   type GlobalSearchFilter,
   type GlobalSearchIconKind,
   type GlobalSearchItem,
+  type GlobalSearchTarget,
 } from '../services/globalSearchService'
 
 export type {
@@ -42,12 +43,14 @@ export type {
   GlobalSearchFilter,
   GlobalSearchIconKind,
   GlobalSearchItem,
+  GlobalSearchTarget,
 }
 
 interface GlobalSearchModalProps {
   isOpen: boolean
   items: GlobalSearchItem[]
   onClose: () => void
+  onNavigateTarget?: (target: GlobalSearchTarget) => void
 }
 
 const RECENT_SEARCHES_KEY = 'aes_nexus_global_search_recent_v1'
@@ -172,6 +175,7 @@ export function GlobalSearchModal({
   isOpen,
   items,
   onClose,
+  onNavigateTarget,
 }: GlobalSearchModalProps) {
   const [query, setQuery] = useState('')
   const [activeFilter, setActiveFilter] = useState<GlobalSearchFilter>('all')
@@ -221,6 +225,7 @@ export function GlobalSearchModal({
       query,
       filter: activeFilter,
       signal: controller.signal,
+      onNavigateTarget,
     })
       .then((res) => {
         if (!controller.signal.aborted) {
@@ -235,7 +240,7 @@ export function GlobalSearchModal({
       })
 
     return () => controller.abort()
-  }, [isOpen, items, query, activeFilter])
+  }, [isOpen, items, query, activeFilter, onNavigateTarget])
 
   const effectiveFilter = apiResponse?.parsed.effectiveFilter ?? parsedPreview.effectiveFilter
   const activeTokens = apiResponse?.parsed.searchTokens ?? parsedPreview.searchTokens
@@ -545,8 +550,8 @@ export function GlobalSearchModal({
           </div>
           <span className="global-search-count mono">
             {isSearching
-              ? 'Buscando en índice local...'
-              : `${apiResponse?.totalMatched ?? flatSelectableItems.length} resultados · ${items.length} indexados`}
+              ? 'Buscando en el servidor...'
+              : `${apiResponse?.totalMatched ?? flatSelectableItems.length} resultados · ${apiResponse?.indexedCount ?? items.length} indexados`}
           </span>
         </footer>
       </section>

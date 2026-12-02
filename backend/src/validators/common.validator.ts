@@ -13,6 +13,18 @@ export const externalReferenceInputSchema = z.object({
     .optional(),
 })
 
+export function normalizeExternalPayload<T extends Record<string, unknown>>(body: T): Record<string, unknown> {
+  if (!body || typeof body !== 'object') return {}
+  const { external_id, external_source, ...rest } = body
+  const resolvedExternalId = body.externalId !== undefined ? body.externalId : external_id
+  const resolvedExternalSource = body.externalSource !== undefined ? body.externalSource : external_source
+  return {
+    ...rest,
+    ...(resolvedExternalId !== undefined ? { externalId: resolvedExternalId } : {}),
+    ...(resolvedExternalSource !== undefined ? { externalSource: resolvedExternalSource } : {}),
+  }
+}
+
 export function parsePaginationQuery(rawQuery: Record<string, unknown>): PaginationQuery {
   const page = Math.max(1, Number(rawQuery.page || 1) || 1)
   const rawSize = Number(rawQuery.pageSize || 25) || 25

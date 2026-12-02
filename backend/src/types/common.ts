@@ -73,6 +73,7 @@ export interface TenantContext {
 export type IntegrableEntityType =
   | 'client'
   | 'supplier'
+  | 'supplier_bank_account'
   | 'employee'
   | 'payroll_run'
   | 'opportunity'
@@ -80,6 +81,7 @@ export type IntegrableEntityType =
   | 'subsidiary'
   | 'department'
   | 'location'
+  | 'return_workflow'
   | 'product'
   | 'quote'
   | 'sales_order'

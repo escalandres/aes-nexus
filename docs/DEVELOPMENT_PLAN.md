@@ -21,3 +21,11 @@ Fase 0 en progreso. Se creó un frontend de demostración; no hay API, autentica
 ## Reestimación
 
 No hay fecha aprobada. La capacidad confirmada es una persona, 10–20 horas por semana. La estimación original (28–40 semanas, equipo de 2–3 personas a tiempo completo) no aplica. Asumiendo 40 horas por persona, una extrapolación lineal daría 112–480 semanas antes de ajustar sinergias y trabajo no lineal; ese rango no sirve como compromiso. Hay que priorizar un piloto estrecho y estimar las historias después de las entrevistas.
+
+## Mejoras a futuro (Post-MVP)
+
+- **Analizador de precio óptimo por producto (Optimización con derivadas)**:
+  - **Objetivo**: Determinar empíricamente el precio por SKU que maximiza las unidades vendidas, el ingreso total o la utilidad neta a partir del historial de pedidos, facturas, cotizaciones (tasa de conversión con/sin descuento) y costo de venta (`COGS`).
+  - **Modelo matemático**: Ajuste de la función de demanda $Q(p)$ sobre ventas históricas reales y cálculo diferencial sobre el ingreso total $I(p) = p \cdot Q(p)$ y la utilidad $U(p) = (p - c) \cdot Q(p)$, resolviendo puntos críticos mediante primera derivada ($I'(p)=0$, $U'(p)=0$), criterio de segunda derivada para máximos locales y elasticidad precio–demanda $\varepsilon(p) = \frac{dQ}{dp}\cdot\frac{p}{Q}$.
+  - **Ubicación prevista**: Pestaña analítica dentro de `Reportes` y recomendación orientativa en el catálogo de `Productos`, sujeta a contar con volumen histórico suficiente por SKU y controles de estacionalidad.
+

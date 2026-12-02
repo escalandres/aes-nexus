@@ -1,14 +1,13 @@
 import crypto from 'node:crypto'
 import type { QueryResultRow } from 'pg'
 import {
-  executePaginatedPgQuery,
   isPostgresEnabled,
   queryPg,
   toIsoString,
   toNullableIsoString,
 } from '../db/postgres.ts'
 import { paginateArray, persistDb, readDb } from '../db/storage.ts'
-import type { AuditLogRecord, PaginationQuery } from '../types/common.ts'
+import type { AuditLogRecord, PaginationMeta, PaginationQuery } from '../types/common.ts'
 
 interface AuditRow extends QueryResultRow {
   id: string
@@ -58,6 +57,12 @@ function mapAuditRow(row: AuditRow): AuditLogRecord {
   }
 }
 
+export interface AuditListFilters {
+  category?: string
+  operation?: string
+  entityType?: string
+}
+
 export class AuditRepository {
   async append(entry: Omit<AuditLogRecord, 'id' | 'timestampIso'>): Promise<AuditLogRecord> {
     if (isPostgresEnabled()) {
@@ -102,31 +107,109 @@ export class AuditRepository {
     return record
   }
 
-  async list(organizationId: string, query: PaginationQuery, requestId: string) {
+  async findById(organizationId: string, id: string): Promise<AuditLogRecord | undefined> {
     if (isPostgresEnabled()) {
-      return executePaginatedPgQuery<AuditRow, AuditLogRecord>(
-        {
-          table: 'audit_logs',
-          organizationId,
-          query,
-          requestId,
-          selectColumns: AUDIT_COLUMNS,
-          searchColumns: ['actor_name', 'entity_type', 'summary', 'entity_id', 'external_id'],
-          sortColumnMap: AUDIT_SORT_MAP,
-          defaultSortColumn: 'created_at',
-          hasDeletedAt: false,
-        },
-        mapAuditRow
+      const res = await queryPg<AuditRow>(
+        `SELECT ${AUDIT_COLUMNS} FROM audit_logs WHERE organization_id = $1 AND id = $2 LIMIT 1`,
+        [organizationId, id]
       )
+      return res.rows[0] ? mapAuditRow(res.rows[0]) : undefined
     }
 
     const db = readDb()
-    const rows = db.auditLogs.filter((a) => a.organizationId === organizationId)
+    return db.auditLogs.find((a) => a.organizationId === organizationId && a.id === id)
+  }
+
+  async list(
+    organizationId: string,
+    query: PaginationQuery,
+    requestId: string,
+    filters?: AuditListFilters
+  ): Promise<{ data: AuditLogRecord[]; meta: PaginationMeta }> {
+    if (isPostgresEnabled()) {
+      const params: unknown[] = [organizationId]
+      const whereClauses: string[] = ['organization_id = $1']
+
+      if (filters?.category) {
+        params.push(filters.category)
+        whereClauses.push(`category = $${params.length}`)
+      }
+      if (filters?.operation) {
+        params.push(filters.operation)
+        whereClauses.push(`operation = $${params.length}`)
+      }
+      if (filters?.entityType) {
+        params.push(filters.entityType)
+        whereClauses.push(`LOWER(entity_type) = LOWER($${params.length})`)
+      }
+      if (query.externalSource) {
+        params.push(query.externalSource.trim().toLowerCase())
+        whereClauses.push(`external_source = $${params.length}`)
+      }
+      if (query.externalId) {
+        params.push(query.externalId.trim())
+        whereClauses.push(`external_id = $${params.length}`)
+      }
+      if (query.search.trim()) {
+        params.push(`%${query.search.trim()}%`)
+        const pIdx = params.length
+        whereClauses.push(
+          `(COALESCE(actor_name,'') ILIKE $${pIdx} OR COALESCE(entity_type,'') ILIKE $${pIdx} OR COALESCE(summary,'') ILIKE $${pIdx} OR COALESCE(entity_id::text,'') ILIKE $${pIdx} OR COALESCE(external_id,'') ILIKE $${pIdx})`
+        )
+      }
+
+      const whereSql = whereClauses.join(' AND ')
+      const countRes = await queryPg<{ total: number }>(
+        `SELECT COUNT(*)::int AS total FROM audit_logs WHERE ${whereSql}`,
+        params
+      )
+      const totalItems = countRes.rows[0]?.total ?? 0
+      const totalPages = Math.max(1, Math.ceil(totalItems / query.pageSize))
+      const safePage = Math.min(Math.max(1, query.page), totalPages)
+      const offset = (safePage - 1) * query.pageSize
+
+      const sortCol = AUDIT_SORT_MAP[query.sortBy] || 'created_at'
+      const sortDir = query.sortDir === 'asc' ? 'ASC' : 'DESC'
+      const dataParams = [...params, query.pageSize, offset]
+
+      const dataRes = await queryPg<AuditRow>(
+        `
+          SELECT ${AUDIT_COLUMNS}
+          FROM audit_logs
+          WHERE ${whereSql}
+          ORDER BY ${sortCol} ${sortDir} NULLS LAST, id DESC
+          LIMIT $${dataParams.length - 1} OFFSET $${dataParams.length}
+        `,
+        dataParams
+      )
+
+      return {
+        data: dataRes.rows.map(mapAuditRow),
+        meta: {
+          page: safePage,
+          pageSize: query.pageSize,
+          totalItems,
+          totalPages,
+          hasNext: safePage < totalPages,
+          hasPrev: safePage > 1,
+          requestId,
+        },
+      }
+    }
+
+    const db = readDb()
+    const rows = db.auditLogs.filter(
+      (a) =>
+        a.organizationId === organizationId &&
+        (!filters?.category || a.category === filters.category) &&
+        (!filters?.operation || a.operation === filters.operation) &&
+        (!filters?.entityType || a.entityType.toLowerCase() === filters.entityType.toLowerCase())
+    )
     return paginateArray(
       rows as unknown as Array<Record<string, unknown>>,
       { ...query, sortBy: query.sortBy === 'updatedAt' ? 'timestampIso' : query.sortBy },
       requestId,
       ['actorName', 'entityType', 'summary', 'entityId', 'externalId']
-    )
+    ) as unknown as { data: AuditLogRecord[]; meta: PaginationMeta }
   }
 }

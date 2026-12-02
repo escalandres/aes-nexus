@@ -5,10 +5,11 @@
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
-    "build": "tsc -b && vite build",
-    "lint": "tsc -b",
+    "build": "prisma generate --schema=backend/prisma/schema.prisma && tsc -b && vite build",
+    "lint": "prisma generate --schema=backend/prisma/schema.prisma && tsc -b",
     "preview": "vite preview --host 0.0.0.0 --port 3000",
     "start": "node server.ts",
+    "postinstall": "prisma generate --schema=backend/prisma/schema.prisma",
     "db:migrate": "tsx backend/src/db/migrate.ts",
     "prisma:generate": "prisma generate --schema=backend/prisma/schema.prisma"
   },
@@ -18,27 +19,40 @@
     "@types/jsonwebtoken": "^9.0.10",
     "@types/node": "^26.6.11",
     "@types/pg": "^8.23.1",
+    "@types/web-push": "^3.6.4",
     "@vitejs/plugin-react": "latest",
+    "argon2": "^0.45.2",
     "boneyard-js": "^1.10.0",
     "country-flag-icons": "^1.6.20",
     "express": "^5.3.0",
+    "express-rate-limit": "^8.7.5",
     "jsonwebtoken": "^9.0.3",
     "jspdf": "^4.2.1",
     "jspdf-autotable": "^5.0.9",
     "lucide-react": "^0.468.0",
     "pg": "^8.23.1",
+    "pino-http": "^11.0.0",
     "prisma": "^6.19.0",
     "react": "latest",
     "react-dom": "latest",
     "recharts": "^3.10.1",
+    "resend": "^6.41.0",
     "tsx": "^4.23.15",
     "typescript": "latest",
     "vite": "latest",
+    "web-push": "^4.0.0",
     "xlsx": "^0.18.5",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0"
-  }
+  },
+  "prisma": {
+    "schema": "backend/prisma/schema.prisma"
+  },
+  "trustedDependencies": [
+    "@prisma/client",
+    "prisma"
+  ]
 }

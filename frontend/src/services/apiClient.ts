@@ -6,17 +6,35 @@ const API_BASE_URL =
 export class ApiRequestError extends Error {
   readonly status: number
   readonly code?: string
+  readonly fieldErrors?: Record<string, string[]>
 
-  constructor(message: string, status: number, code?: string) {
+  constructor(
+    message: string,
+    status: number,
+    code?: string,
+    fieldErrors?: Record<string, string[]>
+  ) {
     super(message)
     this.name = 'ApiRequestError'
     this.status = status
     this.code = code
+    this.fieldErrors = fieldErrors
   }
+}
+
+export interface ApiRequestOptions extends RequestInit {
+  idempotencyKey?: string
 }
 
 export function getApiBaseUrl(): string {
   return API_BASE_URL
+}
+
+export function createIdempotencyKey(prefix = 'ui'): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}_${crypto.randomUUID()}`
+  }
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`
 }
 
 export function buildAuthHeaders(extra?: Record<string, string>): Record<string, string> {
@@ -40,19 +58,27 @@ export function buildAuthHeaders(extra?: Record<string, string>): Record<string,
 
 export async function apiRequest<T>(
   path: string,
-  options: RequestInit = {}
+  options: ApiRequestOptions = {}
 ): Promise<T> {
-  const url = path.startsWith('http') ? path : `${API_BASE_URL}${path.startsWith('/') ? path : `/${path}`}`
+  const { idempotencyKey, headers: customHeaders, ...fetchOptions } = options
+  const url = path.startsWith('http')
+    ? path
+    : `${API_BASE_URL}${path.startsWith('/') ? path : `/${path}`}`
+
   const mergedHeaders = buildAuthHeaders(
-    options.body ? { 'Content-Type': 'application/json' } : undefined
+    fetchOptions.body ? { 'Content-Type': 'application/json' } : undefined
   )
 
-  if (options.headers) {
-    Object.assign(mergedHeaders, options.headers as Record<string, string>)
+  if (idempotencyKey) {
+    mergedHeaders['Idempotency-Key'] = idempotencyKey
+  }
+
+  if (customHeaders) {
+    Object.assign(mergedHeaders, customHeaders as Record<string, string>)
   }
 
   const response = await fetch(url, {
-    ...options,
+    ...fetchOptions,
     headers: mergedHeaders,
   })
 
@@ -61,16 +87,24 @@ export async function apiRequest<T>(
   }
 
   const contentType = response.headers.get('content-type') || ''
-  const isJson = contentType.includes('application/json')
+  const isJson = contentType.includes('json')
   const payload = isJson ? await response.json().catch(() => null) : null
 
   if (!response.ok) {
     const message =
+      (typeof payload?.detail === 'string' && payload.detail) ||
       (typeof payload?.error?.message === 'string' && payload.error.message) ||
       (typeof payload?.message === 'string' && payload.message) ||
       `Error HTTP ${response.status}`
-    const code = typeof payload?.error?.code === 'string' ? payload.error.code : undefined
-    throw new ApiRequestError(message, response.status, code)
+    const code =
+      (typeof payload?.errorCode === 'string' && payload.errorCode) ||
+      (typeof payload?.error?.code === 'string' && payload.error.code) ||
+      undefined
+    const fieldErrors =
+      payload?.errors && typeof payload.errors === 'object'
+        ? (payload.errors as Record<string, string[]>)
+        : undefined
+    throw new ApiRequestError(message, response.status, code, fieldErrors)
   }
 
   return payload as T
