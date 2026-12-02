@@ -99,7 +99,7 @@ INSERT INTO admin_locations (
   id, organization_id, code, name, type, city, state, address, subsidiary_id, status
 )
 VALUES (
-  'l1a00001-0000-4000-8000-000000000001',
+  '12a00001-0000-4000-8000-000000000001',
   '00000000-0000-4000-8000-000000000001',
   'SUC-MTY',
   'Matriz Monterrey Centro',
@@ -116,11 +116,11 @@ INSERT INTO ops_warehouses (
   id, organization_id, code, name, location_id, manager, status
 )
 VALUES (
-  'w1a00001-0000-4000-8000-000000000001',
+  '1da00001-0000-4000-8000-000000000001',
   '00000000-0000-4000-8000-000000000001',
   'ALM-CENT',
   'Almacén Central Monterrey',
-  'l1a00001-0000-4000-8000-000000000001',
+  '12a00001-0000-4000-8000-000000000001',
   'Gerencia de Operaciones',
   'Activo'
 )

@@ -237,6 +237,7 @@ const hasDiscreteDbConfig = Boolean(
 )
 
 const rawDatabaseUrl = normalizeEnvString(process.env.DATABASE_URL)
+const rawDatabaseUrlUnpooled = normalizeEnvString(process.env.DATABASE_URL_UNPOOLED)
 const rawDockerDatabaseUrl = normalizeEnvString(process.env.DOCKER_DATABASE_URL)
 const parsedAdoNetFromEnv = parseAdoNetDatabaseUrl(rawDatabaseUrl)
 
@@ -284,6 +285,20 @@ if (hasDiscreteDbConfig) {
   }
 }
 
+const resolvedDatabaseUrlUnpooled = isValidPostgresUrl(rawDatabaseUrlUnpooled)
+  ? rawDatabaseUrlUnpooled
+  : resolvedPostgresUri
+
+if (resolvedDatabaseUrlUnpooled && !isValidPostgresUrl(process.env.DATABASE_URL_UNPOOLED || '')) {
+  process.env.DATABASE_URL_UNPOOLED = resolvedDatabaseUrlUnpooled
+}
+
+const resolvedAwsAccessKeyId = normalizeEnvString(process.env.AWS_ACCESS_KEY_ID)
+const resolvedAwsSecretAccessKey = normalizeEnvString(process.env.AWS_SECRET_ACCESS_KEY)
+const resolvedAwsEndpointUrlS3 = normalizeEnvString(process.env.AWS_ENDPOINT_URL_S3)
+const resolvedAwsRegion = normalizeEnvString(process.env.AWS_REGION) || 'us-east-1'
+const resolvedObjectStorageBucket = normalizeEnvString(process.env.NEON_OBJECT_STORAGE_BUCKET) || 'uploads'
+
 const resolvedJwtSecret =
   normalizeEnvString(process.env.JWT_SECRET) ||
   normalizeEnvString(process.env.SESSION_SECRET) ||
@@ -295,8 +310,10 @@ export const env = {
   dbProvider: parseDbProvider(process.env.DB_PROVIDER),
   // Exact ADO.NET / Npgsql format built from DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD
   database_url: resolvedAdoNetDatabaseUrl,
-  // Standard postgresql:// URI compatible with pg & Prisma Client
+  // Pooled PostgreSQL URI (`-pooler`) for runtime application queries
   databaseUrl: resolvedPostgresUri,
+  // Direct (non-pooled) PostgreSQL URI (`DATABASE_URL_UNPOOLED`) for schema migrations
+  databaseUrlUnpooled: resolvedDatabaseUrlUnpooled,
   dockerDatabaseUrl: isValidPostgresUrl(rawDockerDatabaseUrl) ? rawDockerDatabaseUrl : '',
   db: {
     host: discreteHost,
@@ -307,6 +324,19 @@ export const env = {
     sslMode: resolvedPgParams.sslMode,
   },
   pg: resolvedPgParams,
+  objectStorage: {
+    bucket: resolvedObjectStorageBucket,
+    accessKeyId: resolvedAwsAccessKeyId,
+    secretAccessKey: resolvedAwsSecretAccessKey,
+    endpoint: resolvedAwsEndpointUrlS3,
+    region: resolvedAwsRegion,
+    configured: Boolean(
+      resolvedAwsAccessKeyId &&
+        resolvedAwsSecretAccessKey &&
+        resolvedAwsEndpointUrlS3 &&
+        normalizeEnvString(process.env.AWS_REGION)
+    ),
+  },
   corsOrigin: normalizeEnvString(process.env.CORS_ORIGIN),
   jwtSecret: resolvedJwtSecret,
   jwtIssuer: normalizeEnvString(process.env.JWT_ISSUER) || 'aes-nexus-api',

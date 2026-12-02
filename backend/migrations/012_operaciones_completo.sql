@@ -49,6 +49,25 @@ ALTER TABLE ops_stock_movements
   CHECK (movement_type IN ('Entrada', 'Salida', 'Transferencia', 'Ajuste'));
 
 -- 4. Enriquecimiento de ops_transfers (Traslados entre almacenes)
+CREATE TABLE IF NOT EXISTS ops_transfers (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  organization_id UUID NOT NULL REFERENCES core_organizations(id) ON DELETE RESTRICT,
+  folio VARCHAR(30) NOT NULL,
+  from_warehouse_id UUID NOT NULL REFERENCES ops_warehouses(id),
+  to_warehouse_id UUID NOT NULL REFERENCES ops_warehouses(id),
+  status VARCHAR(24) NOT NULL DEFAULT 'Solicitado',
+  transfer_mode VARCHAR(24) NOT NULL DEFAULT 'Estándar',
+  items JSONB NOT NULL DEFAULT '[]'::jsonb,
+  notes TEXT NULL,
+  external_id VARCHAR(120) NULL,
+  external_source VARCHAR(80) NULL,
+  external_synced_at TIMESTAMPTZ NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  deleted_at TIMESTAMPTZ NULL,
+  UNIQUE (organization_id, folio)
+);
+
 ALTER TABLE ops_transfers ADD COLUMN IF NOT EXISTS transfer_date DATE NOT NULL DEFAULT CURRENT_DATE;
 ALTER TABLE ops_transfers ADD COLUMN IF NOT EXISTS expected_arrival DATE NULL;
 ALTER TABLE ops_transfers ADD COLUMN IF NOT EXISTS completed_date DATE NULL;
@@ -70,6 +89,26 @@ ALTER TABLE ops_transfers
   CHECK (from_warehouse_id <> to_warehouse_id);
 
 -- 5. Enriquecimiento de ops_shipments (Entregas y despachos)
+CREATE TABLE IF NOT EXISTS ops_shipments (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  organization_id UUID NOT NULL REFERENCES core_organizations(id) ON DELETE RESTRICT,
+  folio VARCHAR(30) NOT NULL,
+  order_id UUID NULL REFERENCES sal_orders(id) ON DELETE SET NULL,
+  warehouse_id UUID NULL REFERENCES ops_warehouses(id) ON DELETE SET NULL,
+  carrier VARCHAR(120) NOT NULL,
+  tracking_number VARCHAR(120) NULL,
+  status VARCHAR(24) NOT NULL DEFAULT 'Preparando',
+  shipped_at TIMESTAMPTZ NULL,
+  delivered_at TIMESTAMPTZ NULL,
+  external_id VARCHAR(120) NULL,
+  external_source VARCHAR(80) NULL,
+  external_synced_at TIMESTAMPTZ NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  deleted_at TIMESTAMPTZ NULL,
+  UNIQUE (organization_id, folio)
+);
+
 ALTER TABLE ops_shipments ADD COLUMN IF NOT EXISTS order_folio VARCHAR(30) NULL;
 ALTER TABLE ops_shipments ADD COLUMN IF NOT EXISTS client_id UUID NULL REFERENCES crm_clients(id) ON DELETE SET NULL;
 ALTER TABLE ops_shipments ADD COLUMN IF NOT EXISTS client_company VARCHAR(180) NULL;
@@ -306,14 +345,14 @@ SET
   is_default = TRUE,
   active = TRUE,
   location_type = COALESCE(location_type, 'Almacén / Bodega')
-WHERE id = 'w1a00001-0000-4000-8000-000000000001'
+WHERE id = '1da00001-0000-4000-8000-000000000001'
   AND organization_id = '00000000-0000-4000-8000-000000000001';
 
 INSERT INTO ops_warehouses (
   id, organization_id, code, name, location_id, location_type, city, state, address, capacity_percentage, is_default, active, manager, status
 )
 VALUES (
-  'w1a00001-0000-4000-8000-000000000002',
+  '1da00001-0000-4000-8000-000000000002',
   '00000000-0000-4000-8000-000000000001',
   'ALM-CDMX',
   'Almacén Central Vallejo',
@@ -336,15 +375,15 @@ INSERT INTO ops_transfers (
   status, transfer_mode, carrier_or_method, responsible_user, total_units, total_value, items, notes
 )
 VALUES (
-  't2a00001-0000-4000-8000-000000000001',
+  '1ba00001-0000-4000-8000-000000000001',
   '00000000-0000-4000-8000-000000000001',
   'TRF-2026-001',
   '2026-11-04',
   '2026-11-05',
   '2026-11-05',
-  'w1a00001-0000-4000-8000-000000000001',
+  '1da00001-0000-4000-8000-000000000001',
   'Almacén Central Monterrey',
-  'w1a00001-0000-4000-8000-000000000002',
+  '1da00001-0000-4000-8000-000000000002',
   'Almacén Central Vallejo',
   'Completado',
   'Inmediato',
@@ -352,7 +391,7 @@ VALUES (
   'Andrea Morales Escala',
   2,
   16400.00,
-  '[{"productId":"p1a00001-0000-4000-8000-000000000001","sku":"HW-POS-100","name":"Terminal Punto de Venta Pro X1","unitOfMeasure":"Pieza","quantity":2,"unitCost":8200,"sourceBin":"Rack A-01","targetBin":"Recepción CDMX"}]'::jsonb,
+  '[{"productId":"16a00001-0000-4000-8000-000000000001","sku":"HW-POS-100","name":"Terminal Punto de Venta Pro X1","unitOfMeasure":"Pieza","quantity":2,"unitCost":8200,"sourceBin":"Rack A-01","targetBin":"Recepción CDMX"}]'::jsonb,
   'Rebalanceo inicial de hardware POS entre Monterrey y CDMX.'
 )
 ON CONFLICT (organization_id, folio) DO NOTHING;
@@ -363,7 +402,7 @@ INSERT INTO ops_shipments (
   shipping_date, estimated_delivery, address, packages, notes
 )
 VALUES (
-  'sh200001-0000-4000-8000-000000000001',
+  '1a200001-0000-4000-8000-000000000001',
   '00000000-0000-4000-8000-000000000001',
   'DESP-2026-001',
   NULL,
@@ -371,7 +410,7 @@ VALUES (
   'c1a00001-0000-4000-8000-000000000001',
   'Grupo Industrial Regio S.A. de C.V.',
   'Laura Garza Montemayor',
-  'w1a00001-0000-4000-8000-000000000001',
+  '1da00001-0000-4000-8000-000000000001',
   'Almacén Central Monterrey',
   'Logística del Valle',
   'LV-MTY-882104',

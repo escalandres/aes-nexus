@@ -8,8 +8,9 @@ generator client {
 }
 
 datasource db {
-  provider = "postgresql"
-  url      = env("DATABASE_URL")
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DATABASE_URL_UNPOOLED")
 }
 
 // ============================================================================
@@ -71,6 +72,7 @@ model Organization {
   categoryStockThresholds  CategoryStockThreshold[]
   commercialIntegrations   CommercialIntegration[]
   supportTickets           SupportTicket[]
+  attachments              Attachment[]
   externalMappings         ExternalIdMapping[]
 
   @@index([externalSource, externalId])
@@ -207,9 +209,10 @@ model User {
   updatedAt        DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
   deletedAt        DateTime? @map("deleted_at") @db.Timestamptz(6)
 
-  memberships    OrganizationMembership[]
-  employees      Employee[]
-  supportTickets SupportTicket[]
+  memberships         OrganizationMembership[]
+  employees           Employee[]
+  supportTickets      SupportTicket[]
+  uploadedAttachments Attachment[]
 
   @@index([externalSource, externalId])
   @@map("core_users")
@@ -1614,4 +1617,31 @@ model ExternalIdMapping {
   @@unique([organizationId, entityType, entityId, externalSystem])
   @@index([organizationId, entityType, entityId])
   @@map("int_external_id_mappings")
+}
+
+// ============================================================================
+// 11. ADJUNTOS EN OBJECT STORAGE (NEON OBJECT STORAGE · uploads)
+// ============================================================================
+
+model Attachment {
+  id                String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId    String   @map("organization_id") @db.Uuid
+  entityType        String   @map("entity_type") @db.VarChar(64)
+  entityId          String   @map("entity_id") @db.Uuid
+  storageBucket     String   @map("storage_bucket") @db.VarChar(120)
+  storageKey        String   @map("storage_key") @db.VarChar(400)
+  fileName          String   @map("file_name") @db.VarChar(240)
+  mimeType          String   @map("mime_type") @db.VarChar(120)
+  sizeBytes         BigInt   @map("size_bytes")
+  sha256Checksum    String   @map("sha256_checksum") @db.VarChar(64)
+  isEncryptedSecret Boolean  @default(false) @map("is_encrypted_secret")
+  createdById       String?  @map("created_by") @db.Uuid
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdBy    User?        @relation(fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, entityType, entityId])
+  @@index([organizationId, createdAt])
+  @@map("obj_attachments")
 }

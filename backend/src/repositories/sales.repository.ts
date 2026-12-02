@@ -567,7 +567,7 @@ export class SalesRepository {
       (l) => l.organizationId === organizationId && l.id === id && !l.deletedAt
     )
     if (loc) return { id: loc.id, name: loc.name }
-    if (organizationId === DEFAULT_ORG_ID && id === 'w1a00001-0000-4000-8000-000000000001') {
+    if (organizationId === DEFAULT_ORG_ID && id === '1da00001-0000-4000-8000-000000000001') {
       return { id, name: 'Almacén Central Monterrey' }
     }
     return undefined

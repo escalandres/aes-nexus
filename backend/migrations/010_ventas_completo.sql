@@ -362,7 +362,7 @@ INSERT INTO sal_catalog_items (
   external_id, external_source, external_synced_at
 )
 VALUES (
-  'p1a00001-0000-4000-8000-000000000001',
+  '16a00001-0000-4000-8000-000000000001',
   '00000000-0000-4000-8000-000000000001',
   'HW-POS-100',
   'Terminal Punto de Venta Pro X1',
@@ -401,7 +401,7 @@ VALUES (
   37500.00,
   6000.00,
   43500.00,
-  '[{"productId":"p1a00001-0000-4000-8000-000000000001","sku":"HW-POS-100","name":"Terminal Punto de Venta Pro X1","quantity":3,"unitPrice":12500,"discountPct":0,"taxRate":16,"lineSubtotal":37500,"lineTax":6000,"lineTotal":43500}]'::jsonb,
+  '[{"productId":"16a00001-0000-4000-8000-000000000001","sku":"HW-POS-100","name":"Terminal Punto de Venta Pro X1","quantity":3,"unitPrice":12500,"discountPct":0,"taxRate":16,"lineSubtotal":37500,"lineTax":6000,"lineTotal":43500}]'::jsonb,
   'Pedido inicial entregado en planta Monterrey.'
 )
 ON CONFLICT (organization_id, folio) DO NOTHING;
@@ -430,7 +430,7 @@ VALUES (
   43500.00,
   0.00,
   'Transferencia SPEI',
-  '[{"productId":"p1a00001-0000-4000-8000-000000000001","sku":"HW-POS-100","name":"Terminal Punto de Venta Pro X1","quantity":3,"unitPrice":12500,"discountPct":0,"taxRate":16,"lineSubtotal":37500,"lineTax":6000,"lineTotal":43500}]'::jsonb,
+  '[{"productId":"16a00001-0000-4000-8000-000000000001","sku":"HW-POS-100","name":"Terminal Punto de Venta Pro X1","quantity":3,"unitPrice":12500,"discountPct":0,"taxRate":16,"lineSubtotal":37500,"lineTax":6000,"lineTotal":43500}]'::jsonb,
   'Factura emitida contra pedido PED-2026-001.'
 )
 ON CONFLICT (organization_id, folio) DO NOTHING;
