@@ -5491,7 +5491,7 @@ export function SettingsSection({
                 </div>
 
                 <div className="table-responsive">
-                  <table className="settings-users-table">
+                  <table className="settings-users-table settings-users-directory-table">
                     <thead>
                       <tr>
                         <th>{t('settings.users.colMember')}</th>
@@ -5535,13 +5535,10 @@ export function SettingsSection({
                         return (
                           <tr key={user.id}>
                             <td>
-                              <div className="user-table-cell">
-                                <span className="user-avatar-badge">{user.avatarInitials}</span>
-                                <strong>{user.name}</strong>
-                              </div>
+                              <strong className="user-member-name">{user.name}</strong>
                             </td>
                             <td>
-                              <span className="user-email-text">{user.email}</span>
+                              <span className="user-email-text" title={user.email}>{user.email}</span>
                             </td>
                             <td>
                               <div className="user-roles-inline-wrap">
@@ -6132,7 +6129,9 @@ export function SettingsSection({
                           : 'Pendiente: define RESEND_API_KEY y RESEND_FROM_EMAIL en .env para enviar correos reales.'}
                       </p>
                     </div>
-                    <span className={`badge ${notifProviderStatus.email.configured ? 'badge-success' : 'badge-warning'}`}>
+                    <span
+                      className={`notif-provider-status ${notifProviderStatus.email.configured ? 'is-success' : 'is-warning'}`}
+                    >
                       {notifProviderStatus.email.configured ? 'Configurado' : 'Pendiente .env'}
                     </span>
                   </div>
@@ -6143,7 +6142,7 @@ export function SettingsSection({
                         Dispositivos activos en esta organización: <strong>{notifProviderStatus.webPush.activeSubscriptionsCount}</strong> · Origen VAPID: {notifProviderStatus.webPush.vapidSource === 'env' ? 'Variables .env' : 'Llave efímera dev'}
                       </p>
                     </div>
-                    <span className="badge badge-success">Activo</span>
+                    <span className="notif-provider-status is-success">Activo</span>
                   </div>
                 </div>
               )}

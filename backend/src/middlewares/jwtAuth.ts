@@ -10,7 +10,15 @@ import { isIpAllowed } from '../utils/ipAllowlist.ts'
 export interface JwtSessionPayload extends JwtPayload {
   sub: string
   actorType: 'user'
+  tokenType?: 'access' | 'refresh'
+  familyId?: string
   orgIds?: string[]
+}
+
+export interface JwtRefreshPayload extends JwtSessionPayload {
+  tokenType: 'refresh'
+  familyId: string
+  jti: string
 }
 
 declare global {
@@ -28,6 +36,8 @@ const PUBLIC_V1_ENDPOINTS = new Set<string>([
   'GET /auth/bootstrap-status',
   'POST /auth/bootstrap-admin',
   'POST /auth/login',
+  'POST /auth/refresh',
+  'POST /auth/logout',
 ])
 
 const authRepo = new AuthRepository()
@@ -58,6 +68,7 @@ export function signJwtSessionToken(
   return jwt.sign(
     {
       actorType: 'user',
+      tokenType: 'access',
       orgIds: organizationIds,
     },
     env.jwtSecret,
@@ -70,6 +81,34 @@ export function signJwtSessionToken(
       expiresIn: ttlSeconds,
     }
   )
+}
+
+export function signJwtRefreshToken(
+  userId: string,
+  organizationIds: string[] = [],
+  familyId: string = crypto.randomUUID(),
+  ttlSeconds: number = env.jwtRefreshExpiresInSeconds
+): { token: string; tokenId: string; familyId: string; expiresAtIso: string } {
+  const tokenId = crypto.randomUUID()
+  const expiresAtIso = new Date(Date.now() + ttlSeconds * 1000).toISOString()
+  const token = jwt.sign(
+    {
+      actorType: 'user',
+      tokenType: 'refresh',
+      familyId,
+      orgIds: organizationIds,
+    },
+    env.jwtSecret,
+    {
+      algorithm: 'HS256',
+      issuer: env.jwtIssuer,
+      audience: env.jwtAudience,
+      subject: userId,
+      jwtid: tokenId,
+      expiresIn: ttlSeconds,
+    }
+  )
+  return { token, tokenId, familyId, expiresAtIso }
 }
 
 export function verifyJwtSessionToken(token: string): JwtSessionPayload {
@@ -85,7 +124,8 @@ export function verifyJwtSessionToken(token: string): JwtSessionPayload {
       decoded === null ||
       typeof decoded.sub !== 'string' ||
       !decoded.sub.trim() ||
-      decoded.actorType !== 'user'
+      decoded.actorType !== 'user' ||
+      decoded.tokenType === 'refresh'
     ) {
       throw new AppError(401, 'UNAUTHORIZED', 'El token JWT no contiene una identidad de usuario válida.')
     }
@@ -103,6 +143,45 @@ export function verifyJwtSessionToken(token: string): JwtSessionPayload {
     }
 
     throw new AppError(401, 'UNAUTHORIZED', 'Token JWT inválido o firma incorrecta.')
+  }
+}
+
+export function verifyJwtRefreshToken(token: string): JwtRefreshPayload {
+  try {
+    const decoded = jwt.verify(token, env.jwtSecret, {
+      algorithms: ['HS256'],
+      issuer: env.jwtIssuer,
+      audience: env.jwtAudience,
+    })
+
+    if (
+      typeof decoded !== 'object' ||
+      decoded === null ||
+      typeof decoded.sub !== 'string' ||
+      !decoded.sub.trim() ||
+      decoded.actorType !== 'user' ||
+      decoded.tokenType !== 'refresh' ||
+      typeof decoded.jti !== 'string' ||
+      !decoded.jti.trim() ||
+      typeof decoded.familyId !== 'string' ||
+      !decoded.familyId.trim()
+    ) {
+      throw new AppError(401, 'UNAUTHORIZED', 'El refresh token es inválido.')
+    }
+
+    return decoded as JwtRefreshPayload
+  } catch (err) {
+    if (err instanceof AppError) throw err
+
+    if (err instanceof jwt.TokenExpiredError) {
+      throw new AppError(401, 'UNAUTHORIZED', 'La sesión ha expirado. Inicia sesión nuevamente.')
+    }
+
+    if (err instanceof jwt.NotBeforeError) {
+      throw new AppError(401, 'UNAUTHORIZED', 'El refresh token aún no es válido.')
+    }
+
+    throw new AppError(401, 'UNAUTHORIZED', 'Refresh token inválido o firma incorrecta.')
   }
 }
 

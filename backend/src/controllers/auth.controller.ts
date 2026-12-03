@@ -1,6 +1,12 @@
 import type { Request, Response } from 'express'
 import { z } from 'zod'
 import { AuthService } from '../services/auth.service.ts'
+import {
+  assertCookieCsrfProtection,
+  clearRefreshTokenCookie,
+  getRefreshTokenFromCookie,
+  setRefreshTokenCookie,
+} from '../utils/authCookie.ts'
 import { externalReferenceInputSchema } from '../validators/common.validator.ts'
 
 const bootstrapAdminSchema = externalReferenceInputSchema.extend({
@@ -42,14 +48,39 @@ export class AuthController {
 
   bootstrapAdmin = async (req: Request, res: Response): Promise<void> => {
     const body = bootstrapAdminSchema.parse(req.body)
-    const result = await this.authService.bootstrapAdmin(body)
-    res.status(201).json(result)
+    const { refreshToken, ...publicPayload } = await this.authService.bootstrapAdmin(body)
+    setRefreshTokenCookie(req, res, refreshToken)
+    res.status(201).json(publicPayload)
   }
 
   login = async (req: Request, res: Response): Promise<void> => {
     const body = loginSchema.parse(req.body)
-    const result = await this.authService.login(body)
-    res.json(result)
+    const { refreshToken, ...publicPayload } = await this.authService.login(body)
+    setRefreshTokenCookie(req, res, refreshToken)
+    res.json(publicPayload)
+  }
+
+  refresh = async (req: Request, res: Response): Promise<void> => {
+    assertCookieCsrfProtection(req)
+    const rawRefreshToken = getRefreshTokenFromCookie(req)
+    try {
+      const { refreshToken, ...publicPayload } = await this.authService.refreshSession(rawRefreshToken)
+      setRefreshTokenCookie(req, res, refreshToken)
+      res.json(publicPayload)
+    } catch (err) {
+      if (rawRefreshToken) {
+        clearRefreshTokenCookie(req, res)
+      }
+      throw err
+    }
+  }
+
+  logout = async (req: Request, res: Response): Promise<void> => {
+    assertCookieCsrfProtection(req)
+    const rawRefreshToken = getRefreshTokenFromCookie(req)
+    await this.authService.logout(rawRefreshToken)
+    clearRefreshTokenCookie(req, res)
+    res.json({ ok: true })
   }
 
   me = async (req: Request, res: Response): Promise<void> => {

@@ -589,12 +589,68 @@ export async function migratePostgresSchema(): Promise<void> {
     await client.query('COMMIT')
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {})
+    const pgCode = (err as { code?: string } | null)?.code
+    if (pgCode === '42501') {
+      throw new Error(
+        'El rol actual de PostgreSQL no tiene permisos DDL para crear/alterar tablas. Ejecuta "npm run db:migrate" con un rol propietario (ej. neondb_owner) antes de iniciar el backend con un rol CRUD limitado.'
+      )
+    }
     throw err
   } finally {
     client.release()
     if (usesDedicatedDirectPool) {
       await pool.end().catch(() => {})
     }
+  }
+}
+
+async function isSchemaReadyReadOnly(pool: Pool): Promise<boolean> {
+  try {
+    const tablesRes = await pool.query<{
+      migrations_tbl: string | null
+      orgs_tbl: string | null
+      push_tbl: string | null
+      attachments_tbl: string | null
+    }>(`
+      SELECT
+        to_regclass('public.sys_schema_migrations') AS migrations_tbl,
+        to_regclass('public.core_organizations') AS orgs_tbl,
+        to_regclass('public.ntf_push_subscriptions') AS push_tbl,
+        to_regclass('public.obj_attachments') AS attachments_tbl
+    `)
+
+    const row = tablesRes.rows[0]
+    if (!row?.migrations_tbl || !row.orgs_tbl || !row.push_tbl || !row.attachments_tbl) {
+      return false
+    }
+
+    const migrationsDir = path.resolve(import.meta.dirname, '../../migrations')
+    if (fs.existsSync(migrationsDir)) {
+      const expectedFiles = fs
+        .readdirSync(migrationsDir)
+        .filter((f) => f.endsWith('.sql'))
+
+      const appliedRes = await pool.query<{ filename: string }>(
+        `SELECT filename FROM sys_schema_migrations`
+      )
+      const applied = new Set(appliedRes.rows.map((r) => r.filename))
+      if (expectedFiles.some((f) => !applied.has(f))) {
+        return false
+      }
+    }
+
+    const seedRes = await pool.query<{ org_ok: boolean; role_cnt: number }>(
+      `
+        SELECT
+          EXISTS(SELECT 1 FROM core_organizations WHERE id = $1) AS org_ok,
+          (SELECT COUNT(*)::int FROM cfg_roles WHERE organization_id = $1) AS role_cnt
+      `,
+      [DEFAULT_ORG_ID]
+    )
+
+    return Boolean(seedRes.rows[0]?.org_ok && (seedRes.rows[0]?.role_cnt ?? 0) > 0)
+  } catch {
+    return false
   }
 }
 
@@ -605,6 +661,9 @@ export async function ensurePostgresReady(): Promise<Pool | null> {
   if (!schemaReadyPromise) {
     schemaReadyPromise = (async () => {
       try {
+        if (await isSchemaReadyReadOnly(pool)) {
+          return pool
+        }
         await migratePostgresSchema()
         return pool
       } catch (err) {

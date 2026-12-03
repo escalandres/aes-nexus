@@ -8,6 +8,8 @@ const controller = new AuthController()
 authRouter.get('/bootstrap-status', controller.bootstrapStatus)
 authRouter.post('/bootstrap-admin', controller.bootstrapAdmin)
 authRouter.post('/login', controller.login)
+authRouter.post('/refresh', controller.refresh)
+authRouter.post('/logout', controller.logout)
 
 authRouter.get('/me', authenticateTenantMiddleware, controller.me)
 authRouter.post(

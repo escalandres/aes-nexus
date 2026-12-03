@@ -35,6 +35,7 @@ export interface AuthContextMe {
 
 export interface AuthSession {
   token: string
+  expiresAt?: number
   user: AuthUser
   organizations: AuthOrganization[]
   activeOrganizationId: string
@@ -58,8 +59,29 @@ export interface BootstrapAdminPayload {
   passcode?: string
 }
 
-// Strict in-memory session storage only (never persisted to localStorage/sessionStorage)
+// Strict in-memory session storage only (access token never persisted to localStorage/sessionStorage)
 let inMemoryAuthSession: AuthSession | null = null
+let inFlightRefreshPromise: Promise<AuthSession | null> | null = null
+const authSessionListeners = new Set<(session: AuthSession | null) => void>()
+
+function notifyAuthSessionListeners(): void {
+  for (const listener of authSessionListeners) {
+    try {
+      listener(inMemoryAuthSession)
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
+
+export function subscribeAuthSession(
+  listener: (session: AuthSession | null) => void
+): () => void {
+  authSessionListeners.add(listener)
+  return () => {
+    authSessionListeners.delete(listener)
+  }
+}
 
 export function getInMemoryAuthSession(): AuthSession | null {
   return inMemoryAuthSession
@@ -71,10 +93,12 @@ export function getInMemoryAuthToken(): string | null {
 
 export function setInMemoryAuthSession(session: AuthSession | null): void {
   inMemoryAuthSession = session
+  notifyAuthSessionListeners()
 }
 
 export function clearInMemoryAuthSession(): void {
   inMemoryAuthSession = null
+  notifyAuthSessionListeners()
 }
 
 async function extractErrorMessage(response: Response, fallback: string): Promise<string> {
@@ -101,6 +125,7 @@ async function extractErrorMessage(response: Response, fallback: string): Promis
 export async function fetchBootstrapStatus(): Promise<BootstrapStatusResponse> {
   const response = await fetch(`${API_BASE_URL}/auth/bootstrap-status`, {
     method: 'GET',
+    credentials: 'include',
     headers: { Accept: 'application/json' },
   })
   if (!response.ok) {
@@ -120,6 +145,7 @@ export async function fetchCurrentAuthContext(
 ): Promise<AuthContextMe> {
   const response = await fetch(`${API_BASE_URL}/auth/me`, {
     method: 'GET',
+    credentials: 'include',
     headers: {
       Accept: 'application/json',
       Authorization: `Bearer ${token}`,
@@ -136,11 +162,16 @@ export async function fetchCurrentAuthContext(
 
 async function hydrateAuthSession(raw: {
   token: string
+  expiresInSeconds?: number
   user: AuthUser
   organizations: AuthOrganization[]
 }): Promise<AuthSession> {
+  const previousOrgId = inMemoryAuthSession?.activeOrganizationId
+  const hasPreviousOrg =
+    previousOrgId && raw.organizations.some((org) => org.id === previousOrgId)
   const activeOrganizationId =
-    raw.organizations[0]?.id || '00000000-0000-4000-8000-000000000001'
+    (hasPreviousOrg ? previousOrgId : raw.organizations[0]?.id) ||
+    '00000000-0000-4000-8000-000000000001'
   let activeRoleIds: string[] = ['Administrador']
   let organizations = raw.organizations
 
@@ -156,8 +187,14 @@ async function hydrateAuthSession(raw: {
     // Preserve baseline context from auth response if /me enrichment is unavailable
   }
 
+  const ttlSeconds =
+    typeof raw.expiresInSeconds === 'number' && raw.expiresInSeconds > 0
+      ? raw.expiresInSeconds
+      : 900
+
   const session: AuthSession = {
     token: raw.token,
+    expiresAt: Date.now() + ttlSeconds * 1000,
     user: raw.user,
     organizations,
     activeOrganizationId,
@@ -170,9 +207,11 @@ async function hydrateAuthSession(raw: {
 export async function loginWithPassword(payload: LoginPayload): Promise<AuthSession> {
   const response = await fetch(`${API_BASE_URL}/auth/login`, {
     method: 'POST',
+    credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
       Accept: 'application/json',
+      'X-Requested-With': 'XMLHttpRequest',
     },
     body: JSON.stringify({
       email: payload.email.trim(),
@@ -193,6 +232,7 @@ export async function loginWithPassword(payload: LoginPayload): Promise<AuthSess
 
   const data = (await response.json()) as {
     token: string
+    expiresInSeconds?: number
     user: AuthUser
     organizations: AuthOrganization[]
   }
@@ -204,9 +244,11 @@ export async function bootstrapInitialAdmin(
 ): Promise<AuthSession> {
   const response = await fetch(`${API_BASE_URL}/auth/bootstrap-admin`, {
     method: 'POST',
+    credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
       Accept: 'application/json',
+      'X-Requested-With': 'XMLHttpRequest',
     },
     body: JSON.stringify({
       email: payload.email.trim(),
@@ -227,8 +269,72 @@ export async function bootstrapInitialAdmin(
 
   const data = (await response.json()) as {
     token: string
+    expiresInSeconds?: number
     user: AuthUser
     organizations: AuthOrganization[]
   }
   return hydrateAuthSession(data)
+}
+
+export async function refreshAuthSession(): Promise<AuthSession | null> {
+  if (inFlightRefreshPromise) {
+    return inFlightRefreshPromise
+  }
+
+  inFlightRefreshPromise = (async () => {
+    try {
+      const response = await fetch(`${API_BASE_URL}/auth/refresh`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          Accept: 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+          'X-Client-App': 'aes-nexus-frontend',
+        },
+      })
+
+      if (!response.ok) {
+        if (response.status === 401 || response.status === 403) {
+          clearInMemoryAuthSession()
+        }
+        return null
+      }
+
+      const data = (await response.json()) as {
+        token: string
+        expiresInSeconds?: number
+        user: AuthUser
+        organizations: AuthOrganization[]
+      }
+      if (!data?.token || !data?.user) {
+        clearInMemoryAuthSession()
+        return null
+      }
+      return await hydrateAuthSession(data)
+    } catch {
+      return null
+    } finally {
+      inFlightRefreshPromise = null
+    }
+  })()
+
+  return inFlightRefreshPromise
+}
+
+export async function logoutFromServer(): Promise<void> {
+  try {
+    await fetch(`${API_BASE_URL}/auth/logout`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        Accept: 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+        'X-Client-App': 'aes-nexus-frontend',
+      },
+    })
+  } catch {
+    // Always clear client session even if network fails
+  } finally {
+    clearInMemoryAuthSession()
+  }
 }

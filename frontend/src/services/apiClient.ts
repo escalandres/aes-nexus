@@ -1,4 +1,4 @@
-import { getInMemoryAuthSession } from './authService'
+import { getInMemoryAuthSession, refreshAuthSession } from './authService'
 
 const API_BASE_URL =
   (typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_URL) || '/api/v1'
@@ -56,6 +56,15 @@ export function buildAuthHeaders(extra?: Record<string, string>): Record<string,
   return headers
 }
 
+function isAuthLifecyclePath(path: string): boolean {
+  return (
+    path.includes('/auth/login') ||
+    path.includes('/auth/bootstrap-admin') ||
+    path.includes('/auth/refresh') ||
+    path.includes('/auth/logout')
+  )
+}
+
 export async function apiRequest<T>(
   path: string,
   options: ApiRequestOptions = {}
@@ -65,22 +74,43 @@ export async function apiRequest<T>(
     ? path
     : `${API_BASE_URL}${path.startsWith('/') ? path : `/${path}`}`
 
-  const mergedHeaders = buildAuthHeaders(
-    fetchOptions.body ? { 'Content-Type': 'application/json' } : undefined
-  )
-
-  if (idempotencyKey) {
-    mergedHeaders['Idempotency-Key'] = idempotencyKey
+  const currentSession = getInMemoryAuthSession()
+  if (
+    !isAuthLifecyclePath(path) &&
+    currentSession?.expiresAt &&
+    currentSession.expiresAt - Date.now() < 45_000
+  ) {
+    await refreshAuthSession()
   }
 
-  if (customHeaders) {
-    Object.assign(mergedHeaders, customHeaders as Record<string, string>)
+  const executeFetch = async () => {
+    const mergedHeaders = buildAuthHeaders(
+      fetchOptions.body ? { 'Content-Type': 'application/json' } : undefined
+    )
+
+    if (idempotencyKey) {
+      mergedHeaders['Idempotency-Key'] = idempotencyKey
+    }
+
+    if (customHeaders) {
+      Object.assign(mergedHeaders, customHeaders as Record<string, string>)
+    }
+
+    return fetch(url, {
+      ...fetchOptions,
+      credentials: 'include',
+      headers: mergedHeaders,
+    })
   }
 
-  const response = await fetch(url, {
-    ...fetchOptions,
-    headers: mergedHeaders,
-  })
+  let response = await executeFetch()
+
+  if (response.status === 401 && !isAuthLifecyclePath(path)) {
+    const refreshed = await refreshAuthSession()
+    if (refreshed?.token) {
+      response = await executeFetch()
+    }
+  }
 
   if (response.status === 204) {
     return undefined as T

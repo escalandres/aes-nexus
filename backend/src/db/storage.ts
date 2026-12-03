@@ -1101,9 +1101,21 @@ export interface IdempotencyRecord {
   expiresAt: string
 }
 
+export interface RefreshTokenRecord {
+  id: string
+  familyId: string
+  userId: string
+  tokenHash: string
+  expiresAt: string
+  revokedAt: string | null
+  replacedByTokenId: string | null
+  createdAt: string
+}
+
 export interface DatabaseState {
   organizations: CoreOrganizationRecord[]
   users: CoreUserRecord[]
+  refreshTokens?: RefreshTokenRecord[]
   apiKeys: ExternalApiKeyRecord[]
   roles: RoleDefinitionEntity[]
   clients: ClientEntity[]
@@ -3284,6 +3296,7 @@ function createInitialSeed(): DatabaseState {
     pushSubscriptions: [],
     notificationDeliveryLogs: [],
     attachments: [],
+    refreshTokens: [],
     auditLogs: [],
     idempotencyKeys: [],
     folioSequences: {},
@@ -3409,6 +3422,9 @@ export function readDb(): DatabaseState {
       }
       if (!Array.isArray(parsed.idempotencyKeys)) {
         parsed.idempotencyKeys = []
+      }
+      if (!Array.isArray(parsed.refreshTokens)) {
+        parsed.refreshTokens = []
       }
       cachedState = parsed
       return cachedState

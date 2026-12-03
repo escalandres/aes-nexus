@@ -7,12 +7,8 @@ import {
   Target, Users, WalletCards, Warehouse as WarehouseIcon, ShieldCheck, X,
   Check, MapPin, AlertTriangle, SlidersHorizontal, CheckCircle2, Package,
   LockKeyhole, ShieldAlert, UserCheck, CheckCheck, Truck, Receipt, FileText, RotateCcw,
-  LogIn, LogOut, BarChart3, BadgeCheck, Trash2, Globe,
+  LogIn, LogOut, BarChart3, BadgeCheck, Trash2,
 } from 'lucide-react'
-import {
-  DISPLAY_CURRENCY_OPTIONS,
-  getRateSummaryLabel,
-} from './services/currencyService'
 import {
   activities,
   CRM_TODAY_ISO,
@@ -24,9 +20,11 @@ import { CrmActivitiesSection } from './components/CrmActivitiesSection'
 import { ExecutiveDashboard } from './components/ExecutiveDashboard'
 import { createClientApi, type ClientAddress } from './services/clientService'
 import {
-  clearInMemoryAuthSession,
   getInMemoryAuthSession,
+  logoutFromServer,
+  refreshAuthSession,
   setInMemoryAuthSession,
+  subscribeAuthSession,
   type AuthSession,
 } from './services/authService'
 import { LoginView } from './components/LoginView'
@@ -890,7 +888,7 @@ interface AppContentProps {
 
 function AppContent({ authSession, onLogout }: AppContentProps) {
   const toast = useToast()
-  const { t, countryProfile, reportingCurrency, setReportingCurrencyCode } = useI18n()
+  const { t, countryProfile, reportingCurrency } = useI18n()
   const activeCurrency = reportingCurrency || countryProfile.defaultCurrency
   const standardVatPct = countryProfile.vat.standardRatePct
   const standardVatRate = standardVatPct / 100
@@ -1705,21 +1703,19 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
 
     if (activeSessionId === 'auth:current') {
       const assignedRoles = authSession.activeRoleIds.filter((id) => validRoleIds.has(id))
-      const resolvedRoles: RoleKey[] =
-        assignedRoles.length > 0 ? assignedRoles : ['Administrador']
+      const primaryRole: RoleKey =
+        assignedRoles[0] || roleDefinitions[0]?.id || 'Administrador'
       return {
         key: `auth:${authSession.user.id}`,
         kind: 'user' as const,
         baseUserId: authSession.user.id,
-        activeRoleId: (resolvedRoles.length === 1 ? resolvedRoles[0] : 'COMBINED') as
-          | RoleKey
-          | 'COMBINED',
+        activeRoleId: primaryRole,
         name: authSession.user.fullName,
         initials: authSession.user.avatarInitials,
-        roles: resolvedRoles,
+        roles: [primaryRole],
         isActive: true,
         statusLabel: 'Activo',
-        subtitle: resolvedRoles.map(getRoleDisplayName).join(', '),
+        subtitle: getRoleDisplayName(primaryRole),
       }
     }
 
@@ -1741,7 +1737,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
         key: `userrole:${user.id}:${resolvedRoleId}`,
         kind: 'userrole' as const,
         baseUserId: user.id,
-        activeRoleId: resolvedRoleId as RoleKey | 'COMBINED',
+        activeRoleId: resolvedRoleId,
         name: user.name,
         initials: user.avatarInitials,
         roles: [resolvedRoleId],
@@ -1762,7 +1758,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
         key: `role:${resolvedRoleId}`,
         kind: 'role' as const,
         baseUserId: fallbackUser?.id || 'usr_1',
-        activeRoleId: resolvedRoleId as RoleKey | 'COMBINED',
+        activeRoleId: resolvedRoleId,
         name: roleTitle,
         initials: roleTitle.slice(0, 2).toUpperCase(),
         roles: [resolvedRoleId],
@@ -1778,23 +1774,26 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
       if (emp) {
         const isSysUser = isEmployeeSystemUser(emp, validRoleIds)
         const empRoles = isSysUser ? (emp.roles || []).filter((id) => validRoleIds.has(id)) : []
+        const primaryEmpRole = empRoles[0]
         const isActive = isSysUser && emp.status !== 'Inactivo'
         const fallbackUser = workspaceUsers.find((u) => u.status === 'active') || workspaceUsers[0]
         return {
           key: `emp:${emp.id}`,
           kind: 'employee' as const,
           baseUserId: fallbackUser?.id || 'usr_1',
-          activeRoleId: (empRoles.length === 1 ? empRoles[0] : 'COMBINED') as RoleKey | 'COMBINED',
+          activeRoleId: primaryEmpRole || roleDefinitions[0]?.id || 'Administrador',
           name: emp.fullName,
           initials: emp.initials,
-          roles: empRoles,
+          roles: primaryEmpRole ? [primaryEmpRole] : [],
           isActive,
           statusLabel: !isSysUser ? 'Sin acceso' : emp.status,
           subtitle: !isSysUser
             ? 'Solo empleado (sin acceso)'
             : emp.status === 'Inactivo'
             ? 'Inactivo'
-            : empRoles.map(getRoleDisplayName).join(', '),
+            : primaryEmpRole
+            ? getRoleDisplayName(primaryEmpRole)
+            : 'Sin rol asignado',
         }
       }
     }
@@ -1802,20 +1801,20 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
     const userId = activeSessionId.startsWith('user:') ? activeSessionId.slice(5) : activeSessionId
     const user = workspaceUsers.find((u) => u.id === userId) || workspaceUsers[0]
     const userRoles = getWorkspaceUserRoleIds(user, validRoleIds)
+    const primaryUserRole = userRoles[0]
     const isActive = user.status === 'active'
-    const rolesText =
-      userRoles.length > 0 ? userRoles.map(getRoleDisplayName).join(', ') : 'Sin rol asignado'
+    const roleText = primaryUserRole ? getRoleDisplayName(primaryUserRole) : 'Sin rol asignado'
     return {
       key: `user:${user.id}`,
       kind: 'user' as const,
       baseUserId: user.id,
-      activeRoleId: (userRoles.length === 1 ? userRoles[0] : 'COMBINED') as RoleKey | 'COMBINED',
+      activeRoleId: primaryUserRole || roleDefinitions[0]?.id || 'Administrador',
       name: user.name,
       initials: user.avatarInitials,
-      roles: userRoles,
+      roles: primaryUserRole ? [primaryUserRole] : [],
       isActive,
       statusLabel: isActive ? 'Activo' : 'Suspendido',
-      subtitle: !isActive ? 'Suspendido' : rolesText,
+      subtitle: !isActive ? 'Suspendido' : roleText,
     }
   }, [activeSessionId, employees, workspaceUsers, roleDefinitions, authSession])
 
@@ -1900,7 +1899,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
   }
 
   const handleSwitchActiveRole = (
-    roleSelection: RoleKey | 'COMBINED',
+    roleSelection: RoleKey,
     overrideUserId?: string
   ) => {
     const candidateUser =
@@ -1914,25 +1913,9 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
 
     if (!targetUser) return
 
-    const validRoleIds = new Set(roleDefinitions.map((r) => r.id))
-    const assignedRoles = getWorkspaceUserRoleIds(targetUser, validRoleIds)
-
-    let nextSessionKey: string
-    let nextRoles: RoleKey[]
-    let nextSubtitle: string
-
-    if (roleSelection === 'COMBINED') {
-      nextSessionKey = `user:${targetUser.id}`
-      nextRoles = assignedRoles
-      nextSubtitle =
-        assignedRoles.length > 0
-          ? assignedRoles.map(getRoleDisplayName).join(', ')
-          : 'Sin rol asignado'
-    } else {
-      nextSessionKey = `userrole:${targetUser.id}:${roleSelection}`
-      nextRoles = [roleSelection]
-      nextSubtitle = getRoleDisplayName(roleSelection)
-    }
+    const nextSessionKey = `userrole:${targetUser.id}:${roleSelection}`
+    const nextRoles: RoleKey[] = [roleSelection]
+    const nextSubtitle = getRoleDisplayName(roleSelection)
 
     handleSelectSessionProfile(nextSessionKey, targetUser.name, nextSubtitle)
     setRoleLoginDialogMode(null)
@@ -7720,36 +7703,6 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
           <div className="topbar-actions">
             <span className="demo-pill"><i /> {t('topbar.demo')}</span>
 
-            <div
-              className="topbar-currency-wrap"
-              title={`Moneda global de visualización · ${getRateSummaryLabel(activeCurrency)}`}
-            >
-              <Globe size={13} aria-hidden="true" />
-              <select
-                className="topbar-currency-select"
-                aria-label="Selector de moneda global"
-                value={activeCurrency}
-                onChange={(e) => {
-                  const nextCur = e.target.value
-                  setReportingCurrencyCode(nextCur)
-                  toast.info(
-                    `Tablero y reportes convertidos a ${nextCur} (${getRateSummaryLabel(nextCur)}).`,
-                    'Moneda global actualizada'
-                  )
-                }}
-              >
-                {DISPLAY_CURRENCY_OPTIONS.map((opt) => (
-                  <option key={opt.code} value={opt.code}>
-                    {opt.shortLabel}
-                  </option>
-                ))}
-                {!DISPLAY_CURRENCY_OPTIONS.some((o) => o.code === activeCurrency) && (
-                  <option value={activeCurrency}>{activeCurrency}</option>
-                )}
-              </select>
-              <ChevronDown size={11} className="topbar-currency-chevron" aria-hidden="true" />
-            </div>
-
             <div className="notification-center-anchor" ref={notificationCenterRef}>
               <button
                 type="button"
@@ -8118,60 +8071,25 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
 
                   <div className="topbar-role-popover-section">
                     <span className="topbar-role-section-label">Cambiar rol de sesión</span>
-                    {(() => {
-                      const baseUser = workspaceUsers.find(
-                        (u) => u.id === activeSessionProfile.baseUserId
-                      )
-                      const baseUserRoles = baseUser
-                        ? getWorkspaceUserRoleIds(
-                            baseUser,
-                            new Set(roleDefinitions.map((r) => r.id))
-                          )
-                        : []
+                    {roleDefinitions.map((role) => {
+                      const isSelected = activeSessionProfile.activeRoleId === role.id
                       return (
-                        <>
-                          {baseUser && baseUserRoles.length > 1 && (
-                            <button
-                              type="button"
-                              role="menuitemradio"
-                              aria-checked={activeSessionProfile.activeRoleId === 'COMBINED'}
-                              className={`topbar-role-option ${
-                                activeSessionProfile.activeRoleId === 'COMBINED' ? 'active' : ''
-                              }`}
-                              onClick={() => handleSwitchActiveRole('COMBINED', baseUser.id)}
-                            >
-                              <div className="topbar-role-option-copy">
-                                <strong>Todos mis roles asignados ({baseUserRoles.length})</strong>
-                                <small>{baseUserRoles.map(getRoleDisplayName).join(', ')}</small>
-                              </div>
-                              {activeSessionProfile.activeRoleId === 'COMBINED' && (
-                                <Check size={14} className="topbar-role-check" />
-                              )}
-                            </button>
-                          )}
-
-                          {roleDefinitions.map((role) => {
-                            const isSelected = activeSessionProfile.activeRoleId === role.id
-                            return (
-                              <button
-                                key={role.id}
-                                type="button"
-                                role="menuitemradio"
-                                aria-checked={isSelected}
-                                className={`topbar-role-option ${isSelected ? 'active' : ''}`}
-                                onClick={() => handleSwitchActiveRole(role.id)}
-                              >
-                                <div className="topbar-role-option-copy">
-                                  <strong>{role.name}</strong>
-                                  <small>{role.capabilities.length} permisos · {role.description}</small>
-                                </div>
-                                {isSelected && <Check size={14} className="topbar-role-check" />}
-                              </button>
-                            )
-                          })}
-                        </>
+                        <button
+                          key={role.id}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={isSelected}
+                          className={`topbar-role-option ${isSelected ? 'active' : ''}`}
+                          onClick={() => handleSwitchActiveRole(role.id)}
+                        >
+                          <div className="topbar-role-option-copy">
+                            <strong>{role.name}</strong>
+                            <small>{role.capabilities.length} permisos · {role.description}</small>
+                          </div>
+                          {isSelected && <Check size={14} className="topbar-role-check" />}
+                        </button>
                       )
-                    })()}
+                    })}
                   </div>
 
                   <div className="topbar-role-popover-footer">
@@ -12042,12 +11960,50 @@ function AuthGate() {
   const [authSession, setAuthSession] = useState<AuthSession | null>(() =>
     getInMemoryAuthSession()
   )
+  const [isRestoringSession, setIsRestoringSession] = useState<boolean>(
+    () => !getInMemoryAuthSession()
+  )
   const [redirectTarget, setRedirectTarget] = useState<string | null>(() => {
     const current = window.location.pathname || '/'
     return current !== '/' ? `${current}${window.location.search}` : null
   })
 
   useEffect(() => {
+    return subscribeAuthSession((nextSession) => {
+      setAuthSession(nextSession)
+    })
+  }, [])
+
+  useEffect(() => {
+    if (getInMemoryAuthSession()) {
+      setIsRestoringSession(false)
+      return
+    }
+
+    let cancelled = false
+    void refreshAuthSession().finally(() => {
+      if (!cancelled) {
+        setIsRestoringSession(false)
+      }
+    })
+
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!authSession?.expiresAt) return
+    const msUntilRefresh = Math.max(10_000, authSession.expiresAt - Date.now() - 60_000)
+    const timerId = window.setTimeout(() => {
+      void refreshAuthSession()
+    }, msUntilRefresh)
+    return () => window.clearTimeout(timerId)
+  }, [authSession?.token, authSession?.expiresAt])
+
+  useEffect(() => {
+    if (isRestoringSession) return
+
     if (!authSession) {
       if (window.location.pathname !== '/') {
         const attempted = `${window.location.pathname}${window.location.search}`
@@ -12060,10 +12016,11 @@ function AuthGate() {
     if (window.location.pathname === '/' || window.location.pathname === '') {
       window.history.replaceState({}, '', '/app')
     }
-  }, [authSession])
+  }, [authSession, isRestoringSession])
 
   useEffect(() => {
     const handleGatePopState = () => {
+      if (isRestoringSession) return
       const path = window.location.pathname || '/'
       if (!authSession) {
         if (path !== '/') {
@@ -12077,7 +12034,7 @@ function AuthGate() {
 
     window.addEventListener('popstate', handleGatePopState)
     return () => window.removeEventListener('popstate', handleGatePopState)
-  }, [authSession])
+  }, [authSession, isRestoringSession])
 
   const handleAuthenticated = (session: AuthSession) => {
     const target =
@@ -12091,10 +12048,36 @@ function AuthGate() {
   }
 
   const handleLogout = () => {
-    clearInMemoryAuthSession()
     setRedirectTarget(null)
     setAuthSession(null)
+    void logoutFromServer()
     window.history.pushState({}, '', '/')
+  }
+
+  if (isRestoringSession) {
+    return (
+      <div className="login-page">
+        <div className="login-shell">
+          <section className="login-card" aria-busy="true" aria-label="Restaurando sesión">
+            <div className="login-brand">
+              <div className="brand-mark" aria-hidden="true">
+                <span>A</span>
+                <i />
+              </div>
+              <div className="brand-name">
+                AES <span>Nexus</span>
+              </div>
+            </div>
+            <div className="login-skeleton">
+              <div className="login-skeleton-line wide" />
+              <div className="login-skeleton-line" />
+              <div className="login-skeleton-line" />
+              <div className="login-skeleton-btn" />
+            </div>
+          </section>
+        </div>
+      </div>
+    )
   }
 
   if (!authSession) {

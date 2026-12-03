@@ -20,11 +20,9 @@ function isAdoNetPostgresString(raw: string): boolean {
   return /(?:^|;)\s*(?:Host|Server)\s*=/i.test(raw)
 }
 
-function isPlaceholderValue(key: string, trimmed: string): boolean {
-  if (!trimmed || trimmed === 'a') return true
-  if ((key === 'DB_PORT' || key === 'PGPORT' || key === 'PORT') && trimmed.length === 1 && !/^\d$/.test(trimmed)) {
-    return true
-  }
+function isPlaceholderValue(_key: string, trimmed: string): boolean {
+  if (!trimmed) return true
+  if (trimmed.length === 1 && !/^\d$/.test(trimmed)) return true
   return false
 }
 
@@ -32,8 +30,11 @@ function isRealEnvValue(key: string, val: string | undefined): boolean {
   if (!val) return false
   const trimmed = val.trim()
   if (isPlaceholderValue(key, trimmed)) return false
-  if (key === 'DATABASE_URL' || key === 'DOCKER_DATABASE_URL') {
+  if (key === 'DATABASE_URL' || key === 'DATABASE_URL_UNPOOLED' || key === 'DOCKER_DATABASE_URL') {
     return /^postgres(?:ql)?:\/\//i.test(trimmed) || isAdoNetPostgresString(trimmed)
+  }
+  if (key === 'AWS_ENDPOINT_URL_S3' || key === 'OIDC_JWKS_URI') {
+    return /^https?:\/\//i.test(trimmed)
   }
   if (key === 'DB_PORT' || key === 'PGPORT' || key === 'PORT') {
     const n = Number(trimmed)
@@ -42,7 +43,52 @@ function isRealEnvValue(key: string, val: string | undefined): boolean {
   return true
 }
 
+function scrubKnownPlaceholderEnvVars(): void {
+  const keys = [
+    'DB_HOST',
+    'DB_PORT',
+    'DB_NAME',
+    'DB_USER',
+    'DB_PASSWORD',
+    'DB_PROVIDER',
+    'DB_SSL_MODE',
+    'DATABASE_URL',
+    'DATABASE_URL_UNPOOLED',
+    'DOCKER_DATABASE_URL',
+    'PGHOST',
+    'PGPORT',
+    'PGDATABASE',
+    'PGUSER',
+    'PGPASSWORD',
+    'PGSSLMODE',
+    'AWS_ACCESS_KEY_ID',
+    'AWS_SECRET_ACCESS_KEY',
+    'AWS_ENDPOINT_URL_S3',
+    'AWS_REGION',
+    'NEON_OBJECT_STORAGE_BUCKET',
+    'CORS_ORIGIN',
+    'JWT_SECRET',
+    'SESSION_SECRET',
+    'OIDC_JWKS_URI',
+    'OIDC_ISSUER',
+    'OIDC_AUDIENCE',
+    'ADMIN_BOOTSTRAP_PASSCODE',
+    'RESEND_API_KEY',
+    'RESEND_FROM_EMAIL',
+    'VAPID_PUBLIC_KEY',
+    'VAPID_PRIVATE_KEY',
+    'VAPID_SUBJECT',
+  ]
+  for (const key of keys) {
+    const cur = process.env[key]
+    if (cur !== undefined && isPlaceholderValue(key, cur.trim())) {
+      delete process.env[key]
+    }
+  }
+}
+
 function loadDotEnvIfPresent(): void {
+  scrubKnownPlaceholderEnvVars()
   const envPath = path.resolve(import.meta.dirname, '../../../.env')
   if (!fs.existsSync(envPath)) return
   try {
@@ -75,7 +121,8 @@ const EPHEMERAL_SIGNING_SECRET = crypto.randomBytes(32).toString('hex')
 
 function normalizeEnvString(raw: string | undefined): string {
   const trimmed = raw?.trim() || ''
-  return trimmed === 'a' ? '' : trimmed
+  if (trimmed.length === 1 && !/^\d$/.test(trimmed)) return ''
+  return trimmed
 }
 
 function parsePort(raw: string | undefined, fallback: number): number {
@@ -341,7 +388,15 @@ export const env = {
   jwtSecret: resolvedJwtSecret,
   jwtIssuer: normalizeEnvString(process.env.JWT_ISSUER) || 'aes-nexus-api',
   jwtAudience: normalizeEnvString(process.env.JWT_AUDIENCE) || 'aes-nexus-app',
-  jwtExpiresInSeconds: parsePositiveInt(process.env.JWT_EXPIRES_IN_SECONDS, 8 * 60 * 60),
+  jwtExpiresInSeconds: parsePositiveInt(
+    process.env.JWT_ACCESS_EXPIRES_IN_SECONDS || process.env.JWT_EXPIRES_IN_SECONDS,
+    15 * 60
+  ),
+  jwtRefreshExpiresInSeconds: parsePositiveInt(
+    process.env.JWT_REFRESH_EXPIRES_IN_SECONDS,
+    7 * 24 * 60 * 60
+  ),
+  refreshCookieName: 'aes_nexus_rt',
   sessionSigningSecret: resolvedJwtSecret,
   adminBootstrapPasscode: normalizeEnvString(process.env.ADMIN_BOOTSTRAP_PASSCODE),
   oidcJwksUri: normalizeEnvString(process.env.OIDC_JWKS_URI),

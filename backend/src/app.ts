@@ -147,8 +147,9 @@ function applyCommonApiMiddlewares(router: express.Router) {
     const origin = req.header('Origin')
     if (origin && allowedOrigins.includes(origin)) {
       res.setHeader('Access-Control-Allow-Origin', origin)
+      res.setHeader('Access-Control-Allow-Credentials', 'true')
       res.setHeader('Vary', 'Origin')
-      res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-Organization-Id, X-External-System, Idempotency-Key, X-Request-Id')
+      res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-Organization-Id, X-External-System, Idempotency-Key, X-Request-Id, X-Requested-With, X-Client-App')
       res.setHeader('Access-Control-Expose-Headers', 'RateLimit, RateLimit-Policy, Retry-After')
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS')
       if (req.method === 'OPTIONS') {

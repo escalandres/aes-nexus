@@ -15,6 +15,7 @@ import {
   type CoreOrganizationRecord,
   type CoreUserRecord,
   type ExternalApiKeyRecord,
+  type RefreshTokenRecord,
   type RoleDefinitionEntity,
 } from '../db/storage.ts'
 import type { RoleSectionPermissions } from '../types/common.ts'
@@ -183,6 +184,19 @@ async function hydratePgUser(userRow: UserRow): Promise<CoreUserRecord> {
     externalSyncedAt: toNullableIsoString(userRow.external_synced_at),
     createdAt: toIsoString(userRow.created_at),
     updatedAt: toIsoString(userRow.updated_at),
+  }
+}
+
+const refreshTokenRegistry = new Map<string, RefreshTokenRecord>()
+const revokedTokenFamilies = new Set<string>()
+
+function pruneExpiredRefreshTokens(nowMs = Date.now()): void {
+  if (refreshTokenRegistry.size <= 500) return
+  for (const [id, rec] of refreshTokenRegistry.entries()) {
+    const expMs = Date.parse(rec.expiresAt)
+    if (Number.isFinite(expMs) && expMs < nowMs) {
+      refreshTokenRegistry.delete(id)
+    }
   }
 }
 
@@ -641,5 +655,145 @@ export class AuthRepository {
     db.apiKeys.push(record)
     persistDb(db)
     return { record, plainSecret }
+  }
+
+  async registerRefreshToken(params: {
+    id: string
+    familyId: string
+    userId: string
+    rawToken: string
+    expiresAt: string
+  }): Promise<void> {
+    const now = new Date().toISOString()
+    const record: RefreshTokenRecord = {
+      id: params.id,
+      familyId: params.familyId,
+      userId: params.userId,
+      tokenHash: hashSecretSha256(params.rawToken),
+      expiresAt: params.expiresAt,
+      revokedAt: null,
+      replacedByTokenId: null,
+      createdAt: now,
+    }
+
+    pruneExpiredRefreshTokens()
+    refreshTokenRegistry.set(record.id, record)
+
+    if (!isPostgresEnabled()) {
+      const db = readDb()
+      const current = Array.isArray(db.refreshTokens) ? db.refreshTokens : []
+      const nowMs = Date.now()
+      db.refreshTokens = [
+        ...current.filter((item) => {
+          const expMs = Date.parse(item.expiresAt)
+          return !Number.isFinite(expMs) || expMs >= nowMs
+        }),
+        record,
+      ].slice(-1000)
+      persistDb(db)
+    }
+  }
+
+  async rotateRefreshToken(params: {
+    currentTokenId: string
+    familyId: string
+    userId: string
+    currentRawToken: string
+    nextTokenId: string
+    nextRawToken: string
+    nextExpiresAt: string
+  }): Promise<{ ok: true } | { ok: false; reason: 'revoked' | 'reused' | 'mismatch' | 'not_found' }> {
+    if (revokedTokenFamilies.has(params.familyId)) {
+      return { ok: false, reason: 'revoked' }
+    }
+
+    const currentHash = hashSecretSha256(params.currentRawToken)
+    const now = new Date().toISOString()
+
+    let existing = refreshTokenRegistry.get(params.currentTokenId)
+    if (!existing && !isPostgresEnabled()) {
+      const db = readDb()
+      existing = (db.refreshTokens || []).find((item) => item.id === params.currentTokenId)
+      if (existing) {
+        refreshTokenRegistry.set(existing.id, existing)
+      }
+    }
+
+    if (existing) {
+      if (existing.revokedAt) {
+        return { ok: false, reason: 'revoked' }
+      }
+      if (existing.replacedByTokenId) {
+        await this.revokeRefreshTokenFamily(params.familyId)
+        return { ok: false, reason: 'reused' }
+      }
+      if (existing.tokenHash !== currentHash || existing.userId !== params.userId) {
+        return { ok: false, reason: 'mismatch' }
+      }
+      existing.replacedByTokenId = params.nextTokenId
+      refreshTokenRegistry.set(existing.id, existing)
+
+      if (!isPostgresEnabled()) {
+        const db = readDb()
+        const list = Array.isArray(db.refreshTokens) ? db.refreshTokens : []
+        db.refreshTokens = list.map((item) =>
+          item.id === existing!.id ? { ...item, replacedByTokenId: params.nextTokenId } : item
+        )
+        persistDb(db)
+      }
+    } else if (!isPostgresEnabled()) {
+      const db = readDb()
+      if ((db.refreshTokens || []).length > 0) {
+        return { ok: false, reason: 'not_found' }
+      }
+    } else {
+      // Mark the pre-restart token as consumed/rotated so replaying it triggers reuse detection
+      refreshTokenRegistry.set(params.currentTokenId, {
+        id: params.currentTokenId,
+        familyId: params.familyId,
+        userId: params.userId,
+        tokenHash: currentHash,
+        expiresAt: params.nextExpiresAt,
+        revokedAt: null,
+        replacedByTokenId: params.nextTokenId,
+        createdAt: now,
+      })
+    }
+
+    await this.registerRefreshToken({
+      id: params.nextTokenId,
+      familyId: params.familyId,
+      userId: params.userId,
+      rawToken: params.nextRawToken,
+      expiresAt: params.nextExpiresAt,
+    })
+
+    if (existing && !existing.createdAt) {
+      existing.createdAt = now
+    }
+
+    return { ok: true }
+  }
+
+  async revokeRefreshTokenFamily(familyId: string): Promise<void> {
+    if (!familyId) return
+    revokedTokenFamilies.add(familyId)
+    const now = new Date().toISOString()
+
+    for (const [id, rec] of refreshTokenRegistry.entries()) {
+      if (rec.familyId === familyId && !rec.revokedAt) {
+        refreshTokenRegistry.set(id, { ...rec, revokedAt: now })
+      }
+    }
+
+    if (!isPostgresEnabled()) {
+      const db = readDb()
+      if (Array.isArray(db.refreshTokens) && db.refreshTokens.length > 0) {
+        db.refreshTokens = db.refreshTokens.map((item) =>
+          item.familyId === familyId && !item.revokedAt ? { ...item, revokedAt: now } : item
+        )
+        persistDb(db)
+      }
+    }
   }
 }

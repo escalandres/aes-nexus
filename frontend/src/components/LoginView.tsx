@@ -315,8 +315,8 @@ export function LoginView({ onAuthenticated, redirectedFromPath }: LoginViewProp
                 <ShieldCheck size={16} />
               </div>
               <div>
-                <strong>Sesión cifrada por token en memoria</strong>
-                <span>Las credenciales y permisos se validan directamente contra el servidor en cada operación.</span>
+                <strong>Cookie HttpOnly y renovación automática</strong>
+                <span>El token de acceso permanece en memoria y se renueva automáticamente mediante cookie HttpOnly segura.</span>
               </div>
             </div>
 

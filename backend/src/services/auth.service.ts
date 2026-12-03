@@ -1,6 +1,7 @@
 import crypto from 'node:crypto'
 import { env } from '../config/env.ts'
 import { AppError } from '../errors/AppError.ts'
+import { signJwtRefreshToken, verifyJwtRefreshToken } from '../middlewares/jwtAuth.ts'
 import { signSessionToken } from '../middlewares/tenantAuth.ts'
 import { AuditRepository } from '../repositories/audit.repository.ts'
 import { AuthRepository } from '../repositories/auth.repository.ts'
@@ -59,6 +60,14 @@ export class AuthService {
 
     const orgs = await this.authRepo.listOrganizationsForUser(user)
     const token = signSessionToken(user.id, user.organizationIds)
+    const refresh = signJwtRefreshToken(user.id, user.organizationIds)
+    await this.authRepo.registerRefreshToken({
+      id: refresh.tokenId,
+      familyId: refresh.familyId,
+      userId: user.id,
+      rawToken: refresh.token,
+      expiresAt: refresh.expiresAtIso,
+    })
 
     await this.auditRepo.append({
       organizationId: orgs[0].id,
@@ -75,6 +84,8 @@ export class AuthService {
 
     return {
       token,
+      expiresInSeconds: env.jwtExpiresInSeconds,
+      refreshToken: refresh.token,
       user: {
         id: user.id,
         email: user.email,
@@ -123,9 +134,19 @@ export class AuthService {
 
     const orgs = await this.authRepo.listOrganizationsForUser(user)
     const token = signSessionToken(user.id, user.organizationIds)
+    const refresh = signJwtRefreshToken(user.id, user.organizationIds)
+    await this.authRepo.registerRefreshToken({
+      id: refresh.tokenId,
+      familyId: refresh.familyId,
+      userId: user.id,
+      rawToken: refresh.token,
+      expiresAt: refresh.expiresAtIso,
+    })
 
     return {
       token,
+      expiresInSeconds: env.jwtExpiresInSeconds,
+      refreshToken: refresh.token,
       user: {
         id: user.id,
         email: user.email,
@@ -145,6 +166,85 @@ export class AuthService {
         externalSource: o.externalSource,
         externalSyncedAt: o.externalSyncedAt,
       })),
+    }
+  }
+
+  async refreshSession(rawRefreshToken: string | null) {
+    if (!rawRefreshToken) {
+      throw new AppError(401, 'UNAUTHORIZED', 'No existe una cookie de sesión activa.')
+    }
+
+    const payload = verifyJwtRefreshToken(rawRefreshToken)
+    const user = await this.authRepo.findUserById(payload.sub)
+    if (!user || user.status !== 'active') {
+      await this.authRepo.revokeRefreshTokenFamily(payload.familyId)
+      throw new AppError(401, 'UNAUTHORIZED', 'Usuario inactivo o no encontrado.')
+    }
+
+    const orgs = (await this.authRepo.listOrganizationsForUser(user)).filter(
+      (o) => o.status === 'active'
+    )
+    if (orgs.length === 0) {
+      await this.authRepo.revokeRefreshTokenFamily(payload.familyId)
+      throw new AppError(403, 'TENANT_MISMATCH', 'El usuario no tiene organizaciones activas.')
+    }
+
+    const nextRefresh = signJwtRefreshToken(user.id, user.organizationIds, payload.familyId)
+    const rotated = await this.authRepo.rotateRefreshToken({
+      currentTokenId: payload.jti,
+      familyId: payload.familyId,
+      userId: user.id,
+      currentRawToken: rawRefreshToken,
+      nextTokenId: nextRefresh.tokenId,
+      nextRawToken: nextRefresh.token,
+      nextExpiresAt: nextRefresh.expiresAtIso,
+    })
+
+    if (!rotated.ok) {
+      throw new AppError(
+        401,
+        'UNAUTHORIZED',
+        rotated.reason === 'reused'
+          ? 'Se detectó reutilización del token de actualización; sesión cerrada por seguridad.'
+          : 'La sesión de actualización fue revocada o es inválida.'
+      )
+    }
+
+    const token = signSessionToken(user.id, user.organizationIds)
+
+    return {
+      token,
+      expiresInSeconds: env.jwtExpiresInSeconds,
+      refreshToken: nextRefresh.token,
+      user: {
+        id: user.id,
+        email: user.email,
+        fullName: user.fullName,
+        avatarInitials: user.avatarInitials,
+        externalId: user.externalId,
+        externalSource: user.externalSource,
+        externalSyncedAt: user.externalSyncedAt,
+      },
+      organizations: orgs.map((o) => ({
+        id: o.id,
+        slug: o.slug,
+        name: o.name,
+        status: o.status,
+        reportingCurrency: o.reportingCurrency,
+        externalId: o.externalId,
+        externalSource: o.externalSource,
+        externalSyncedAt: o.externalSyncedAt,
+      })),
+    }
+  }
+
+  async logout(rawRefreshToken: string | null): Promise<void> {
+    if (!rawRefreshToken) return
+    try {
+      const payload = verifyJwtRefreshToken(rawRefreshToken)
+      await this.authRepo.revokeRefreshTokenFamily(payload.familyId)
+    } catch {
+      // Clear cookie regardless of expired/invalid token
     }
   }
 
