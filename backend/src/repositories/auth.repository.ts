@@ -42,12 +42,84 @@ interface UserRow extends QueryResultRow {
   avatar_initials: string
   password_hash: string | null
   status: 'active' | 'suspended'
+  mfa_enrolled?: boolean
   external_id: string | null
   external_source: string | null
   external_synced_at: Date | string | null
   created_at: Date | string
   updated_at: Date | string
 }
+
+export interface StoredFido2Credential {
+  id: string
+  label: string
+  publicKeyB64: string
+  counter: number
+  transports?: string[]
+  deviceType?: 'singleDevice' | 'multiDevice'
+  backedUp?: boolean
+  createdAt: string
+  lastUsedAt?: string | null
+}
+
+export interface PendingWebAuthnChallenge {
+  challenge: string
+  rpID: string
+  origin: string
+  expiresAt: string
+  label?: string
+}
+
+export interface StoredMfaCredential {
+  encryptedSecret: string
+  totpVerified?: boolean
+  recoveryHashes: string[]
+  pendingAt?: string
+  enrolledAt?: string
+  fido2Credentials?: StoredFido2Credential[]
+  pendingWebAuthnChallenge?: PendingWebAuthnChallenge | null
+}
+
+const DEFAULT_BUILTIN_ROLES = [
+  {
+    id: 'Administrador',
+    name: 'Administrador General',
+    description: 'Control total del espacio de trabajo, configuración y módulos.',
+    builtInKey: 'admin' as const,
+    permissions: {
+      CRM: { Resumen: 'full', Clientes: 'full', Proveedores: 'full', Empleados: 'full', Nómina: 'full', Oportunidades: 'full', Actividades: 'full' },
+      Ventas: { Catálogo: 'full', Cotizaciones: 'full', Pedidos: 'full', Facturas: 'full', Devoluciones: 'full', Resumen: 'full' },
+      Compras: { Resumen: 'full', Requisiciones: 'full', 'Órdenes de compra': 'full', Recepciones: 'full', Facturas: 'full', Devoluciones: 'full' },
+      Operaciones: { Inventario: 'full', Traslados: 'full', Compras: 'full', Entregas: 'full', Resumen: 'full' },
+      Finanzas: { Cobros: 'full', Pagos: 'full', 'Pagos Bancarios': 'full', 'Cuentas contables': 'full', Resumen: 'full' },
+      Gastos: { 'Resumen y control': 'full', 'Registro y pólizas': 'full', 'Presupuestos y alertas': 'full', 'Gastos recurrentes': 'full' },
+      Reportes: { 'Resumen ejecutivo': 'full', 'Estado de Resultados': 'full', 'Finanzas y Tesorería': 'full', 'CxP y Pagos EBP': 'full', 'Ventas y CxC': 'full', 'Compras e Inventario': 'full', 'Nómina y RRHH': 'full' },
+      Administración: { Subsidiarias: 'full', Departamentos: 'full', Ubicaciones: 'full', 'Flujos de devoluciones': 'full', Resumen: 'full', 'Historial de Auditoría': 'full' },
+      Configuración: { General: 'full', Organización: 'full', 'Idioma y región': 'full', Usuarios: 'full', 'Roles y permisos': 'full', Seguridad: 'full', Apariencia: 'full', Notificaciones: 'full', 'Umbrales de stock': 'full', Auditoría: 'full', Integraciones: 'full', 'Plan y facturación': 'full' },
+    },
+  },
+  {
+    id: 'Operaciones',
+    name: 'Gerencia de Operaciones',
+    description: 'Gestión de inventario, almacenes, compras y entregas.',
+    builtInKey: 'ops' as const,
+    permissions: {
+      CRM: { Proveedores: 'view' },
+      Compras: { Resumen: 'view', Requisiciones: 'create', 'Órdenes de compra': 'edit', Recepciones: 'edit', Facturas: 'view', Devoluciones: 'edit' },
+      Operaciones: { Inventario: 'edit', Traslados: 'edit', Compras: 'view', Entregas: 'edit', Resumen: 'view' },
+    },
+  },
+  {
+    id: 'Ventas',
+    name: 'Equipo Comercial & Ventas',
+    description: 'Gestión de clientes, catálogo, cotizaciones y pedidos.',
+    builtInKey: 'sales' as const,
+    permissions: {
+      CRM: { Resumen: 'view', Clientes: 'edit', Proveedores: 'view', Oportunidades: 'full', Actividades: 'full' },
+      Ventas: { Catálogo: 'view', Cotizaciones: 'full', Pedidos: 'edit', Facturas: 'create', Devoluciones: 'edit', Resumen: 'view' },
+    },
+  },
+] as const
 
 interface MembershipRow extends QueryResultRow {
   organization_id: string
@@ -177,6 +249,7 @@ async function hydratePgUser(userRow: UserRow): Promise<CoreUserRecord> {
     avatarInitials: userRow.avatar_initials,
     passwordHash: userRow.password_hash || '',
     status: userRow.status,
+    mfaEnrolled: Boolean(userRow.mfa_enrolled),
     organizationIds,
     rolesByOrg,
     externalId: userRow.external_id,
@@ -218,7 +291,7 @@ export class AuthRepository {
     if (isPostgresEnabled()) {
       const res = await queryPg<UserRow>(
         `
-          SELECT id, email, full_name, avatar_initials, password_hash, status,
+          SELECT id, email, full_name, avatar_initials, password_hash, status, mfa_enrolled,
                  external_id, external_source, external_synced_at, created_at, updated_at
           FROM core_users
           WHERE LOWER(email) = $1 AND deleted_at IS NULL
@@ -237,7 +310,7 @@ export class AuthRepository {
     if (isPostgresEnabled()) {
       const res = await queryPg<UserRow>(
         `
-          SELECT id, email, full_name, avatar_initials, password_hash, status,
+          SELECT id, email, full_name, avatar_initials, password_hash, status, mfa_enrolled,
                  external_id, external_source, external_synced_at, created_at, updated_at
           FROM core_users
           WHERE id = $1 AND deleted_at IS NULL
@@ -257,7 +330,7 @@ export class AuthRepository {
     if (isPostgresEnabled()) {
       const res = await queryPg<UserRow>(
         `
-          SELECT id, email, full_name, avatar_initials, password_hash, status,
+          SELECT id, email, full_name, avatar_initials, password_hash, status, mfa_enrolled,
                  external_id, external_source, external_synced_at, created_at, updated_at
           FROM core_users
           WHERE external_source = $1 AND external_id = $2 AND deleted_at IS NULL
@@ -506,6 +579,7 @@ export class AuthRepository {
           externalSyncedAt: toNullableIsoString(u.external_synced_at),
           createdAt: toIsoString(u.created_at),
           updatedAt: toIsoString(u.updated_at),
+          mfaEnrolled: Boolean(u.mfa_enrolled),
         }
       })
     }
@@ -519,6 +593,7 @@ export class AuthRepository {
       avatarInitials: initials,
       passwordHash,
       status: 'active',
+      mfaEnrolled: false,
       organizationIds: [DEFAULT_ORG_ID],
       rolesByOrg: { [DEFAULT_ORG_ID]: ['Administrador'] },
       externalId,
@@ -530,6 +605,728 @@ export class AuthRepository {
     db.users.push(user)
     persistDb(db)
     return user
+  }
+
+  async createInstallationAccount(params: {
+    email: string
+    fullName: string
+    password: string
+    encryptedMfaSecret: string
+    isFirstSystemInstall: boolean
+  }): Promise<{ user: CoreUserRecord; organizationId: string }> {
+    const email = params.email.trim().toLowerCase()
+    const fullName = params.fullName.trim()
+    const initials =
+      fullName
+        .split(/\s+/)
+        .slice(0, 2)
+        .map((part) => part[0]?.toUpperCase() || '')
+        .join('') || 'AD'
+    const passwordHash = await hashPassword(params.password)
+    const now = new Date().toISOString()
+    const userId = crypto.randomUUID()
+    const targetOrgId = params.isFirstSystemInstall ? DEFAULT_ORG_ID : crypto.randomUUID()
+    const initialSlug = `cuenta-${targetOrgId.slice(0, 8)}`
+    const initialGeneral = {
+      setupCompleted: false,
+      workspaceName: 'Nueva Empresa',
+      primaryEmail: email,
+      mainCountry: 'MX',
+      reportingCurrency: 'MXN',
+    }
+    const initialSecurity = {
+      twoFactorEnabled: false,
+      requireMfaForAdmins: true,
+      sessionTimeoutMinutes: 480,
+      enforceIpAllowlist: false,
+      passwordMinLength: 8,
+      _mfaCredentials: {
+        [userId]: {
+          encryptedSecret: params.encryptedMfaSecret,
+          totpVerified: false,
+          recoveryHashes: [],
+          pendingAt: now,
+        },
+      },
+    }
+
+    if (isPostgresEnabled()) {
+      return withPgTransaction(targetOrgId, async (client) => {
+        if (!params.isFirstSystemInstall) {
+          await client.query(
+            `
+              INSERT INTO core_organizations (id, slug, name, status, plan_tier, reporting_currency)
+              VALUES ($1, $2, $3, 'active', 'Enterprise', 'MXN')
+            `,
+            [targetOrgId, initialSlug, 'Nueva Empresa']
+          )
+
+          for (const role of DEFAULT_BUILTIN_ROLES) {
+            await client.query(
+              `
+                INSERT INTO cfg_roles (
+                  id, organization_id, name, description, capabilities, section_permissions, built_in_key, for_api_integration
+                )
+                VALUES ($1, $2, $3, $4, '{}', $5::jsonb, $6, FALSE)
+                ON CONFLICT (organization_id, id) DO NOTHING
+              `,
+              [
+                role.id,
+                targetOrgId,
+                role.name,
+                role.description,
+                JSON.stringify(role.permissions),
+                role.builtInKey,
+              ]
+            )
+          }
+        }
+
+        await client.query(
+          `
+            INSERT INTO cfg_workspace_settings (
+              organization_id, general_settings, organization_settings, locale_settings, security_settings
+            )
+            VALUES ($1, $2::jsonb, '{}'::jsonb, '{"language":"es","countryCode":"MX","dateFormat":"DD/MM/YYYY","numberFormat":"comma_dot","firstDayOfWeek":"monday"}'::jsonb, $3::jsonb)
+            ON CONFLICT (organization_id) DO UPDATE
+              SET general_settings = COALESCE(cfg_workspace_settings.general_settings, '{}'::jsonb) || $2::jsonb,
+                  security_settings = COALESCE(cfg_workspace_settings.security_settings, '{}'::jsonb) || $3::jsonb,
+                  updated_at = NOW()
+          `,
+          [targetOrgId, JSON.stringify(initialGeneral), JSON.stringify(initialSecurity)]
+        )
+
+        const userRes = await client.query<UserRow>(
+          `
+            INSERT INTO core_users (
+              id, oidc_subject, email, full_name, avatar_initials, password_hash, status, mfa_enrolled
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, 'active', FALSE)
+            RETURNING id, email, full_name, avatar_initials, password_hash, status, mfa_enrolled,
+                      external_id, external_source, external_synced_at, created_at, updated_at
+          `,
+          [userId, `local:${email}`, email, fullName, initials, passwordHash]
+        )
+
+        await client.query(
+          `
+            INSERT INTO core_organization_memberships (
+              organization_id, user_id, status, primary_role_id, role_ids
+            )
+            VALUES ($1, $2, 'active', 'Administrador', ARRAY['Administrador']::text[])
+          `,
+          [targetOrgId, userId]
+        )
+
+        const u = userRes.rows[0]
+        return {
+          organizationId: targetOrgId,
+          user: {
+            id: u.id,
+            email: u.email,
+            fullName: u.full_name,
+            avatarInitials: u.avatar_initials,
+            passwordHash: u.password_hash || '',
+            status: u.status,
+            mfaEnrolled: Boolean(u.mfa_enrolled),
+            organizationIds: [targetOrgId],
+            rolesByOrg: { [targetOrgId]: ['Administrador'] },
+            externalId: u.external_id,
+            externalSource: u.external_source,
+            externalSyncedAt: toNullableIsoString(u.external_synced_at),
+            createdAt: toIsoString(u.created_at),
+            updatedAt: toIsoString(u.updated_at),
+          },
+        }
+      })
+    }
+
+    const db = readDb()
+    if (!params.isFirstSystemInstall) {
+      db.organizations.push({
+        id: targetOrgId,
+        slug: initialSlug,
+        name: 'Nueva Empresa',
+        status: 'active',
+        planTier: 'Enterprise',
+        reportingCurrency: 'MXN',
+        externalId: null,
+        externalSource: null,
+        externalSyncedAt: null,
+        createdAt: now,
+        updatedAt: now,
+      })
+      for (const role of DEFAULT_BUILTIN_ROLES) {
+        db.roles.push({
+          id: role.id,
+          organizationId: targetOrgId,
+          name: role.name,
+          description: role.description,
+          sectionPermissions: role.permissions as unknown as RoleSectionPermissions,
+          builtInKey: role.builtInKey,
+          forApiIntegration: false,
+          externalId: null,
+          externalSource: null,
+          externalSyncedAt: null,
+          createdAt: now,
+          updatedAt: now,
+          deletedAt: null,
+        })
+      }
+    }
+
+    const existingSettingsIdx = db.workspaceSettings.findIndex(
+      (s) => s.organizationId === targetOrgId && !s.deletedAt
+    )
+    if (existingSettingsIdx === -1) {
+      db.workspaceSettings.push({
+        id: crypto.randomUUID(),
+        organizationId: targetOrgId,
+        generalSettings: initialGeneral,
+        organizationSettings: {},
+        localeSettings: {
+          language: 'es',
+          countryCode: 'MX',
+          dateFormat: 'DD/MM/YYYY',
+          numberFormat: 'comma_dot',
+          firstDayOfWeek: 'monday',
+        },
+        securitySettings: initialSecurity,
+        appearanceSettings: { theme: 'light', density: 'comfortable', accentPreset: 'green' },
+        notificationSettings: {},
+        planSettings: { tier: 'Enterprise', billingCycle: 'annual', autoRenew: true },
+        marginAlertSettings: {},
+        defaultNewUserRole: 'Operaciones',
+        externalId: null,
+        externalSource: null,
+        externalSyncedAt: null,
+        createdAt: now,
+        updatedAt: now,
+        deletedAt: null,
+      })
+    } else {
+      const prev = db.workspaceSettings[existingSettingsIdx]
+      db.workspaceSettings[existingSettingsIdx] = {
+        ...prev,
+        generalSettings: { ...prev.generalSettings, ...initialGeneral },
+        securitySettings: { ...prev.securitySettings, ...initialSecurity },
+        updatedAt: now,
+      }
+    }
+
+    const user: CoreUserRecord = {
+      id: userId,
+      email,
+      fullName,
+      avatarInitials: initials,
+      passwordHash,
+      status: 'active',
+      mfaEnrolled: false,
+      organizationIds: [targetOrgId],
+      rolesByOrg: { [targetOrgId]: ['Administrador'] },
+      externalId: null,
+      externalSource: null,
+      externalSyncedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    }
+    db.users.push(user)
+    persistDb(db)
+    return { user, organizationId: targetOrgId }
+  }
+
+  async getUserMfaCredential(organizationId: string, userId: string): Promise<StoredMfaCredential | null> {
+    if (isPostgresEnabled()) {
+      const res = await queryPg<{ security_settings: Record<string, unknown> | null }>(
+        `
+          SELECT security_settings
+          FROM cfg_workspace_settings
+          WHERE organization_id = $1 AND deleted_at IS NULL
+          LIMIT 1
+        `,
+        [organizationId]
+      )
+      const sec = res.rows[0]?.security_settings
+      const credsMap = (sec?._mfaCredentials as Record<string, StoredMfaCredential> | undefined) || {}
+      return credsMap[userId] || null
+    }
+
+    const db = readDb()
+    const ws = db.workspaceSettings.find((s) => s.organizationId === organizationId && !s.deletedAt)
+    const credsMap =
+      (ws?.securitySettings?._mfaCredentials as Record<string, StoredMfaCredential> | undefined) || {}
+    return credsMap[userId] || null
+  }
+
+  async saveUserMfaCredential(
+    organizationId: string,
+    userId: string,
+    credentialPatch: Partial<StoredMfaCredential>,
+    opts?: { markEnrolled?: boolean }
+  ): Promise<void> {
+    const now = new Date().toISOString()
+
+    if (isPostgresEnabled()) {
+      await withPgTransaction(organizationId, async (client) => {
+        const res = await client.query<{ security_settings: Record<string, unknown> | null }>(
+          `
+            SELECT security_settings
+            FROM cfg_workspace_settings
+            WHERE organization_id = $1 AND deleted_at IS NULL
+            LIMIT 1
+            FOR UPDATE
+          `,
+          [organizationId]
+        )
+
+        const currentSec =
+          res.rows[0]?.security_settings && typeof res.rows[0].security_settings === 'object'
+            ? { ...res.rows[0].security_settings }
+            : {}
+        const currentMap =
+          currentSec._mfaCredentials && typeof currentSec._mfaCredentials === 'object'
+            ? { ...(currentSec._mfaCredentials as Record<string, StoredMfaCredential>) }
+            : {}
+        const prevCred = currentMap[userId] || { encryptedSecret: '', recoveryHashes: [] }
+        currentMap[userId] = {
+          ...prevCred,
+          ...credentialPatch,
+        }
+        currentSec._mfaCredentials = currentMap
+        if (opts?.markEnrolled) {
+          currentSec.twoFactorEnabled = true
+          currentSec.requireMfaForAdmins = true
+        }
+
+        if (res.rows.length > 0) {
+          await client.query(
+            `
+              UPDATE cfg_workspace_settings
+              SET security_settings = $2::jsonb,
+                  updated_at = NOW()
+              WHERE organization_id = $1
+            `,
+            [organizationId, JSON.stringify(currentSec)]
+          )
+        } else {
+          await client.query(
+            `
+              INSERT INTO cfg_workspace_settings (organization_id, security_settings)
+              VALUES ($1, $2::jsonb)
+            `,
+            [organizationId, JSON.stringify(currentSec)]
+          )
+        }
+
+        if (opts?.markEnrolled) {
+          await client.query(
+            `
+              UPDATE core_users
+              SET mfa_enrolled = TRUE,
+                  updated_at = NOW()
+              WHERE id = $1
+            `,
+            [userId]
+          )
+        }
+      })
+      return
+    }
+
+    const db = readDb()
+    let wsIdx = db.workspaceSettings.findIndex((s) => s.organizationId === organizationId && !s.deletedAt)
+    if (wsIdx === -1) {
+      db.workspaceSettings.push({
+        id: crypto.randomUUID(),
+        organizationId,
+        generalSettings: {},
+        organizationSettings: {},
+        localeSettings: {},
+        securitySettings: {},
+        appearanceSettings: {},
+        notificationSettings: {},
+        planSettings: {},
+        marginAlertSettings: {},
+        defaultNewUserRole: 'Operaciones',
+        externalId: null,
+        externalSource: null,
+        externalSyncedAt: null,
+        createdAt: now,
+        updatedAt: now,
+        deletedAt: null,
+      })
+      wsIdx = db.workspaceSettings.length - 1
+    }
+    const sec = { ...db.workspaceSettings[wsIdx].securitySettings }
+    const map = {
+      ...((sec._mfaCredentials as Record<string, StoredMfaCredential> | undefined) || {}),
+    }
+    map[userId] = {
+      ...(map[userId] || { encryptedSecret: '', recoveryHashes: [] }),
+      ...credentialPatch,
+    }
+    sec._mfaCredentials = map
+    if (opts?.markEnrolled) {
+      sec.twoFactorEnabled = true
+      sec.requireMfaForAdmins = true
+    }
+    db.workspaceSettings[wsIdx] = {
+      ...db.workspaceSettings[wsIdx],
+      securitySettings: sec,
+      updatedAt: now,
+    }
+
+    if (opts?.markEnrolled) {
+      const uIdx = db.users.findIndex((u) => u.id === userId)
+      if (uIdx !== -1) {
+        db.users[uIdx] = { ...db.users[uIdx], mfaEnrolled: true, updatedAt: now }
+      }
+    }
+    persistDb(db)
+  }
+
+  async saveInstallLocalization(
+    organizationId: string,
+    input: {
+      mainCountry: string
+      reportingCurrency: string
+      language: string
+      timezone: string
+      dateFormat: string
+      numberFormat: string
+      firstDayOfWeek: string
+    }
+  ): Promise<void> {
+    const now = new Date().toISOString()
+    const generalPatch = {
+      mainCountry: input.mainCountry,
+      reportingCurrency: input.reportingCurrency,
+    }
+    const localePatch = {
+      language: input.language,
+      countryCode: input.mainCountry,
+      timezone: input.timezone,
+      dateFormat: input.dateFormat,
+      numberFormat: input.numberFormat,
+      firstDayOfWeek: input.firstDayOfWeek,
+    }
+
+    if (isPostgresEnabled()) {
+      await withPgTransaction(organizationId, async (client) => {
+        await client.query(
+          `
+            UPDATE core_organizations
+            SET reporting_currency = $2,
+                updated_at = NOW()
+            WHERE id = $1
+          `,
+          [organizationId, input.reportingCurrency]
+        )
+
+        await client.query(
+          `
+            UPDATE cfg_workspace_settings
+            SET general_settings = COALESCE(general_settings, '{}'::jsonb) || $2::jsonb,
+                locale_settings = COALESCE(locale_settings, '{}'::jsonb) || $3::jsonb,
+                updated_at = NOW()
+            WHERE organization_id = $1
+          `,
+          [organizationId, JSON.stringify(generalPatch), JSON.stringify(localePatch)]
+        )
+      })
+      return
+    }
+
+    const db = readDb()
+    const orgIdx = db.organizations.findIndex((o) => o.id === organizationId)
+    if (orgIdx !== -1) {
+      db.organizations[orgIdx] = {
+        ...db.organizations[orgIdx],
+        reportingCurrency: input.reportingCurrency,
+        updatedAt: now,
+      }
+    }
+    const wsIdx = db.workspaceSettings.findIndex((s) => s.organizationId === organizationId && !s.deletedAt)
+    if (wsIdx !== -1) {
+      const ws = db.workspaceSettings[wsIdx]
+      db.workspaceSettings[wsIdx] = {
+        ...ws,
+        generalSettings: { ...ws.generalSettings, ...generalPatch },
+        localeSettings: { ...ws.localeSettings, ...localePatch },
+        updatedAt: now,
+      }
+    }
+    persistDb(db)
+  }
+
+  async completeCompanyInstallation(
+    organizationId: string,
+    input: {
+      workspaceName: string
+      slug: string
+      description: string
+      mainCountry: string
+      reportingCurrency: string
+      primaryEmail: string
+      phone: string
+      website: string
+      legalName: string
+      rfc: string
+      taxRegime: string
+      legalRep: string
+      fiscalStreet: string
+      fiscalColony: string
+      fiscalZip: string
+      fiscalCity: string
+      fiscalState: string
+      fiscalCountry: string
+      logoDataUrl?: string
+      logoFileName?: string
+      language: string
+      timezone: string
+      dateFormat: string
+      numberFormat: string
+      firstDayOfWeek: string
+    }
+  ): Promise<CoreOrganizationRecord> {
+    const now = new Date().toISOString()
+    const baseSlug =
+      input.slug
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9-]+/g, '-')
+        .replace(/^-+|-+$/g, '') || `empresa-${organizationId.slice(0, 8)}`
+
+    const generalSettings = {
+      setupCompleted: true,
+      workspaceName: input.workspaceName,
+      slug: baseSlug,
+      description: input.description,
+      mainCountry: input.mainCountry,
+      reportingCurrency: input.reportingCurrency,
+      primaryEmail: input.primaryEmail,
+      phone: input.phone,
+      website: input.website,
+      avatarColor: '#456a61',
+    }
+
+    const organizationSettings = {
+      legalName: input.legalName,
+      tradeName: input.workspaceName,
+      rfc: input.rfc,
+      taxRegime: input.taxRegime,
+      legalRep: input.legalRep,
+      fiscalStreet: input.fiscalStreet,
+      fiscalColony: input.fiscalColony,
+      fiscalZip: input.fiscalZip,
+      fiscalCity: input.fiscalCity,
+      fiscalState: input.fiscalState,
+      fiscalCountry: input.fiscalCountry,
+      certificateStatus: 'none',
+      logoDataUrl: input.logoDataUrl || '',
+      logoFileName: input.logoFileName || '',
+      branches: [
+        {
+          id: `branch-matriz-${organizationId.slice(0, 6)}`,
+          name: `Matriz ${input.fiscalCity || input.workspaceName}`.trim(),
+          type: 'Oficina Central / Matriz',
+          city: input.fiscalCity,
+          address: [input.fiscalStreet, input.fiscalColony, input.fiscalZip].filter(Boolean).join(', '),
+          isMain: true,
+        },
+      ],
+    }
+
+    const localeSettings = {
+      language: input.language,
+      countryCode: input.mainCountry,
+      timezone: input.timezone,
+      dateFormat: input.dateFormat,
+      numberFormat: input.numberFormat,
+      firstDayOfWeek: input.firstDayOfWeek,
+    }
+
+    if (isPostgresEnabled()) {
+      return withPgTransaction(organizationId, async (client) => {
+        const slugCheck = await client.query<{ id: string }>(
+          `SELECT id FROM core_organizations WHERE slug = $1 AND id <> $2 LIMIT 1`,
+          [baseSlug, organizationId]
+        )
+        const finalSlug =
+          slugCheck.rows.length > 0 ? `${baseSlug}-${organizationId.slice(0, 4)}` : baseSlug
+        generalSettings.slug = finalSlug
+
+        const orgRes = await client.query<OrganizationRow>(
+          `
+            UPDATE core_organizations
+            SET slug = $2,
+                name = $3,
+                reporting_currency = $4,
+                updated_at = NOW()
+            WHERE id = $1
+            RETURNING id, slug, name, status, plan_tier, reporting_currency,
+                      external_id, external_source, external_synced_at, created_at, updated_at
+          `,
+          [organizationId, finalSlug, input.legalName, input.reportingCurrency]
+        )
+
+        await client.query(
+          `
+            UPDATE cfg_workspace_settings
+            SET general_settings = COALESCE(general_settings, '{}'::jsonb) || $2::jsonb,
+                organization_settings = COALESCE(organization_settings, '{}'::jsonb) || $3::jsonb,
+                locale_settings = COALESCE(locale_settings, '{}'::jsonb) || $4::jsonb,
+                security_settings = COALESCE(security_settings, '{}'::jsonb) || '{"twoFactorEnabled":true,"requireMfaForAdmins":true}'::jsonb,
+                updated_at = NOW()
+            WHERE organization_id = $1
+          `,
+          [
+            organizationId,
+            JSON.stringify(generalSettings),
+            JSON.stringify(organizationSettings),
+            JSON.stringify(localeSettings),
+          ]
+        )
+
+        await client.query(
+          `
+            INSERT INTO admin_subsidiaries (
+              organization_id, code, legal_name, trade_name, tax_id, country, currency, status, is_headquarters
+            )
+            VALUES ($1, 'MATRIZ', $2, $3, $4, $5, $6, 'Activa', TRUE)
+            ON CONFLICT (organization_id, code) DO UPDATE
+              SET legal_name = EXCLUDED.legal_name,
+                  trade_name = EXCLUDED.trade_name,
+                  tax_id = EXCLUDED.tax_id,
+                  country = EXCLUDED.country,
+                  currency = EXCLUDED.currency,
+                  status = 'Activa',
+                  is_headquarters = TRUE,
+                  updated_at = NOW()
+          `,
+          [
+            organizationId,
+            input.legalName,
+            input.workspaceName,
+            input.rfc,
+            input.fiscalCountry,
+            input.reportingCurrency,
+          ]
+        )
+
+        return mapOrganizationRow(orgRes.rows[0])
+      })
+    }
+
+    const db = readDb()
+    const slugConflict = db.organizations.some((o) => o.slug === baseSlug && o.id !== organizationId)
+    const finalSlug = slugConflict ? `${baseSlug}-${organizationId.slice(0, 4)}` : baseSlug
+    generalSettings.slug = finalSlug
+
+    const orgIdx = db.organizations.findIndex((o) => o.id === organizationId)
+    if (orgIdx !== -1) {
+      db.organizations[orgIdx] = {
+        ...db.organizations[orgIdx],
+        slug: finalSlug,
+        name: input.legalName,
+        reportingCurrency: input.reportingCurrency,
+        updatedAt: now,
+      }
+    }
+
+    const wsIdx = db.workspaceSettings.findIndex((s) => s.organizationId === organizationId && !s.deletedAt)
+    if (wsIdx !== -1) {
+      const ws = db.workspaceSettings[wsIdx]
+      db.workspaceSettings[wsIdx] = {
+        ...ws,
+        generalSettings: { ...ws.generalSettings, ...generalSettings },
+        organizationSettings: { ...ws.organizationSettings, ...organizationSettings },
+        localeSettings: { ...ws.localeSettings, ...localeSettings },
+        securitySettings: {
+          ...ws.securitySettings,
+          twoFactorEnabled: true,
+          requireMfaForAdmins: true,
+        },
+        updatedAt: now,
+      }
+    }
+
+    const subIdx = db.subsidiaries.findIndex(
+      (s) => s.organizationId === organizationId && s.code === 'MATRIZ' && !s.deletedAt
+    )
+    if (subIdx === -1) {
+      db.subsidiaries.push({
+        id: crypto.randomUUID(),
+        organizationId,
+        code: 'MATRIZ',
+        legalName: input.legalName,
+        tradeName: input.workspaceName,
+        taxId: input.rfc,
+        country: input.fiscalCountry,
+        currency: input.reportingCurrency,
+        status: 'Activa',
+        isHeadquarters: true,
+        linkedDepartmentIds: [],
+        linkedLocationIds: [],
+        externalId: null,
+        externalSource: null,
+        externalSyncedAt: null,
+        createdAt: now,
+        updatedAt: now,
+        deletedAt: null,
+      })
+    } else {
+      db.subsidiaries[subIdx] = {
+        ...db.subsidiaries[subIdx],
+        legalName: input.legalName,
+        tradeName: input.workspaceName,
+        taxId: input.rfc,
+        country: input.fiscalCountry,
+        currency: input.reportingCurrency,
+        status: 'Activa',
+        isHeadquarters: true,
+        updatedAt: now,
+      }
+    }
+
+    persistDb(db)
+    return db.organizations[orgIdx]
+  }
+
+  async getOrganizationsSetupMap(orgIds: string[]): Promise<Record<string, boolean>> {
+    const out: Record<string, boolean> = {}
+    for (const id of orgIds) out[id] = true
+    if (orgIds.length === 0) return out
+
+    if (isPostgresEnabled()) {
+      const res = await queryPg<{
+        organization_id: string
+        general_settings: Record<string, unknown> | null
+      }>(
+        `
+          SELECT organization_id, general_settings
+          FROM cfg_workspace_settings
+          WHERE organization_id = ANY($1::uuid[]) AND deleted_at IS NULL
+        `,
+        [orgIds]
+      )
+      for (const row of res.rows) {
+        if (row.general_settings && row.general_settings.setupCompleted === false) {
+          out[row.organization_id] = false
+        }
+      }
+      return out
+    }
+
+    const db = readDb()
+    for (const ws of db.workspaceSettings) {
+      if (orgIds.includes(ws.organizationId) && !ws.deletedAt) {
+        if (ws.generalSettings?.setupCompleted === false) {
+          out[ws.organizationId] = false
+        }
+      }
+    }
+    return out
   }
 
   async updateUserPasswordHash(userId: string, passwordHash: string): Promise<void> {

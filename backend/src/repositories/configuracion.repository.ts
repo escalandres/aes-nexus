@@ -218,6 +218,12 @@ function createDefaultWorkspaceSettings(organizationId: string, now = new Date()
   }
 }
 
+function sanitizeSecuritySettings(raw: Record<string, unknown> | null | undefined): Record<string, unknown> {
+  if (!raw || typeof raw !== 'object') return {}
+  const { _mfaCredentials: _ignored, ...rest } = raw
+  return rest
+}
+
 function mapPrismaWorkspaceSettings(r: WorkspaceSettings): WorkspaceSettingsEntity {
   return {
     id: r.id,
@@ -225,7 +231,7 @@ function mapPrismaWorkspaceSettings(r: WorkspaceSettings): WorkspaceSettingsEnti
     generalSettings: (r.generalSettings as Record<string, unknown>) || {},
     organizationSettings: (r.organizationSettings as Record<string, unknown>) || {},
     localeSettings: (r.localeSettings as Record<string, unknown>) || {},
-    securitySettings: (r.securitySettings as Record<string, unknown>) || {},
+    securitySettings: sanitizeSecuritySettings(r.securitySettings as Record<string, unknown>),
     appearanceSettings: (r.appearanceSettings as Record<string, unknown>) || {},
     notificationSettings: (r.notificationSettings as Record<string, unknown>) || {},
     planSettings: (r.planSettings as Record<string, unknown>) || {},
@@ -446,7 +452,10 @@ export class ConfiguracionRepository {
       db.workspaceSettings.push(found)
       persistDb(db)
     }
-    return found
+    return {
+      ...found,
+      securitySettings: sanitizeSecuritySettings(found.securitySettings),
+    }
   }
 
   async updateSettingsSection(
@@ -463,10 +472,19 @@ export class ConfiguracionRepository {
     patch: Record<string, unknown>
   ): Promise<WorkspaceSettingsEntity> {
     const current = await this.getOrCreateSettings(organizationId)
-    const merged = { ...(current[section] || {}), ...patch }
+    const safePatch =
+      section === 'securitySettings' ? sanitizeSecuritySettings(patch) : patch
 
     const prisma = await getPrismaClientReady()
     if (prisma) {
+      let baseSection = current[section] || {}
+      if (section === 'securitySettings') {
+        const rawRow = await prisma.workspaceSettings.findUnique({ where: { organizationId } })
+        if (rawRow?.securitySettings && typeof rawRow.securitySettings === 'object') {
+          baseSection = rawRow.securitySettings as Record<string, unknown>
+        }
+      }
+      const merged = { ...baseSection, ...safePatch }
       const updated = await prisma.workspaceSettings.update({
         where: { organizationId },
         data: { [section]: merged as Prisma.InputJsonValue },
@@ -476,14 +494,19 @@ export class ConfiguracionRepository {
 
     const db = readDb()
     const idx = db.workspaceSettings.findIndex((s) => s.organizationId === organizationId && !s.deletedAt)
+    const rawCurrent = db.workspaceSettings[idx]
+    const merged = { ...((rawCurrent[section] as Record<string, unknown>) || {}), ...safePatch }
     const updated: WorkspaceSettingsEntity = {
-      ...db.workspaceSettings[idx],
+      ...rawCurrent,
       [section]: merged,
       updatedAt: new Date().toISOString(),
     }
     db.workspaceSettings[idx] = updated
     persistDb(db)
-    return updated
+    return {
+      ...updated,
+      securitySettings: sanitizeSecuritySettings(updated.securitySettings),
+    }
   }
 
   async updateDefaultNewUserRole(organizationId: string, roleId: string): Promise<WorkspaceSettingsEntity> {

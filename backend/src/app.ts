@@ -166,7 +166,12 @@ function applyCommonApiMiddlewares(router: express.Router) {
   const uploadJsonParser = express.json({ limit: '15mb' })
   const standardJsonParser = express.json({ limit: '2mb' })
   router.use((req, res, next) => {
-    if (req.path === '/storage/upload' || req.path === '/v1/storage/upload') {
+    if (
+      req.path === '/storage/upload' ||
+      req.path === '/v1/storage/upload' ||
+      req.path === '/auth/install/complete-company' ||
+      req.path === '/v1/auth/install/complete-company'
+    ) {
       uploadJsonParser(req, res, next)
       return
     }
@@ -177,7 +182,11 @@ function applyCommonApiMiddlewares(router: express.Router) {
 function mountV1Routes(router: express.Router) {
   router.use('/health', healthRouter)
   router.use('/auth/login', authRateLimiter)
+  router.use('/auth/login/mfa', authRateLimiter)
+  router.use('/auth/login/fido2/options', authRateLimiter)
+  router.use('/auth/login/fido2/verify', authRateLimiter)
   router.use('/auth/bootstrap-admin', authRateLimiter)
+  router.use('/auth/install/start', authRateLimiter)
   router.use('/auth', authRouter)
   router.use('/integrations', integrationsRouter)
   router.use('/crm', crmRouter)

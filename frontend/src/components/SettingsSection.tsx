@@ -53,6 +53,9 @@ import {
   Layers,
   ArrowRight,
   Database,
+  Fingerprint,
+  Usb,
+  QrCode,
 } from 'lucide-react'
 import { useToast } from './Toast'
 import CountryDropdown from './CountryDropdown'
@@ -167,6 +170,16 @@ import {
   uploadStorageAttachmentApi,
   type NotificationProviderStatus,
 } from '../services/erpApiService'
+import {
+  deleteFido2Credential,
+  fetchMfaStatus,
+  fetchOrRegenerateMfaSetup,
+  isFido2SupportedInBrowser,
+  registerFido2Credential,
+  verifyInstallMfa,
+  type MfaSetupPayload,
+  type MfaStatusResponse,
+} from '../services/authService'
 
 export interface GeneralSettings {
   workspaceName: string
@@ -260,8 +273,6 @@ export interface SettingsSectionProps {
   onResetTransactionalData?: () => void
   onResetAllWorkspaceData?: () => void
 }
-
-const WORKSPACE_AVATAR_SWATCHES = ['#456a61', '#3f6f9f', '#7860a6', '#b96e56', '#2d4739'] as const
 
 export function SettingsSection({
   activeSetting,
@@ -428,6 +439,53 @@ export function SettingsSection({
       ],
     }
   })
+
+  // 5b. FIDO2 / TOTP MFA STATUS (for active authenticated user)
+  const [mfaStatus, setMfaStatus] = useState<MfaStatusResponse | null>(null)
+  const [isLoadingMfaStatus, setIsLoadingMfaStatus] = useState(false)
+  const [mfaStatusError, setMfaStatusError] = useState('')
+  const [fido2LabelInput, setFido2LabelInput] = useState('')
+  const [fido2AttachmentInput, setFido2AttachmentInput] = useState<
+    'any' | 'cross-platform' | 'platform'
+  >('any')
+  const [isRegisteringFido2, setIsRegisteringFido2] = useState(false)
+  const [deletingFido2KeyId, setDeletingFido2KeyId] = useState<string | null>(null)
+  const [settingsRecoveryCodes, setSettingsRecoveryCodes] = useState<string[]>([])
+  const [copiedSettingsRecovery, setCopiedSettingsRecovery] = useState(false)
+  const [showTotpEnrollBox, setShowTotpEnrollBox] = useState(false)
+  const [settingsTotpSetup, setSettingsTotpSetup] = useState<MfaSetupPayload | null>(null)
+  const [settingsTotpCode, setSettingsTotpCode] = useState('')
+  const [isLoadingSettingsTotp, setIsLoadingSettingsTotp] = useState(false)
+  const [isVerifyingSettingsTotp, setIsVerifyingSettingsTotp] = useState(false)
+  const fido2BrowserSupported = isFido2SupportedInBrowser()
+
+  useEffect(() => {
+    if (activeSetting !== 'Seguridad' || !isApiAuthenticated()) return
+    let cancelled = false
+    setIsLoadingMfaStatus(true)
+    setMfaStatusError('')
+    void fetchMfaStatus()
+      .then((status) => {
+        if (!cancelled) {
+          setMfaStatus(status)
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setMfaStatusError(
+            err instanceof Error
+              ? err.message
+              : 'No se pudo obtener el estado actual de autenticación 2FA.'
+          )
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingMfaStatus(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [activeSetting])
 
   // 6. NOTIFICATION PREFERENCES (Fully persisted & synchronized with push/email stock config)
   const [notifPreferences, setNotifPreferences] = useState(() => {
@@ -1549,9 +1607,158 @@ export function SettingsSection({
       category: 'security',
       action: t('settings.security.heading'),
       detail: `2FA: ${security.twoFactorEnabled ? 'ON' : 'OFF'} · Timeout: ${security.sessionTimeoutMinutes}m · 90d Rotation: ${security.enforcePasswordExpiry ? 'ON' : 'OFF'}`,
-      user: 'Andrea Morales',
+      user: currentUserName,
     })
     toast.success(t('settings.security.savedToast'), t('settings.item.Seguridad'))
+  }
+
+  const handleRegisterSettingsFido2 = async () => {
+    if (isRegisteringFido2) return
+    setIsRegisteringFido2(true)
+    setMfaStatusError('')
+    try {
+      const res = await registerFido2Credential({
+        label: fido2LabelInput.trim() || undefined,
+        authenticatorAttachment:
+          fido2AttachmentInput === 'any' ? undefined : fido2AttachmentInput,
+      })
+      const refreshed = await fetchMfaStatus().catch(() => null)
+      if (refreshed) {
+        setMfaStatus(refreshed)
+      } else {
+        setMfaStatus((prev) => ({
+          mfaEnrolled: true,
+          hasTotp: prev?.hasTotp ?? false,
+          fido2Keys: [...(prev?.fido2Keys || []), res.credential],
+          recoveryCodesRemaining:
+            res.recoveryCodes.length > 0
+              ? res.recoveryCodes.length
+              : prev?.recoveryCodesRemaining ?? 0,
+        }))
+      }
+      if (res.recoveryCodes && res.recoveryCodes.length > 0) {
+        setSettingsRecoveryCodes(res.recoveryCodes)
+      }
+      setFido2LabelInput('')
+      setSecurity((prev) => ({ ...prev, twoFactorEnabled: true }))
+      recordAudit({
+        category: 'security',
+        action: 'Llave FIDO2 / Passkey vinculada',
+        detail: `Se registró '${res.credential.label}' en la cuenta de ${currentUserName}.`,
+        user: currentUserName,
+      })
+      toast.success(
+        `Llave '${res.credential.label}' registrada correctamente.`,
+        'Autenticación FIDO2'
+      )
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'No se pudo registrar la llave de seguridad FIDO2.'
+      setMfaStatusError(msg)
+      toast.error(msg, 'Autenticación FIDO2')
+    } finally {
+      setIsRegisteringFido2(false)
+    }
+  }
+
+  const handleRevokeSettingsFido2 = async (credentialId: string, label: string) => {
+    if (deletingFido2KeyId) return
+    setDeletingFido2KeyId(credentialId)
+    setMfaStatusError('')
+    try {
+      const updated = await deleteFido2Credential(credentialId)
+      setMfaStatus(updated)
+      recordAudit({
+        category: 'security',
+        action: 'Llave FIDO2 revocada',
+        detail: `Se revocó la llave '${label}' de la cuenta de ${currentUserName}.`,
+        user: currentUserName,
+      })
+      toast.success(`Llave '${label}' revocada.`, 'Autenticación FIDO2')
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'No fue posible revocar la llave FIDO2.'
+      setMfaStatusError(msg)
+      toast.error(msg, 'Autenticación FIDO2')
+    } finally {
+      setDeletingFido2KeyId(null)
+    }
+  }
+
+  const handleOpenSettingsTotpEnroll = async (regenerate = false) => {
+    setShowTotpEnrollBox(true)
+    setIsLoadingSettingsTotp(true)
+    setMfaStatusError('')
+    try {
+      const payload = await fetchOrRegenerateMfaSetup(regenerate)
+      setSettingsTotpSetup(payload)
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'No se pudo generar el código QR TOTP.'
+      setMfaStatusError(msg)
+      toast.error(msg, 'Autenticación 2FA')
+    } finally {
+      setIsLoadingSettingsTotp(false)
+    }
+  }
+
+  const handleVerifySettingsTotp = async () => {
+    const cleanCode = settingsTotpCode.trim().replace(/\s+/g, '')
+    if (!/^\d{6}$/.test(cleanCode)) {
+      toast.error('Ingresa el código de 6 dígitos de tu app autenticadora.', '2FA TOTP')
+      return
+    }
+    setIsVerifyingSettingsTotp(true)
+    setMfaStatusError('')
+    try {
+      const res = await verifyInstallMfa(cleanCode)
+      const refreshed = await fetchMfaStatus().catch(() => null)
+      if (refreshed) {
+        setMfaStatus(refreshed)
+      } else {
+        setMfaStatus((prev) => ({
+          mfaEnrolled: true,
+          hasTotp: true,
+          fido2Keys: prev?.fido2Keys || [],
+          recoveryCodesRemaining:
+            res.recoveryCodes.length > 0
+              ? res.recoveryCodes.length
+              : prev?.recoveryCodesRemaining ?? 0,
+        }))
+      }
+      if (res.recoveryCodes && res.recoveryCodes.length > 0) {
+        setSettingsRecoveryCodes(res.recoveryCodes)
+      }
+      setShowTotpEnrollBox(false)
+      setSettingsTotpCode('')
+      setSecurity((prev) => ({ ...prev, twoFactorEnabled: true }))
+      recordAudit({
+        category: 'security',
+        action: 'App Autenticadora TOTP vinculada',
+        detail: `Autenticador TOTP activado para ${currentUserName}.`,
+        user: currentUserName,
+      })
+      toast.success('App autenticadora TOTP vinculada correctamente.', '2FA TOTP')
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Código TOTP inválido o expirado.'
+      setMfaStatusError(msg)
+      toast.error(msg, '2FA TOTP')
+    } finally {
+      setIsVerifyingSettingsTotp(false)
+    }
+  }
+
+  const handleCopySettingsRecovery = async () => {
+    if (settingsRecoveryCodes.length === 0) return
+    try {
+      await navigator.clipboard.writeText(settingsRecoveryCodes.join('\n'))
+      setCopiedSettingsRecovery(true)
+      window.setTimeout(() => setCopiedSettingsRecovery(false), 2000)
+    } catch {
+      // ignore clipboard errors
+    }
   }
 
   const handleSaveNotifications = async () => {
@@ -4414,27 +4621,6 @@ export function SettingsSection({
                       <p>{t('settings.general.identityDesc')}</p>
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                      <div className="workspace-swatch-picker" role="group" aria-label={t('settings.general.avatarColorLabel')}>
-                        {WORKSPACE_AVATAR_SWATCHES.map((swatch) => (
-                          <button
-                            key={swatch}
-                            type="button"
-                            className={`workspace-swatch-dot ${general.avatarColor === swatch ? 'active' : ''}`}
-                            style={{ backgroundColor: swatch }}
-                            aria-label={swatch}
-                            aria-pressed={general.avatarColor === swatch}
-                            onClick={() => {
-                              const next = { ...general, avatarColor: swatch }
-                              setGeneral(next)
-                              localStorage.setItem(STORAGE_KEYS.general, JSON.stringify(next))
-                              onWorkspaceMetaChange?.({
-                                workspaceName: next.workspaceName,
-                                avatarColor: swatch,
-                              })
-                            }}
-                          />
-                        ))}
-                      </div>
                       {org.logoDataUrl && !logoPreviewError ? (
                         <img
                           className="workspace-avatar-logo-img"
@@ -5309,6 +5495,13 @@ export function SettingsSection({
                       aria-pressed={accentTheme === option.id}
                       onClick={() => {
                         onSelectAccentTheme(option.id)
+                        const nextGeneral = { ...general, avatarColor: option.color }
+                        setGeneral(nextGeneral)
+                        localStorage.setItem(STORAGE_KEYS.general, JSON.stringify(nextGeneral))
+                        onWorkspaceMetaChange?.({
+                          workspaceName: nextGeneral.workspaceName,
+                          avatarColor: option.color,
+                        })
                         toast.info(
                           t('settings.appearance.accentToast', { label: optionLabel }),
                           t('settings.item.Apariencia')
@@ -5853,6 +6046,326 @@ export function SettingsSection({
                         : t('settings.security.twoFaDisabledTip')}
                     </span>
                   </div>
+                </div>
+
+                <div className="settings-section-card settings-fido2-card">
+                  <div className="card-header-row">
+                    <div>
+                      <h3>Métodos 2FA y Llaves FIDO2 / Passkeys</h3>
+                      <p>
+                        Administra tus llaves físicas USB/NFC, autenticadores biométricos (Windows
+                        Hello / Touch ID) y app TOTP vinculados a tu cuenta.
+                      </p>
+                    </div>
+                    {isApiAuthenticated() && (
+                      <div className="settings-fido2-summary-badges">
+                        <span
+                          className={`settings-fido2-badge${
+                            mfaStatus?.hasTotp ? ' is-active' : ''
+                          }`}
+                        >
+                          <QrCode size={13} />
+                          <span>{mfaStatus?.hasTotp ? 'App TOTP activa' : 'Sin TOTP'}</span>
+                        </span>
+                        <span
+                          className={`settings-fido2-badge${
+                            (mfaStatus?.fido2Keys.length || 0) > 0 ? ' is-active' : ''
+                          }`}
+                        >
+                          <Fingerprint size={13} />
+                          <span>
+                            {mfaStatus?.fido2Keys.length || 0}{' '}
+                            {(mfaStatus?.fido2Keys.length || 0) === 1
+                              ? 'llave FIDO2'
+                              : 'llaves FIDO2'}
+                          </span>
+                        </span>
+                        <span className="settings-fido2-badge">
+                          <KeyRound size={13} />
+                          <span>{mfaStatus?.recoveryCodesRemaining ?? 0} códigos de respaldo</span>
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  {!isApiAuthenticated() ? (
+                    <div className="security-status-tip">
+                      <AlertTriangle size={14} style={{ color: '#b47b34' }} />
+                      <span>
+                        Inicia sesión con el backend activo para registrar o revocar llaves FIDO2 y
+                        credenciales 2FA reales.
+                      </span>
+                    </div>
+                  ) : isLoadingMfaStatus ? (
+                    <div className="settings-fido2-loading">
+                      <Loader2 size={15} className="spin" />
+                      <span>Cargando llaves FIDO2 y estado 2FA...</span>
+                    </div>
+                  ) : (
+                    <div className="settings-fido2-body">
+                      {mfaStatusError && (
+                        <div className="settings-fido2-alert is-error" role="alert">
+                          <ShieldAlert size={15} />
+                          <span>{mfaStatusError}</span>
+                        </div>
+                      )}
+
+                      {settingsRecoveryCodes.length > 0 && (
+                        <div className="settings-fido2-recovery-box">
+                          <div className="settings-fido2-recovery-head">
+                            <div>
+                              <strong>Nuevos códigos de recuperación de un solo uso</strong>
+                              <span>
+                                Guárdalos en un lugar seguro; no volverán a mostrarse al cerrar este
+                                aviso.
+                              </span>
+                            </div>
+                            <div className="settings-fido2-recovery-actions">
+                              <button
+                                type="button"
+                                className="button button-secondary button-sm"
+                                onClick={() => void handleCopySettingsRecovery()}
+                              >
+                                {copiedSettingsRecovery ? <Check size={13} /> : <Copy size={13} />}
+                                <span>{copiedSettingsRecovery ? 'Copiados' : 'Copiar'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                className="button button-ghost button-sm"
+                                onClick={() => setSettingsRecoveryCodes([])}
+                              >
+                                <X size={13} />
+                              </button>
+                            </div>
+                          </div>
+                          <div className="install-recovery-grid">
+                            {settingsRecoveryCodes.map((code) => (
+                              <code key={code} className="install-recovery-code">
+                                {code}
+                              </code>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="settings-fido2-list">
+                        {mfaStatus && mfaStatus.fido2Keys.length > 0 ? (
+                          mfaStatus.fido2Keys.map((key) => {
+                            const isLastMethod =
+                              !mfaStatus.hasTotp && mfaStatus.fido2Keys.length <= 1
+                            return (
+                              <div key={key.id} className="settings-fido2-key-row">
+                                <div className="settings-fido2-key-icon">
+                                  {key.deviceType === 'multiDevice' ? (
+                                    <Fingerprint size={17} />
+                                  ) : (
+                                    <Usb size={17} />
+                                  )}
+                                </div>
+                                <div className="settings-fido2-key-info">
+                                  <div className="settings-fido2-key-title">
+                                    <strong>{key.label}</strong>
+                                    <span className="settings-fido2-type-tag">
+                                      {key.deviceType === 'multiDevice'
+                                        ? 'Passkey / Biométrica'
+                                        : 'Llave física FIDO2'}
+                                    </span>
+                                  </div>
+                                  <span className="settings-fido2-key-meta">
+                                    Registrada el {formatDate(new Date(key.createdAt))}
+                                    {key.lastUsedAt
+                                      ? ` · Último uso: ${formatDate(new Date(key.lastUsedAt))}`
+                                      : ''}
+                                  </span>
+                                </div>
+                                <button
+                                  type="button"
+                                  className="button button-secondary button-sm"
+                                  disabled={isLastMethod || deletingFido2KeyId === key.id}
+                                  title={
+                                    isLastMethod
+                                      ? 'Vincula otra llave o App TOTP antes de revocar tu único método 2FA.'
+                                      : 'Revocar llave FIDO2'
+                                  }
+                                  onClick={() => void handleRevokeSettingsFido2(key.id, key.label)}
+                                >
+                                  <Trash2 size={13} />
+                                  <span>
+                                    {deletingFido2KeyId === key.id ? 'Revocando...' : 'Revocar'}
+                                  </span>
+                                </button>
+                              </div>
+                            )
+                          })
+                        ) : (
+                          <div className="settings-fido2-empty">
+                            <Usb size={16} />
+                            <span>
+                              Aún no tienes llaves físicas FIDO2 o Passkeys registradas en esta
+                              cuenta.
+                            </span>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="settings-fido2-register-box">
+                        <div className="settings-fido2-register-head">
+                          <strong>Registrar nueva llave FIDO2 / Passkey</strong>
+                          <span>
+                            Añade una llave de respaldo USB/NFC o el sensor biométrico de este equipo.
+                          </span>
+                        </div>
+
+                        {!fido2BrowserSupported && (
+                          <div className="settings-fido2-alert" role="status">
+                            <AlertTriangle size={14} />
+                            <span>
+                              Este navegador o marco embebido no expone WebAuthn/HTTPS. Ábrelo en una
+                              pestaña segura independiente para registrar llaves FIDO2.
+                            </span>
+                          </div>
+                        )}
+
+                        <div className="settings-fido2-register-grid">
+                          <div className="form-field">
+                            <label>Etiqueta de la llave</label>
+                            <input
+                              type="text"
+                              placeholder="Ej. YubiKey Respaldo o Windows Hello"
+                              value={fido2LabelInput}
+                              onChange={(e) => setFido2LabelInput(e.target.value)}
+                              maxLength={80}
+                              disabled={isRegisteringFido2}
+                            />
+                          </div>
+                          <div className="form-field">
+                            <label>Tipo de autenticador</label>
+                            <select
+                              value={fido2AttachmentInput}
+                              onChange={(e) =>
+                                setFido2AttachmentInput(
+                                  e.target.value as 'any' | 'cross-platform' | 'platform'
+                                )
+                              }
+                              disabled={isRegisteringFido2}
+                            >
+                              <option value="any">Cualquiera (Llave física o Passkey)</option>
+                              <option value="cross-platform">Llave externa (USB / NFC)</option>
+                              <option value="platform">
+                                Sensor del equipo (Windows Hello / Touch ID)
+                              </option>
+                            </select>
+                          </div>
+                          <div className="settings-fido2-register-cta">
+                            <button
+                              type="button"
+                              className="button button-primary"
+                              disabled={isRegisteringFido2 || !fido2BrowserSupported}
+                              onClick={() => void handleRegisterSettingsFido2()}
+                            >
+                              <Fingerprint size={14} />
+                              <span>
+                                {isRegisteringFido2 ? 'Esperando llave...' : 'Registrar llave FIDO2'}
+                              </span>
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+
+                      {!mfaStatus?.hasTotp && (
+                        <div className="settings-fido2-totp-section">
+                          {!showTotpEnrollBox ? (
+                            <div className="settings-fido2-totp-prompt">
+                              <div>
+                                <strong>App Autenticadora TOTP (respaldo QR)</strong>
+                                <span>
+                                  También puedes vincular Google / Microsoft Authenticator como
+                                  segundo método disponible al iniciar sesión.
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                className="button button-secondary button-sm"
+                                onClick={() => void handleOpenSettingsTotpEnroll(false)}
+                              >
+                                <QrCode size={14} />
+                                <span>Vincular App TOTP (QR)</span>
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="settings-fido2-totp-enroll">
+                              <div className="settings-fido2-totp-qr">
+                                {isLoadingSettingsTotp || !settingsTotpSetup?.qrDataUrl ? (
+                                  <div className="install-qr-loading">
+                                    <Loader2 size={20} className="spin" />
+                                    <span>Generando QR...</span>
+                                  </div>
+                                ) : (
+                                  <img
+                                    src={settingsTotpSetup.qrDataUrl}
+                                    alt="Código QR TOTP"
+                                    width={148}
+                                    height={148}
+                                  />
+                                )}
+                              </div>
+                              <div className="settings-fido2-totp-controls">
+                                <strong>Escanea el código QR e ingresa el código de 6 dígitos</strong>
+                                {settingsTotpSetup?.manualSecret && (
+                                  <div className="install-secret-row">
+                                    <code>{settingsTotpSetup.manualSecret}</code>
+                                    <button
+                                      type="button"
+                                      className="button button-secondary button-sm"
+                                      onClick={() => void handleOpenSettingsTotpEnroll(true)}
+                                      disabled={isLoadingSettingsTotp || isVerifyingSettingsTotp}
+                                    >
+                                      <RefreshCw size={12} />
+                                    </button>
+                                  </div>
+                                )}
+                                <div className="settings-fido2-totp-verify-row">
+                                  <input
+                                    type="text"
+                                    inputMode="numeric"
+                                    maxLength={6}
+                                    placeholder="000000"
+                                    value={settingsTotpCode}
+                                    onChange={(e) =>
+                                      setSettingsTotpCode(
+                                        e.target.value.replace(/\D/g, '').slice(0, 6)
+                                      )
+                                    }
+                                    className="install-totp-input"
+                                  />
+                                  <button
+                                    type="button"
+                                    className="button button-primary button-sm"
+                                    disabled={
+                                      isVerifyingSettingsTotp || settingsTotpCode.length !== 6
+                                    }
+                                    onClick={() => void handleVerifySettingsTotp()}
+                                  >
+                                    {isVerifyingSettingsTotp ? 'Verificando...' : 'Activar TOTP'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="button button-ghost button-sm"
+                                    onClick={() => {
+                                      setShowTotpEnrollBox(false)
+                                      setSettingsTotpCode('')
+                                    }}
+                                  >
+                                    Cancelar
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div className="settings-section-card">

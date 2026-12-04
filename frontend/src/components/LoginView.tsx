@@ -1,22 +1,29 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import {
   AlertCircle,
+  ArrowLeft,
   ArrowRight,
   Building2,
   Eye,
   EyeOff,
+  Fingerprint,
   KeyRound,
   LockKeyhole,
   Mail,
   ShieldCheck,
-  UserCheck,
+  Usb,
+  UserPlus,
 } from 'lucide-react'
+import { AccountSetupWizard } from './AccountSetupWizard'
 import {
-  bootstrapInitialAdmin,
+  authenticateWithFido2Login,
   fetchBootstrapStatus,
+  isFido2SupportedInBrowser,
   loginWithPassword,
+  verifyLoginMfa,
   type AuthSession,
   type BootstrapStatusResponse,
+  type MfaMethodsSummary,
 } from '../services/authService'
 
 interface LoginViewProps {
@@ -28,14 +35,25 @@ export function LoginView({ onAuthenticated, redirectedFromPath }: LoginViewProp
   const [bootstrapStatus, setBootstrapStatus] = useState<BootstrapStatusResponse | null>(null)
   const [statusError, setStatusError] = useState<string>('')
   const [isCheckingStatus, setIsCheckingStatus] = useState(true)
+  const [installMode, setInstallMode] = useState(false)
 
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
-  const [fullName, setFullName] = useState('')
-  const [passcode, setPasscode] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [errorMessage, setErrorMessage] = useState('')
+
+  // 2FA challenge state during login
+  const [mfaChallenge, setMfaChallenge] = useState<{
+    mfaChallengeToken: string
+    email: string
+    fullName: string
+    mfaMethods: MfaMethodsSummary
+  } | null>(null)
+  const [mfaTab, setMfaTab] = useState<'fido2' | 'totp'>('totp')
+  const [mfaCode, setMfaCode] = useState('')
+
+  const fido2Supported = isFido2SupportedInBrowser()
 
   useEffect(() => {
     let cancelled = false
@@ -46,6 +64,9 @@ export function LoginView({ onAuthenticated, redirectedFromPath }: LoginViewProp
         const status = await fetchBootstrapStatus()
         if (!cancelled) {
           setBootstrapStatus(status)
+          if (status.requiresBootstrap) {
+            setInstallMode(true)
+          }
         }
       } catch (err) {
         if (!cancelled) {
@@ -71,7 +92,21 @@ export function LoginView({ onAuthenticated, redirectedFromPath }: LoginViewProp
   const isBootstrapMode = Boolean(bootstrapStatus?.requiresBootstrap)
   const passcodeRequired = Boolean(bootstrapStatus?.passcodeRequired)
 
-  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+  if (!isCheckingStatus && (isBootstrapMode || installMode)) {
+    return (
+      <AccountSetupWizard
+        passcodeRequired={passcodeRequired}
+        canReturnToLogin={!isBootstrapMode}
+        onBackToLogin={() => {
+          setErrorMessage('')
+          setInstallMode(false)
+        }}
+        onCompleted={onAuthenticated}
+      />
+    )
+  }
+
+  const handlePasswordSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (isSubmitting) return
 
@@ -81,43 +116,85 @@ export function LoginView({ onAuthenticated, redirectedFromPath }: LoginViewProp
       return
     }
 
-    if (isBootstrapMode) {
-      if (fullName.trim().length < 2) {
-        setErrorMessage('Ingresa el nombre completo del administrador inicial.')
-        return
-      }
-      if (password.length < 8) {
-        setErrorMessage('La contraseña del administrador debe tener al menos 8 caracteres.')
-        return
-      }
-      if (passcodeRequired && !passcode.trim()) {
-        setErrorMessage('Ingresa el código de inicialización configurado en el servidor.')
-        return
-      }
-    }
-
     setIsSubmitting(true)
     setErrorMessage('')
 
     try {
-      const session = isBootstrapMode
-        ? await bootstrapInitialAdmin({
-            email: trimmedEmail,
-            fullName: fullName.trim(),
-            password,
-            passcode: passcodeRequired ? passcode.trim() : undefined,
-          })
-        : await loginWithPassword({
-            email: trimmedEmail,
-            password,
-          })
+      const result = await loginWithPassword({
+        email: trimmedEmail,
+        password,
+      })
 
-      onAuthenticated(session)
+      if (result.requiresMfa) {
+        setMfaChallenge({
+          mfaChallengeToken: result.mfaChallengeToken,
+          email: result.email,
+          fullName: result.fullName,
+          mfaMethods: result.mfaMethods,
+        })
+        setMfaTab(result.mfaMethods.fido2 ? 'fido2' : 'totp')
+        setMfaCode('')
+        return
+      }
+
+      onAuthenticated(result.session)
     } catch (err) {
       setErrorMessage(
         err instanceof Error
           ? err.message
           : 'No fue posible validar tus credenciales. Verifica e intenta de nuevo.'
+      )
+    } finally {
+      setIsSubmitting(false)
+    }
+  }
+
+  const handleMfaSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (isSubmitting || !mfaChallenge) return
+
+    const cleanCode = mfaCode.trim()
+    if (cleanCode.length < 6) {
+      setErrorMessage(
+        mfaChallenge.mfaMethods.totp
+          ? 'Ingresa el código TOTP de 6 dígitos o uno de tus códigos de respaldo.'
+          : 'Ingresa uno de tus códigos de respaldo de un solo uso.'
+      )
+      return
+    }
+
+    setIsSubmitting(true)
+    setErrorMessage('')
+    try {
+      const session = await verifyLoginMfa({
+        mfaChallengeToken: mfaChallenge.mfaChallengeToken,
+        code: cleanCode,
+      })
+      onAuthenticated(session)
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error
+          ? err.message
+          : 'Código de verificación 2FA inválido o expirado.'
+      )
+    } finally {
+      setIsSubmitting(false)
+    }
+  }
+
+  const handleFido2Verify = async () => {
+    if (isSubmitting || !mfaChallenge) return
+
+    setIsSubmitting(true)
+    setErrorMessage('')
+    try {
+      const session = await authenticateWithFido2Login(mfaChallenge.mfaChallengeToken)
+      onAuthenticated(session)
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo validar tu llave de seguridad FIDO2 / Passkey.'
       )
     } finally {
       setIsSubmitting(false)
@@ -141,23 +218,25 @@ export function LoginView({ onAuthenticated, redirectedFromPath }: LoginViewProp
           <div className="login-copy">
             <div className="eyebrow">
               <span className="eyebrow-line" />
-              {isBootstrapMode
-                ? 'INICIALIZACIÓN ÚNICA DE PLATAFORMA'
+              {mfaChallenge
+                ? 'VERIFICACIÓN EN DOS PASOS (2FA)'
                 : 'ACCESO CORPORATIVO AUTORIZADO'}
             </div>
             <h1 id="login-heading">
-              {isBootstrapMode
-                ? 'Configurar administrador principal'
-                : 'Iniciar sesión'}
+              {mfaChallenge ? 'Confirmar identidad 2FA' : 'Iniciar sesión'}
             </h1>
             <p>
-              {isBootstrapMode
-                ? 'No se detectaron usuarios registrados todavía. Define la cuenta administradora inicial para habilitar el acceso al espacio de trabajo.'
+              {mfaChallenge
+                ? mfaTab === 'fido2' && mfaChallenge.mfaMethods.fido2
+                  ? `Usa tu llave física FIDO2 o Passkey biométrica para autorizar el acceso de ${mfaChallenge.email}.`
+                  : mfaChallenge.mfaMethods.totp
+                  ? `Ingresa el código temporal de 6 dígitos de tu aplicación autenticadora o un código de respaldo para ${mfaChallenge.email}.`
+                  : `Ingresa uno de tus códigos de respaldo de un solo uso para ${mfaChallenge.email}.`
                 : 'Ingresa tus credenciales asignadas para acceder al panel operativo de AES Nexus.'}
             </p>
           </div>
 
-          {redirectedFromPath && redirectedFromPath !== '/' && !errorMessage && (
+          {redirectedFromPath && redirectedFromPath !== '/' && !errorMessage && !mfaChallenge && (
             <div className="login-info-banner" role="status">
               <LockKeyhole size={15} />
               <span>
@@ -187,27 +266,144 @@ export function LoginView({ onAuthenticated, redirectedFromPath }: LoginViewProp
               <div className="login-skeleton-line" />
               <div className="login-skeleton-btn" />
             </div>
-          ) : (
-            <form className="login-form" onSubmit={handleSubmit} noValidate>
-              {isBootstrapMode && (
-                <label className="login-field">
-                  <span>Nombre completo</span>
-                  <div className="login-input-wrap">
-                    <UserCheck size={15} className="login-input-icon" aria-hidden="true" />
-                    <input
-                      type="text"
-                      name="fullName"
-                      autoComplete="name"
-                      placeholder="Ej. Carlos Mendoza"
-                      value={fullName}
-                      onChange={(e) => setFullName(e.target.value)}
-                      required
-                      disabled={isSubmitting}
-                    />
+          ) : mfaChallenge ? (
+            <div className="login-form">
+              <div className="login-mfa-account-chip">
+                <ShieldCheck size={16} />
+                <div>
+                  <strong>{mfaChallenge.fullName}</strong>
+                  <span>{mfaChallenge.email}</span>
+                </div>
+              </div>
+
+              {mfaChallenge.mfaMethods.fido2 && mfaTab === 'fido2' ? (
+                <div className="login-mfa-fido2-box">
+                  <div className="login-mfa-fido2-hero">
+                    <div className="login-mfa-fido2-icon">
+                      <Usb size={18} />
+                    </div>
+                    <div>
+                      <strong>Llave de seguridad FIDO2 / Passkey lista</strong>
+                      <span>
+                        Conecta tu llave USB/NFC o valida con Windows Hello / Touch ID cuando el
+                        navegador lo solicite.
+                      </span>
+                    </div>
                   </div>
-                </label>
+
+                  {!fido2Supported && (
+                    <div className="login-info-banner" role="status">
+                      <AlertCircle size={15} />
+                      <span>
+                        Este navegador o contexto embebido no soporta FIDO2 directamente. Abre la
+                        app en una pestaña independiente o utiliza un código alternativo.
+                      </span>
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    className="button button-primary login-submit-btn login-mfa-fido2-btn"
+                    onClick={() => void handleFido2Verify()}
+                    disabled={isSubmitting || !fido2Supported}
+                  >
+                    <Fingerprint size={16} />
+                    <span>
+                      {isSubmitting
+                        ? 'Esperando llave FIDO2...'
+                        : 'Verificar con llave FIDO2 / Passkey'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="button button-secondary login-mfa-switch-btn"
+                    onClick={() => {
+                      setErrorMessage('')
+                      setMfaTab('totp')
+                    }}
+                    disabled={isSubmitting}
+                  >
+                    <ShieldCheck size={14} />
+                    <span>
+                      {mfaChallenge.mfaMethods.totp
+                        ? 'Usar código TOTP o código de respaldo'
+                        : 'Usar código de respaldo de un solo uso'}
+                    </span>
+                  </button>
+                </div>
+              ) : (
+                <form className="login-form" onSubmit={handleMfaSubmit} noValidate>
+                  <label className="login-field">
+                    <span>
+                      {mfaChallenge.mfaMethods.totp
+                        ? 'Código autenticador o de recuperación'
+                        : 'Código de respaldo de un solo uso'}
+                    </span>
+                    <div className="login-input-wrap">
+                      <ShieldCheck size={15} className="login-input-icon" aria-hidden="true" />
+                      <input
+                        type="text"
+                        name="mfaCode"
+                        autoComplete="one-time-code"
+                        placeholder={
+                          mfaChallenge.mfaMethods.totp
+                            ? 'Ej. 123456 o ABCD-EFGH'
+                            : 'Ej. ABCD-EFGH'
+                        }
+                        value={mfaCode}
+                        onChange={(e) => setMfaCode(e.target.value)}
+                        required
+                        disabled={isSubmitting}
+                        autoFocus
+                      />
+                    </div>
+                  </label>
+
+                  <button
+                    type="submit"
+                    className="button button-primary login-submit-btn"
+                    disabled={isSubmitting}
+                  >
+                    <span>
+                      {isSubmitting ? 'Verificando código 2FA...' : 'Verificar y entrar'}
+                    </span>
+                    <ArrowRight size={15} />
+                  </button>
+
+                  {mfaChallenge.mfaMethods.fido2 && (
+                    <button
+                      type="button"
+                      className="button button-secondary login-mfa-switch-btn"
+                      onClick={() => {
+                        setErrorMessage('')
+                        setMfaTab('fido2')
+                      }}
+                      disabled={isSubmitting}
+                    >
+                      <Fingerprint size={14} />
+                      <span>Verificar con llave FIDO2 / Passkey</span>
+                    </button>
+                  )}
+                </form>
               )}
 
+              <button
+                type="button"
+                className="button button-secondary login-install-trigger-btn"
+                onClick={() => {
+                  setMfaChallenge(null)
+                  setMfaCode('')
+                  setErrorMessage('')
+                }}
+                disabled={isSubmitting}
+              >
+                <ArrowLeft size={14} />
+                <span>Cambiar cuenta o contraseña</span>
+              </button>
+            </div>
+          ) : (
+            <form className="login-form" onSubmit={handlePasswordSubmit} noValidate>
               <label className="login-field">
                 <span>Correo electrónico</span>
                 <div className="login-input-wrap">
@@ -221,7 +417,7 @@ export function LoginView({ onAuthenticated, redirectedFromPath }: LoginViewProp
                     onChange={(e) => setEmail(e.target.value)}
                     required
                     disabled={isSubmitting}
-                    autoFocus={!isBootstrapMode}
+                    autoFocus
                   />
                 </div>
               </label>
@@ -233,12 +429,8 @@ export function LoginView({ onAuthenticated, redirectedFromPath }: LoginViewProp
                   <input
                     type={showPassword ? 'text' : 'password'}
                     name="password"
-                    autoComplete={isBootstrapMode ? 'new-password' : 'current-password'}
-                    placeholder={
-                      isBootstrapMode
-                        ? 'Mínimo 8 caracteres'
-                        : 'Ingresa tu contraseña'
-                    }
+                    autoComplete="current-password"
+                    placeholder="Ingresa tu contraseña"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     required
@@ -256,46 +448,36 @@ export function LoginView({ onAuthenticated, redirectedFromPath }: LoginViewProp
                 </div>
               </label>
 
-              {isBootstrapMode && passcodeRequired && (
-                <label className="login-field">
-                  <span>Código de inicialización del servidor</span>
-                  <div className="login-input-wrap">
-                    <ShieldCheck size={15} className="login-input-icon" aria-hidden="true" />
-                    <input
-                      type="password"
-                      name="passcode"
-                      autoComplete="one-time-code"
-                      placeholder="ADMIN_BOOTSTRAP_PASSCODE"
-                      value={passcode}
-                      onChange={(e) => setPasscode(e.target.value)}
-                      required
-                      disabled={isSubmitting}
-                    />
-                  </div>
-                </label>
-              )}
-
               <button
                 type="submit"
                 className="button button-primary login-submit-btn"
                 disabled={isSubmitting}
               >
-                <span>
-                  {isSubmitting
-                    ? 'Verificando credenciales...'
-                    : isBootstrapMode
-                    ? 'Crear administrador y entrar'
-                    : 'Iniciar sesión'}
-                </span>
+                <span>{isSubmitting ? 'Verificando credenciales...' : 'Iniciar sesión'}</span>
                 <ArrowRight size={15} />
               </button>
+
+              <div className="login-install-divider">
+                <span>¿Vas a constituir una nueva empresa?</span>
+                <button
+                  type="button"
+                  className="button button-secondary login-install-trigger-btn"
+                  onClick={() => {
+                    setErrorMessage('')
+                    setInstallMode(true)
+                  }}
+                >
+                  <UserPlus size={14} />
+                  <span>Instalar nueva cuenta y empresa</span>
+                </button>
+              </div>
             </form>
           )}
 
           <footer className="login-card-footer">
             <LockKeyhole size={13} aria-hidden="true" />
             <span>
-              Acceso sin registro público. Solicita tu alta de usuario al área de administración.
+              Sesión protegida con autenticación 2FA (TOTP / FIDO2) y aislamiento multi-empresa.
             </span>
           </footer>
         </section>
@@ -315,8 +497,8 @@ export function LoginView({ onAuthenticated, redirectedFromPath }: LoginViewProp
                 <ShieldCheck size={16} />
               </div>
               <div>
-                <strong>Cookie HttpOnly y renovación automática</strong>
-                <span>El token de acceso permanece en memoria y se renueva automáticamente mediante cookie HttpOnly segura.</span>
+                <strong>Protección 2FA TOTP y FIDO2 integrada</strong>
+                <span>Vinculación obligatoria con app autenticadora, llave física FIDO2 o Passkey biométrica al instalar cuenta.</span>
               </div>
             </div>
 
@@ -325,8 +507,8 @@ export function LoginView({ onAuthenticated, redirectedFromPath }: LoginViewProp
                 <Building2 size={16} />
               </div>
               <div>
-                <strong>Contexto multi-empresa y subsidiarias</strong>
-                <span>Aislamiento por organización y control granular de acceso por rol en CRM, Ventas, Compras y Finanzas.</span>
+                <strong>Constitución legal y fiscal guiada</strong>
+                <span>Selección de país, moneda de consolidación y alta de matriz fiscal previo al acceso al Dashboard.</span>
               </div>
             </div>
 
@@ -335,8 +517,8 @@ export function LoginView({ onAuthenticated, redirectedFromPath }: LoginViewProp
                 <LockKeyhole size={16} />
               </div>
               <div>
-                <strong>Alta restringida por administración</strong>
-                <span>No existe registro abierto al público; cada usuario se habilita bajo política interna.</span>
+                <strong>Cookie HttpOnly y renovación automática</strong>
+                <span>El token de acceso permanece en memoria y se renueva automáticamente mediante cookie HttpOnly segura.</span>
               </div>
             </div>
           </div>

@@ -35,7 +35,11 @@ const PUBLIC_V1_ENDPOINTS = new Set<string>([
   'GET /health',
   'GET /auth/bootstrap-status',
   'POST /auth/bootstrap-admin',
+  'POST /auth/install/start',
   'POST /auth/login',
+  'POST /auth/login/mfa',
+  'POST /auth/login/fido2/options',
+  'POST /auth/login/fido2/verify',
   'POST /auth/refresh',
   'POST /auth/logout',
 ])
@@ -125,7 +129,8 @@ export function verifyJwtSessionToken(token: string): JwtSessionPayload {
       typeof decoded.sub !== 'string' ||
       !decoded.sub.trim() ||
       decoded.actorType !== 'user' ||
-      decoded.tokenType === 'refresh'
+      decoded.tokenType === 'refresh' ||
+      decoded.tokenType === 'mfa_challenge'
     ) {
       throw new AppError(401, 'UNAUTHORIZED', 'El token JWT no contiene una identidad de usuario válida.')
     }
@@ -143,6 +148,58 @@ export function verifyJwtSessionToken(token: string): JwtSessionPayload {
     }
 
     throw new AppError(401, 'UNAUTHORIZED', 'Token JWT inválido o firma incorrecta.')
+  }
+}
+
+export function signMfaChallengeToken(userId: string, organizationIds: string[] = []): string {
+  return jwt.sign(
+    {
+      actorType: 'mfa_challenge',
+      tokenType: 'mfa_challenge',
+      orgIds: organizationIds,
+    },
+    env.jwtSecret,
+    {
+      algorithm: 'HS256',
+      issuer: env.jwtIssuer,
+      audience: env.jwtAudience,
+      subject: userId,
+      jwtid: crypto.randomUUID(),
+      expiresIn: 300,
+    }
+  )
+}
+
+export function verifyMfaChallengeToken(token: string): { sub: string; orgIds: string[] } {
+  try {
+    const decoded = jwt.verify(token, env.jwtSecret, {
+      algorithms: ['HS256'],
+      issuer: env.jwtIssuer,
+      audience: env.jwtAudience,
+    })
+
+    if (
+      typeof decoded !== 'object' ||
+      decoded === null ||
+      typeof decoded.sub !== 'string' ||
+      !decoded.sub.trim() ||
+      decoded.actorType !== 'mfa_challenge' ||
+      decoded.tokenType !== 'mfa_challenge'
+    ) {
+      throw new AppError(401, 'UNAUTHORIZED', 'El desafío de verificación 2FA es inválido.')
+    }
+
+    const orgIds = Array.isArray(decoded.orgIds)
+      ? decoded.orgIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+      : []
+
+    return { sub: decoded.sub, orgIds }
+  } catch (err) {
+    if (err instanceof AppError) throw err
+    if (err instanceof jwt.TokenExpiredError) {
+      throw new AppError(401, 'UNAUTHORIZED', 'El código de desafío 2FA expiró. Vuelve a iniciar sesión.')
+    }
+    throw new AppError(401, 'UNAUTHORIZED', 'Desafío 2FA inválido o expirado.')
   }
 }
 

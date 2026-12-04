@@ -42,6 +42,7 @@ export interface CoreUserRecord {
   avatarInitials: string
   passwordHash: string
   status: 'active' | 'suspended'
+  mfaEnrolled?: boolean
   organizationIds: string[]
   rolesByOrg: Record<string, string[]>
   externalId: string | null

@@ -19,19 +19,23 @@ import {
 import { CrmActivitiesSection } from './components/CrmActivitiesSection'
 import { ExecutiveDashboard } from './components/ExecutiveDashboard'
 import { createClientApi, type ClientAddress } from './services/clientService'
+import { apiRequest } from './services/apiClient'
 import {
   getInMemoryAuthSession,
+  isSessionOnboardingPending,
   logoutFromServer,
   refreshAuthSession,
   setInMemoryAuthSession,
   subscribeAuthSession,
   type AuthSession,
 } from './services/authService'
+import { AccountSetupWizard } from './components/AccountSetupWizard'
 import { LoginView } from './components/LoginView'
 import CountryDropdown, { countries, findCountry } from './components/CountryDropdown'
 import { CountryFlag } from './components/CountryFlag'
 import { ToastProvider, useToast } from './components/Toast'
 import { I18nProvider, useI18n } from './i18n/I18nContext'
+import { normalizeLocale } from './i18n/types'
 import type { TranslationKey } from './i18n/translations'
 import { getEntityCountryFields } from './data/countryLocalization'
 import { SettingsSection } from './components/SettingsSection'
@@ -888,7 +892,13 @@ interface AppContentProps {
 
 function AppContent({ authSession, onLogout }: AppContentProps) {
   const toast = useToast()
-  const { t, countryProfile, reportingCurrency } = useI18n()
+  const {
+    t,
+    countryProfile,
+    reportingCurrency,
+    updateGeneralLocalization,
+    updateRegional,
+  } = useI18n()
   const activeCurrency = reportingCurrency || countryProfile.defaultCurrency
   const standardVatPct = countryProfile.vat.standardRatePct
   const standardVatRate = standardVatPct / 100
@@ -5160,6 +5170,96 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
             : 'No se pudieron cargar algunos datos del servidor.'
         toast.warning(msg, 'Hidratación de sesión')
       })
+
+    void apiRequest<{
+      settings?: {
+        generalSettings?: Record<string, unknown>
+        organizationSettings?: Record<string, unknown>
+        localeSettings?: Record<string, unknown>
+      }
+    }>('/configuracion/summary')
+      .then((summary) => {
+        if (cancelled || !summary?.settings) return
+        const { generalSettings, organizationSettings, localeSettings } = summary.settings
+        if (generalSettings && typeof generalSettings === 'object') {
+          try {
+            window.localStorage.setItem(
+              'aes_nexus_settings_general',
+              JSON.stringify(generalSettings)
+            )
+          } catch {
+            // ignore
+          }
+          setWorkspaceMeta({
+            workspaceName:
+              typeof generalSettings.workspaceName === 'string' &&
+              generalSettings.workspaceName.trim()
+                ? generalSettings.workspaceName
+                : authSession.organizations.find((o) => o.id === authSession.activeOrganizationId)
+                    ?.name || 'Brújula Estudio',
+            avatarColor:
+              typeof generalSettings.avatarColor === 'string' && generalSettings.avatarColor
+                ? generalSettings.avatarColor
+                : '#456a61',
+          })
+          const nextCountry =
+            typeof generalSettings.mainCountry === 'string'
+              ? generalSettings.mainCountry
+              : undefined
+          const nextCurrency =
+            typeof generalSettings.reportingCurrency === 'string'
+              ? generalSettings.reportingCurrency
+              : undefined
+          if (nextCountry) {
+            updateGeneralLocalization(nextCountry, nextCurrency)
+          }
+        }
+        if (organizationSettings && typeof organizationSettings === 'object') {
+          try {
+            window.localStorage.setItem(
+              'aes_nexus_settings_org',
+              JSON.stringify(organizationSettings)
+            )
+          } catch {
+            // ignore
+          }
+          const nextLogo =
+            typeof organizationSettings.logoDataUrl === 'string'
+              ? organizationSettings.logoDataUrl
+              : ''
+          setOrgLogoError(false)
+          setOrgLogoUrl(nextLogo)
+        }
+        if (localeSettings && typeof localeSettings === 'object') {
+          const lang = normalizeLocale(
+            typeof localeSettings.language === 'string' ? localeSettings.language : 'es-MX'
+          )
+          const df =
+            localeSettings.dateFormat === 'MM/DD/YYYY' ||
+            localeSettings.dateFormat === 'YYYY-MM-DD'
+              ? localeSettings.dateFormat
+              : 'DD/MM/YYYY'
+          const nf =
+            localeSettings.numberFormat === 'dot_comma' ? 'dot_comma' : 'comma_dot'
+          const fd =
+            localeSettings.firstDayOfWeek === 'sunday' ? 'sunday' : 'monday'
+          const tz =
+            typeof localeSettings.timezone === 'string' && localeSettings.timezone
+              ? localeSettings.timezone
+              : 'America/Mexico_City'
+          updateRegional({
+            language: lang,
+            timezone: tz,
+            dateFormat: df,
+            numberFormat: nf,
+            firstDayOfWeek: fd,
+          })
+        }
+      })
+      .catch(() => {
+        // Ignore summary hydration errors gracefully
+      })
+
     return () => {
       cancelled = true
     }
@@ -10328,6 +10428,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
               shipments={shipments}
               onUpdateInventory={handleUpdateInventorySynced}
               isStockConfigOpen={isStockConfigOpen}
+              onOpenStockConfig={() => setIsStockConfigOpen(true)}
               onCloseStockConfig={() => setIsStockConfigOpen(false)}
               initialStockConfigTab={stockConfigTab}
               receivables={receivables}
@@ -12001,6 +12102,8 @@ function AuthGate() {
     return () => window.clearTimeout(timerId)
   }, [authSession?.token, authSession?.expiresAt])
 
+  const onboardingPending = isSessionOnboardingPending(authSession)
+
   useEffect(() => {
     if (isRestoringSession) return
 
@@ -12013,10 +12116,21 @@ function AuthGate() {
       return
     }
 
-    if (window.location.pathname === '/' || window.location.pathname === '') {
+    if (onboardingPending) {
+      if (window.location.pathname !== '/setup') {
+        window.history.replaceState({}, '', '/setup')
+      }
+      return
+    }
+
+    if (
+      window.location.pathname === '/' ||
+      window.location.pathname === '' ||
+      window.location.pathname === '/setup'
+    ) {
       window.history.replaceState({}, '', '/app')
     }
-  }, [authSession, isRestoringSession])
+  }, [authSession, isRestoringSession, onboardingPending])
 
   useEffect(() => {
     const handleGatePopState = () => {
@@ -12027,21 +12141,34 @@ function AuthGate() {
           setRedirectTarget(`${path}${window.location.search}`)
           window.history.replaceState({}, '', '/')
         }
-      } else if (path === '/' || path === '') {
+      } else if (onboardingPending) {
+        if (path !== '/setup') {
+          window.history.replaceState({}, '', '/setup')
+        }
+      } else if (path === '/' || path === '' || path === '/setup') {
         window.history.replaceState({}, '', '/app')
       }
     }
 
     window.addEventListener('popstate', handleGatePopState)
     return () => window.removeEventListener('popstate', handleGatePopState)
-  }, [authSession, isRestoringSession])
+  }, [authSession, isRestoringSession, onboardingPending])
 
   const handleAuthenticated = (session: AuthSession) => {
+    setInMemoryAuthSession(session)
+    if (isSessionOnboardingPending(session)) {
+      window.history.replaceState({}, '', '/setup')
+      setAuthSession(session)
+      return
+    }
+
     const target =
-      redirectTarget && redirectTarget !== '/' && redirectTarget !== ''
+      redirectTarget &&
+      redirectTarget !== '/' &&
+      redirectTarget !== '' &&
+      redirectTarget !== '/setup'
         ? redirectTarget
         : '/app'
-    setInMemoryAuthSession(session)
     setRedirectTarget(null)
     window.history.pushState({}, '', target)
     setAuthSession(session)
@@ -12085,6 +12212,16 @@ function AuthGate() {
       <LoginView
         onAuthenticated={handleAuthenticated}
         redirectedFromPath={redirectTarget}
+      />
+    )
+  }
+
+  if (onboardingPending) {
+    return (
+      <AccountSetupWizard
+        existingSession={authSession}
+        onLogout={handleLogout}
+        onCompleted={handleAuthenticated}
       />
     )
   }

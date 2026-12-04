@@ -80,55 +80,90 @@ function buildStockAlertEmailHtml(input: {
 
   const rowsHtml = input.items
     .slice(0, 20)
-    .map((item) => {
+    .map((item, idx, arr) => {
       const sku = escapeHtml(item.sku)
       const name = escapeHtml(item.name)
       const warehouse = escapeHtml(item.warehouseName || 'Almacén principal')
       const unit = escapeHtml(item.unitOfMeasure || 'Pza')
+      const borderBottom = idx === arr.length - 1 ? 'none' : '1px solid #e2e8f0'
       return `
         <tr>
-          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;font-family:monospace;font-size:12px;">${sku}</td>
-          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;font-size:13px;">${name}</td>
-          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;font-size:12px;color:#475569;">${warehouse}</td>
-          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;font-size:13px;font-weight:700;color:#b91c1c;text-align:right;">${item.stock} ${unit}</td>
-          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;font-size:13px;text-align:right;">${item.minStock} ${unit}</td>
+          <td class="item-cell" style="padding:12px 14px;border-bottom:${borderBottom};vertical-align:top;word-break:break-word;">
+            <span style="display:inline-block;padding:2px 6px;border-radius:4px;background:#edf4f1;border:1px solid #d1e3dc;color:#2f5d50;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;font-weight:700;line-height:1.3;">${sku}</span>
+            <div style="margin-top:5px;font-size:14px;font-weight:700;color:#0f172a;line-height:1.35;">${name}</div>
+            <div style="margin-top:2px;font-size:12px;color:#64748b;line-height:1.35;">${warehouse}</div>
+          </td>
+          <td class="item-cell" style="padding:12px 14px;border-bottom:${borderBottom};vertical-align:top;text-align:right;white-space:nowrap;width:1%;">
+            <div style="font-size:14px;font-weight:800;color:#b91c1c;line-height:1.3;">${item.stock} ${unit}</div>
+            <div style="margin-top:3px;font-size:11.5px;color:#64748b;line-height:1.3;">Mín: ${item.minStock} ${unit}</div>
+          </td>
         </tr>
       `
     })
     .join('')
 
-  const html = `
-    <div style="font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;max-width:680px;margin:0 auto;padding:20px;color:#0f172a;">
-      <div style="border:1px solid #cbd5e1;border-radius:10px;overflow:hidden;background:#ffffff;">
-        <div style="background:#0f172a;color:#ffffff;padding:16px 20px;">
-          <div style="font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:#94a3b8;">${safeCompany} · Monitoreo de Inventario</div>
-          <h2 style="margin:6px 0 0;font-size:18px;">${input.isTest ? 'Prueba de Alerta de Stock Crítico' : 'Alerta de Existencias Bajo Umbral Mínimo'}</h2>
-        </div>
-        <div style="padding:18px 20px;">
-          <p style="margin:0 0 14px;font-size:14px;line-height:1.5;color:#334155;">
-            Se detectaron <strong>${count} producto(s)</strong> en o por debajo de su umbral mínimo de seguridad.
-          </p>
-          <table style="width:100%;border-collapse:collapse;border:1px solid #e2e8f0;border-radius:6px;">
-            <thead>
-              <tr style="background:#f8fafc;text-align:left;font-size:11px;color:#475569;text-transform:uppercase;">
-                <th style="padding:8px 10px;border-bottom:1px solid #e2e8f0;">SKU</th>
-                <th style="padding:8px 10px;border-bottom:1px solid #e2e8f0;">Producto</th>
-                <th style="padding:8px 10px;border-bottom:1px solid #e2e8f0;">Almacén</th>
-                <th style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;">Actual</th>
-                <th style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;">Mínimo</th>
-              </tr>
-            </thead>
-            <tbody>${rowsHtml}</tbody>
+  const html = `<!DOCTYPE html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="x-apple-disable-message-reformatting" />
+    <title>${escapeHtml(subject)}</title>
+    <style>
+      @media only screen and (max-width: 600px) {
+        .email-outer-pad {
+          padding: 10px 8px !important;
+        }
+        .email-header-pad {
+          padding: 16px 14px !important;
+        }
+        .email-body-pad {
+          padding: 16px 12px !important;
+        }
+        .item-cell {
+          padding: 10px 10px !important;
+        }
+      }
+    </style>
+  </head>
+  <body style="margin:0;padding:0;background-color:#f1f5f9;font-family:system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;color:#0f172a;-webkit-text-size-adjust:100%;-ms-text-size-adjust:100%;">
+    <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="width:100%;background-color:#f1f5f9;border-collapse:collapse;">
+      <tr>
+        <td align="center" class="email-outer-pad" style="padding:20px 12px;">
+          <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="width:100%;max-width:620px;background-color:#ffffff;border:1px solid #cbd5e1;border-radius:10px;overflow:hidden;border-collapse:separate;">
+            <tr>
+              <td class="email-header-pad" style="background-color:#0f172a;color:#ffffff;padding:18px 20px;">
+                <div style="font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:#94a3b8;line-height:1.4;">${safeCompany} · Monitoreo de Inventario</div>
+                <h2 style="margin:6px 0 0;font-size:18px;font-weight:700;line-height:1.3;color:#ffffff;">${input.isTest ? 'Prueba de Alerta de Stock Crítico' : 'Alerta de Existencias Bajo Umbral Mínimo'}</h2>
+              </td>
+            </tr>
+            <tr>
+              <td class="email-body-pad" style="padding:18px 20px;">
+                <p style="margin:0 0 14px;font-size:14px;line-height:1.5;color:#334155;">
+                  Se detectaron <strong>${count} producto(s)</strong> en o por debajo de su umbral mínimo de seguridad.
+                </p>
+                <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="width:100%;border-collapse:collapse;border:1px solid #e2e8f0;border-radius:8px;overflow:hidden;">
+                  <thead>
+                    <tr style="background-color:#f8fafc;">
+                      <th align="left" style="padding:9px 12px;border-bottom:1px solid #e2e8f0;font-size:11px;font-weight:700;color:#475569;text-transform:uppercase;letter-spacing:0.04em;">Producto / Almacén</th>
+                      <th align="right" style="padding:9px 12px;border-bottom:1px solid #e2e8f0;font-size:11px;font-weight:700;color:#475569;text-transform:uppercase;letter-spacing:0.04em;white-space:nowrap;">Existencia</th>
+                    </tr>
+                  </thead>
+                  <tbody>${rowsHtml}</tbody>
+                </table>
+                ${
+                  input.includePurchaseLink
+                    ? '<p style="margin:16px 0 0;font-size:13px;line-height:1.5;color:#475569;">Ingresa a <strong>Compras → Requisiciones / Órdenes</strong> en AES Nexus ERP para generar el reabastecimiento.</p>'
+                    : ''
+                }
+              </td>
+            </tr>
           </table>
-          ${
-            input.includePurchaseLink
-              ? '<p style="margin:16px 0 0;font-size:13px;color:#475569;">Ingresa a <strong>Compras → Requisiciones / Órdenes</strong> en AES Nexus ERP para generar el reabastecimiento.</p>'
-              : ''
-          }
-        </div>
-      </div>
-    </div>
-  `
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>`
 
   const textLines = input.items
     .slice(0, 20)

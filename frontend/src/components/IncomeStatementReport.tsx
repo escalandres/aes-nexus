@@ -37,6 +37,7 @@ import {
   Legend,
   Cell,
   ReferenceLine,
+  ZIndexLayer,
 } from 'recharts'
 import {
   resolveExpenseNature,
@@ -67,6 +68,64 @@ import {
   getCurrencySymbol,
   normalizeCurrencyCode,
 } from '../services/currencyService'
+
+interface MarginTargetBadgeLabelProps {
+  viewBox?: { x?: number; y?: number; width?: number; height?: number }
+  text: string
+  variant: 'operating' | 'net'
+  align: 'left' | 'right'
+}
+
+function MarginTargetBadgeLabel({
+  viewBox,
+  text,
+  variant,
+  align,
+}: MarginTargetBadgeLabelProps) {
+  const plotX = Number(viewBox?.x)
+  const lineY = Number(viewBox?.y)
+  const plotWidth = Number(viewBox?.width)
+  if (
+    !Number.isFinite(plotX) ||
+    !Number.isFinite(lineY) ||
+    !Number.isFinite(plotWidth) ||
+    plotWidth <= 0
+  ) {
+    return null
+  }
+  const badgeHeight = 20
+  const badgeWidth = Math.max(94, Math.round(text.length * 6.5 + 18))
+  const badgeX =
+    align === 'left'
+      ? plotX + 8
+      : Math.max(plotX + 8, plotX + plotWidth - badgeWidth - 6)
+  const badgeY = lineY >= badgeHeight + 8 ? lineY - badgeHeight - 4 : lineY + 4
+
+  return (
+    <ZIndexLayer zIndex={2000}>
+      <g className={`pnl-target-badge is-${variant}`} pointerEvents="none">
+        <rect
+          x={badgeX}
+          y={badgeY}
+          width={badgeWidth}
+          height={badgeHeight}
+          rx={5}
+          ry={5}
+          className="pnl-target-badge-rect"
+        />
+        <text
+          x={badgeX + badgeWidth / 2}
+          y={badgeY + badgeHeight / 2}
+          textAnchor="middle"
+          dominantBaseline="central"
+          className="pnl-target-badge-text"
+        >
+          {text}
+        </text>
+      </g>
+    </ZIndexLayer>
+  )
+}
 
 export type PnlSourceMode = 'consolidated' | 'accounting'
 
@@ -2661,7 +2720,7 @@ export function IncomeStatementReport({
           <ResponsiveContainer width="100%" height={275}>
             <LineChart
               data={activeMonthlyTrendData}
-              margin={{ top: 14, right: 20, left: 0, bottom: 4 }}
+              margin={{ top: 22, right: 20, left: 0, bottom: 8 }}
             >
               <CartesianGrid
                 strokeDasharray="3 3"
@@ -2694,13 +2753,13 @@ export function IncomeStatementReport({
                     stroke="#d97706"
                     strokeDasharray="4 4"
                     strokeWidth={1.4}
-                    label={{
-                      value: `Meta Op ${alertSettings.operatingMarginTargetPct.toFixed(1)}%`,
-                      position: 'insideTopRight',
-                      fill: '#b45309',
-                      fontSize: 10,
-                      fontWeight: 700,
-                    }}
+                    label={
+                      <MarginTargetBadgeLabel
+                        text={`Meta Op ${alertSettings.operatingMarginTargetPct.toFixed(1)}%`}
+                        variant="operating"
+                        align="left"
+                      />
+                    }
                   />
                 )}
               {showTrendTargets &&
@@ -2709,16 +2768,16 @@ export function IncomeStatementReport({
                 (trendSeriesFilter === 'all' || trendSeriesFilter === 'net') && (
                   <ReferenceLine
                     y={alertSettings.netMarginTargetPct}
-                    stroke="#b91c1c"
+                    stroke="#dc2626"
                     strokeDasharray="3 3"
                     strokeWidth={1.4}
-                    label={{
-                      value: `Meta Neto ${alertSettings.netMarginTargetPct.toFixed(1)}%`,
-                      position: 'insideBottomRight',
-                      fill: '#b91c1c',
-                      fontSize: 10,
-                      fontWeight: 700,
-                    }}
+                    label={
+                      <MarginTargetBadgeLabel
+                        text={`Meta Neto ${alertSettings.netMarginTargetPct.toFixed(1)}%`}
+                        variant="net"
+                        align="right"
+                      />
+                    }
                   />
                 )}
               <Tooltip
