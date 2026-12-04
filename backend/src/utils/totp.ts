@@ -65,14 +65,14 @@ export function buildOtpAuthUri(params: {
   const issuer = params.issuer?.trim() || 'AES Nexus'
   const account = params.email.trim()
   const label = `${encodeURIComponent(issuer)}:${encodeURIComponent(account)}`
-  const query = new URLSearchParams({
-    secret: params.secret,
-    issuer,
-    algorithm: 'SHA1',
-    digits: String(TOTP_DIGITS),
-    period: String(TOTP_STEP_SECONDS),
-  })
-  return `otpauth://totp/${label}?${query.toString()}`
+  const query = [
+    `secret=${encodeURIComponent(params.secret)}`,
+    `issuer=${encodeURIComponent(issuer)}`,
+    'algorithm=SHA1',
+    `digits=${TOTP_DIGITS}`,
+    `period=${TOTP_STEP_SECONDS}`,
+  ].join('&')
+  return `otpauth://totp/${label}?${query}`
 }
 
 export async function generateQrDataUrl(otpAuthUri: string): Promise<string> {
@@ -107,7 +107,7 @@ export function computeTotpAtCounter(secretBase32: string, counter: number): str
 export function verifyTotpCode(
   secretBase32: string,
   submittedCode: string,
-  windowSteps = 1,
+  windowSteps = 2,
   nowMs = Date.now()
 ): boolean {
   const clean = submittedCode.trim().replace(/\s+/g, '')

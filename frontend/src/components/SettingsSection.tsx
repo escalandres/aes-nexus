@@ -58,6 +58,8 @@ import {
   QrCode,
 } from 'lucide-react'
 import { useToast } from './Toast'
+import { CompanyBuildingLoader } from './AccountSetupWizard'
+import { Fido2SecuritySkeleton, SettingsSectionSkeleton } from './DbSkeletons'
 import CountryDropdown from './CountryDropdown'
 import { CountryFlag } from './CountryFlag'
 import { useI18n } from '../i18n/I18nContext'
@@ -270,6 +272,7 @@ export interface SettingsSectionProps {
   activeSectionAccess?: RoleSectionPermissions
   isFullAdmin?: boolean
   isAccountActive?: boolean
+  isHydratingWorkspace?: boolean
   onResetTransactionalData?: () => void
   onResetAllWorkspaceData?: () => void
 }
@@ -300,6 +303,7 @@ export function SettingsSection({
   activeSectionAccess,
   isFullAdmin = true,
   isAccountActive = true,
+  isHydratingWorkspace = false,
   onResetTransactionalData,
   onResetAllWorkspaceData,
 }: SettingsSectionProps) {
@@ -339,6 +343,19 @@ export function SettingsSection({
       avatarColor: '#456a61',
     }
   })
+
+  const [showBuildingLoaderPreview, setShowBuildingLoaderPreview] = useState(false)
+
+  useEffect(() => {
+    if (!showBuildingLoaderPreview) return
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setShowBuildingLoaderPreview(false)
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [showBuildingLoaderPreview])
 
   useEffect(() => {
     setGeneral((prev) =>
@@ -522,10 +539,17 @@ export function SettingsSection({
 
   const [notifProviderStatus, setNotifProviderStatus] =
     useState<NotificationProviderStatus | null>(null)
+  const [isLoadingNotificationStatus, setIsLoadingNotificationStatus] = useState<boolean>(() =>
+    isApiAuthenticated()
+  )
 
   useEffect(() => {
-    if (!isApiAuthenticated()) return
+    if (!isApiAuthenticated()) {
+      setIsLoadingNotificationStatus(false)
+      return
+    }
     let cancelled = false
+    setIsLoadingNotificationStatus(true)
     void fetchNotificationStatusApi()
       .then((status) => {
         if (cancelled) return
@@ -569,6 +593,9 @@ export function SettingsSection({
         }))
       })
       .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setIsLoadingNotificationStatus(false)
+      })
     return () => {
       cancelled = true
     }
@@ -2367,9 +2394,17 @@ export function SettingsSection({
     )
   }
 
+  const [isLoadingRolesAndIntegrations, setIsLoadingRolesAndIntegrations] = useState<boolean>(() =>
+    isApiAuthenticated()
+  )
+
   useEffect(() => {
-    if (!isApiAuthenticated()) return
+    if (!isApiAuthenticated()) {
+      setIsLoadingRolesAndIntegrations(false)
+      return
+    }
     let cancelled = false
+    setIsLoadingRolesAndIntegrations(true)
     const hydrateIntegrations = async () => {
       try {
         const serverRoles = await fetchRolesApi()
@@ -2418,6 +2453,8 @@ export function SettingsSection({
         if (cancelled) return
         const msg = err instanceof Error ? err.message : 'No se pudieron cargar las integraciones del servidor.'
         toast.warning(msg, 'Integraciones')
+      } finally {
+        if (!cancelled) setIsLoadingRolesAndIntegrations(false)
       }
     }
     void hydrateIntegrations()
@@ -4601,6 +4638,9 @@ export function SettingsSection({
         <div className="settings-panel">
           {/* 1. GENERAL */}
           {activeSetting === 'General' && (
+            isHydratingWorkspace ? (
+              <SettingsSectionSkeleton variant="General" />
+            ) : (
             <div className="settings-form-container">
               <div className="settings-panel-heading">
                 <div>
@@ -4829,6 +4869,13 @@ export function SettingsSection({
                       <button
                         type="button"
                         className="button button-secondary"
+                        onClick={() => setShowBuildingLoaderPreview(true)}
+                      >
+                        <Eye size={14} /> Probar loader de empresa
+                      </button>
+                      <button
+                        type="button"
+                        className="button button-secondary"
                         disabled={!canResetWorkspace || !onResetTransactionalData}
                         onClick={() => setConfirmResetMode('transactional')}
                       >
@@ -4896,10 +4943,14 @@ export function SettingsSection({
                 </div>
               </div>
             </div>
+            )
           )}
 
           {/* 2. ORGANIZACIÓN */}
           {activeSetting === 'Organización' && (
+            isHydratingWorkspace ? (
+              <SettingsSectionSkeleton variant="Organización" headerActionWidth="260px" />
+            ) : (
             <div className="settings-form-container">
               <div className="settings-panel-heading">
                 <div>
@@ -5205,10 +5256,14 @@ export function SettingsSection({
                 </div>
               </div>
             </div>
+            )
           )}
 
           {/* 3. IDIOMA Y REGIÓN */}
           {activeSetting === 'Idioma y región' && (
+            isHydratingWorkspace ? (
+              <SettingsSectionSkeleton variant="Idioma y región" />
+            ) : (
             <div className="settings-form-container">
               <div className="settings-panel-heading">
                 <div>
@@ -5466,6 +5521,7 @@ export function SettingsSection({
                 </div>
               </div>
             </div>
+            )
           )}
 
           {/* 4. APARIENCIA */}
@@ -5576,6 +5632,9 @@ export function SettingsSection({
 
           {/* 5. USUARIOS */}
           {activeSetting === 'Usuarios' && (
+            isHydratingWorkspace ? (
+              <SettingsSectionSkeleton variant="Usuarios" />
+            ) : (
             <div className="settings-form-container">
               <div className="settings-panel-heading">
                 <div>
@@ -5845,10 +5904,13 @@ export function SettingsSection({
                 </div>
               )}
             </div>
+            )
           )}
 
           {/* 6. ROLES Y PERMISOS */}
-          {activeSetting === 'Roles y permisos' && (() => {
+          {activeSetting === 'Roles y permisos' && ((isHydratingWorkspace || isLoadingRolesAndIntegrations) ? (
+            <SettingsSectionSkeleton variant="Roles y permisos" />
+          ) : (() => {
             const canCreateRoles = canCreateInSection(
               'Configuración',
               'Roles y permisos',
@@ -6007,7 +6069,7 @@ export function SettingsSection({
                 </div>
               </div>
             )
-          })()}
+          })())}
 
           {/* 7. SEGURIDAD */}
           {activeSetting === 'Seguridad' && (
@@ -6058,6 +6120,13 @@ export function SettingsSection({
                       </p>
                     </div>
                     {isApiAuthenticated() && (
+                      isLoadingMfaStatus ? (
+                        <div className="settings-fido2-summary-badges" aria-hidden="true">
+                          <span className="erp-skel-box" style={{ width: '108px', height: '26px' }} />
+                          <span className="erp-skel-box" style={{ width: '98px', height: '26px' }} />
+                          <span className="erp-skel-box" style={{ width: '132px', height: '26px' }} />
+                        </div>
+                      ) : (
                       <div className="settings-fido2-summary-badges">
                         <span
                           className={`settings-fido2-badge${
@@ -6085,6 +6154,7 @@ export function SettingsSection({
                           <span>{mfaStatus?.recoveryCodesRemaining ?? 0} códigos de respaldo</span>
                         </span>
                       </div>
+                      )
                     )}
                   </div>
 
@@ -6097,10 +6167,7 @@ export function SettingsSection({
                       </span>
                     </div>
                   ) : isLoadingMfaStatus ? (
-                    <div className="settings-fido2-loading">
-                      <Loader2 size={15} className="spin" />
-                      <span>Cargando llaves FIDO2 y estado 2FA...</span>
-                    </div>
+                    <Fido2SecuritySkeleton />
                   ) : (
                     <div className="settings-fido2-body">
                       {mfaStatusError && (
@@ -6499,6 +6566,9 @@ export function SettingsSection({
 
           {/* 8. NOTIFICACIONES */}
           {activeSetting === 'Notificaciones' && (
+            (isHydratingWorkspace || isLoadingNotificationStatus) ? (
+              <SettingsSectionSkeleton variant="Notificaciones" />
+            ) : (
             <div className="settings-form-container">
               <div className="settings-panel-heading">
                 <div>
@@ -6660,10 +6730,14 @@ export function SettingsSection({
                 </div>
               )}
             </div>
+            )
           )}
 
           {/* 8B. UMBRALES DE STOCK CRÍTICO POR CATEGORÍA */}
           {activeSetting === 'Umbrales de stock' && (
+            isHydratingWorkspace ? (
+              <SettingsSectionSkeleton variant="Umbrales de stock" headerActionWidth="290px" />
+            ) : (
             <div className="settings-form-container">
               <div className="settings-panel-heading">
                 <div>
@@ -7267,10 +7341,18 @@ export function SettingsSection({
                 </div>
               )}
             </div>
+            )
           )}
 
           {/* 9. INTEGRACIONES & DEMÁS */}
           {(activeSetting === 'Integraciones' || activeSetting === 'Auditoría' || activeSetting === 'Plan y facturación') && (
+            activeSetting === 'Integraciones' && isLoadingRolesAndIntegrations ? (
+              <SettingsSectionSkeleton variant="Integraciones" headerActionWidth="290px" />
+            ) : activeSetting === 'Auditoría' && isHydratingWorkspace ? (
+              <SettingsSectionSkeleton variant="Auditoría" />
+            ) : activeSetting === 'Plan y facturación' && isHydratingWorkspace ? (
+              <SettingsSectionSkeleton variant="Plan y facturación" headerActionWidth="210px" />
+            ) : (
             <div className="settings-form-container">
               <div className="settings-panel-heading">
                 <div>
@@ -9549,6 +9631,7 @@ export function SettingsSection({
                 </div>
               )}
             </div>
+            )
           )}
         </div>
       </div>
@@ -11101,6 +11184,15 @@ export function SettingsSection({
           </div>
         )
       })()}
+
+      {showBuildingLoaderPreview && (
+        <CompanyBuildingLoader
+          companyName={general.workspaceName || org.tradeName || org.legalName}
+          reportingCurrency={general.reportingCurrency}
+          isPreview
+          onClosePreview={() => setShowBuildingLoaderPreview(false)}
+        />
+      )}
     </section>
   )
 }

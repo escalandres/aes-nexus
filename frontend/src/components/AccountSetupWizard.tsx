@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import {
   AlertCircle,
   ArrowLeft,
@@ -64,7 +64,7 @@ function deriveInitialStep(session?: AuthSession | null): InstallWizardStep {
     session.organizations.find((o) => o.id === session.activeOrganizationId) ||
     session.organizations[0]
   if (activeOrg && activeOrg.setupCompleted === false) return 3
-  return 1
+  return 2
 }
 
 function slugifyCompanyName(raw: string): string {
@@ -104,6 +104,85 @@ const STEP_META: ReadonlyArray<{
   },
 ]
 
+export function CompanyBuildingLoader({
+  companyName,
+  reportingCurrency = 'MXN',
+  isPreview = false,
+  onClosePreview,
+}: {
+  companyName?: string
+  reportingCurrency?: string
+  isPreview?: boolean
+  onClosePreview?: () => void
+}) {
+  return (
+    <div
+      className={`install-wizard-page${isPreview ? ' is-preview-overlay' : ''}`}
+      onClick={isPreview ? onClosePreview : undefined}
+    >
+      <section
+        className="install-building-card"
+        role="status"
+        aria-live="polite"
+        aria-busy="true"
+        aria-label="Construyendo tu empresa"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="login-brand install-building-brand">
+          <div className="brand-mark" aria-hidden="true">
+            <span>A</span>
+            <i />
+          </div>
+          <div className="brand-name">
+            AES <span>Nexus</span>
+          </div>
+        </div>
+
+        <div className="install-building-loader" aria-hidden="true">
+          <div className="install-building-ring install-building-ring-outer" />
+          <div className="install-building-ring install-building-ring-inner" />
+          <div className="install-building-center-icon">
+            <Building2 size={24} />
+          </div>
+        </div>
+
+        <div className="install-building-copy">
+          <h2>Construyendo tu empresa...</h2>
+          <p>
+            Configurando <strong>{companyName?.trim() || 'tu organización'}</strong>
+            , sucursal matriz, moneda base ({reportingCurrency}) y parámetros fiscales.
+          </p>
+        </div>
+
+        <div className="install-building-progress" aria-hidden="true">
+          <div className="install-building-progress-bar" />
+        </div>
+
+        <div className="install-building-steps">
+          <span>
+            <ShieldCheck size={14} />
+            Identidad fiscal y controles 2FA
+          </span>
+          <span>
+            <Landmark size={14} />
+            Sucursal matriz y moneda {reportingCurrency}
+          </span>
+        </div>
+
+        {isPreview && onClosePreview && (
+          <button
+            type="button"
+            className="button button-secondary install-building-preview-close"
+            onClick={onClosePreview}
+          >
+            Cerrar vista previa
+          </button>
+        )}
+      </section>
+    </div>
+  )
+}
+
 export function AccountSetupWizard({
   existingSession = null,
   passcodeRequired = false,
@@ -116,8 +195,10 @@ export function AccountSetupWizard({
 
   const [step, setStep] = useState<InstallWizardStep>(() => deriveInitialStep(existingSession))
   const [activeSession, setActiveSession] = useState<AuthSession | null>(existingSession)
+  const lastSyncedUserIdRef = useRef<string | null>(existingSession?.user.id ?? null)
   const [errorMessage, setErrorMessage] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [isBuildingCompany, setIsBuildingCompany] = useState(false)
 
   // Step 1 — Admin User
   const [fullName, setFullName] = useState(existingSession?.user.fullName || '')
@@ -199,8 +280,20 @@ export function AccountSetupWizard({
     return base
   }, [countryProfile])
 
+  const activeOrg = useMemo(
+    () =>
+      activeSession?.organizations.find((o) => o.id === activeSession.activeOrganizationId) ||
+      activeSession?.organizations[0] ||
+      null,
+    [activeSession]
+  )
+  const orgNeedsSetup = activeOrg ? activeOrg.setupCompleted === false : false
+
   useEffect(() => {
     if (!existingSession) return
+    const isNewUserSession = existingSession.user.id !== lastSyncedUserIdRef.current
+    lastSyncedUserIdRef.current = existingSession.user.id
+
     setActiveSession(existingSession)
     if (existingSession.user.fullName) {
       setFullName((prev) => prev || existingSession.user.fullName)
@@ -213,7 +306,9 @@ export function AccountSetupWizard({
     if (existingSession.user.mfaEnrolled) {
       setMfaVerified(true)
     }
-    setStep(deriveInitialStep(existingSession))
+    if (isNewUserSession) {
+      setStep(deriveInitialStep(existingSession))
+    }
   }, [existingSession])
 
   useEffect(() => {
@@ -304,6 +399,7 @@ export function AccountSetupWizard({
       })
 
       clearAllErpWorkspaceStorage()
+      lastSyncedUserIdRef.current = session.user.id
       setActiveSession(session)
       setMfaSetup(initialQr)
       setLegalRep((prev) => prev || trimmedName)
@@ -547,38 +643,42 @@ export function AccountSetupWizard({
     }
 
     setIsSubmitting(true)
+    setIsBuildingCompany(true)
     setErrorMessage('')
     try {
-      const completedSession = await completeCompanyInstallation(
-        {
-          workspaceName: cleanCommercial,
-          slug: cleanSlug,
-          description: description.trim(),
-          mainCountry,
-          reportingCurrency,
-          primaryEmail: cleanEmail,
-          phone: phone.trim(),
-          website: website.trim(),
-          legalName: cleanLegal,
-          rfc: cleanRfc,
-          taxRegime: taxRegime.trim(),
-          legalRep: legalRep.trim(),
-          fiscalStreet: fiscalStreet.trim(),
-          fiscalColony: fiscalColony.trim(),
-          fiscalZip: fiscalZip.trim(),
-          fiscalCity: fiscalCity.trim(),
-          fiscalState: fiscalState.trim(),
-          fiscalCountry: fiscalCountry.trim() || countryProfile.countryName,
-          logoDataUrl: logoDataUrl || undefined,
-          logoFileName: logoFileName || undefined,
-          language,
-          timezone,
-          dateFormat,
-          numberFormat,
-          firstDayOfWeek,
-        },
-        activeSession
-      )
+      const [completedSession] = await Promise.all([
+        completeCompanyInstallation(
+          {
+            workspaceName: cleanCommercial,
+            slug: cleanSlug,
+            description: description.trim(),
+            mainCountry,
+            reportingCurrency,
+            primaryEmail: cleanEmail,
+            phone: phone.trim(),
+            website: website.trim(),
+            legalName: cleanLegal,
+            rfc: cleanRfc,
+            taxRegime: taxRegime.trim(),
+            legalRep: legalRep.trim(),
+            fiscalStreet: fiscalStreet.trim(),
+            fiscalColony: fiscalColony.trim(),
+            fiscalZip: fiscalZip.trim(),
+            fiscalCity: fiscalCity.trim(),
+            fiscalState: fiscalState.trim(),
+            fiscalCountry: fiscalCountry.trim() || countryProfile.countryName,
+            logoDataUrl: logoDataUrl || undefined,
+            logoFileName: logoFileName || undefined,
+            language,
+            timezone,
+            dateFormat,
+            numberFormat,
+            firstDayOfWeek,
+          },
+          activeSession
+        ),
+        new Promise((resolve) => window.setTimeout(resolve, 1100)),
+      ])
 
       try {
         window.localStorage.setItem(
@@ -657,6 +757,7 @@ export function AccountSetupWizard({
 
       onCompleted(completedSession)
     } catch (err) {
+      setIsBuildingCompany(false)
       setErrorMessage(
         err instanceof Error
           ? err.message
@@ -665,6 +766,15 @@ export function AccountSetupWizard({
     } finally {
       setIsSubmitting(false)
     }
+  }
+
+  if (isBuildingCompany) {
+    return (
+      <CompanyBuildingLoader
+        companyName={workspaceName.trim() || legalName.trim()}
+        reportingCurrency={reportingCurrency}
+      />
+    )
   }
 
   return (
@@ -888,16 +998,28 @@ export function AccountSetupWizard({
                   <div>
                     <strong>Segundo factor 2FA ya vinculado</strong>
                     <p>
-                      Tu cuenta administradora ya cuenta con verificación en dos pasos activa.
-                      Continúa con la selección de país y moneda principal.
+                      {orgNeedsSetup
+                        ? 'Tu cuenta administradora ya cuenta con verificación en dos pasos activa. Continúa con la selección de país y moneda principal.'
+                        : 'Tu cuenta administradora ya cuenta con verificación en dos pasos activa. Ya puedes ingresar al Dashboard.'}
                     </p>
                   </div>
                   <button
                     type="button"
                     className="button button-primary"
-                    onClick={() => setStep(3)}
+                    onClick={() => {
+                      setErrorMessage('')
+                      if (orgNeedsSetup) {
+                        setStep(3)
+                      } else if (activeSession) {
+                        onCompleted({
+                          ...activeSession,
+                          requiresOnboarding: false,
+                          user: { ...activeSession.user, mfaEnrolled: true },
+                        })
+                      }
+                    }}
                   >
-                    <span>Continuar al paso 3</span>
+                    <span>{orgNeedsSetup ? 'Continuar al paso 3' : 'Ir al Dashboard'}</span>
                     <ArrowRight size={15} />
                   </button>
                 </div>
@@ -957,10 +1079,22 @@ export function AccountSetupWizard({
                       disabled={!recoverySavedConfirmed}
                       onClick={() => {
                         setErrorMessage('')
-                        setStep(3)
+                        if (orgNeedsSetup) {
+                          setStep(3)
+                        } else if (activeSession) {
+                          onCompleted({
+                            ...activeSession,
+                            requiresOnboarding: false,
+                            user: { ...activeSession.user, mfaEnrolled: true },
+                          })
+                        }
                       }}
                     >
-                      <span>Continuar a país y moneda</span>
+                      <span>
+                        {orgNeedsSetup
+                          ? 'Continuar a país y moneda'
+                          : 'Finalizar e ir al Dashboard'}
+                      </span>
                       <ArrowRight size={15} />
                     </button>
                   </div>

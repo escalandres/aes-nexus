@@ -29640,3 +29640,687 @@ html.dark .settings-fido2-totp-verify-row input {
   border-color: #2f3a35;
   color: #e6ece9;
 }
+
+/* Company Constitution Loading Screen */
+.install-building-card {
+  width: min(100%, 480px);
+  padding: 40px 34px 36px;
+  border: 1px solid #e3e5df;
+  border-radius: 16px;
+  background: #ffffff;
+  box-shadow: 0 14px 40px rgba(32, 42, 40, 0.06);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 22px;
+}
+
+.install-building-brand {
+  margin-bottom: 0;
+}
+
+.install-building-loader {
+  position: relative;
+  width: 84px;
+  height: 84px;
+  display: grid;
+  place-items: center;
+}
+
+.install-building-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  border: 2.5px solid transparent;
+}
+
+.install-building-ring-outer {
+  border-top-color: #456a61;
+  border-right-color: rgba(69, 106, 97, 0.35);
+  animation: installBuildSpin 1.15s cubic-bezier(0.55, 0.15, 0.45, 0.85) infinite;
+}
+
+.install-building-ring-inner {
+  inset: 9px;
+  border-bottom-color: #2f6c54;
+  border-left-color: rgba(47, 108, 84, 0.25);
+  animation: installBuildSpinReverse 1.5s linear infinite;
+}
+
+.install-building-center-icon {
+  width: 48px;
+  height: 48px;
+  border-radius: 13px;
+  background: #eef3f0;
+  color: #456a61;
+  display: grid;
+  place-items: center;
+  animation: installBuildPulse 1.8s ease-in-out infinite;
+}
+
+.install-building-copy h2 {
+  margin: 0 0 8px;
+  font: 700 22px/1.25 'Manrope', sans-serif;
+  letter-spacing: -0.4px;
+  color: #222e2a;
+}
+
+.install-building-copy p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: #6b766f;
+  max-width: 38ch;
+}
+
+.install-building-copy strong {
+  color: #273631;
+}
+
+.install-building-progress {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: #e9ede7;
+  overflow: hidden;
+  position: relative;
+}
+
+.install-building-progress-bar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 42%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #456a61, #2f6c54);
+  animation: installBuildSweep 1.35s ease-in-out infinite;
+}
+
+.install-building-steps {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px 18px;
+  font-size: 11.5px;
+  color: #5b6760;
+}
+
+.install-building-steps span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.install-building-steps svg {
+  color: #456a61;
+}
+
+@keyframes installBuildSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes installBuildSpinReverse {
+  to {
+    transform: rotate(-360deg);
+  }
+}
+
+@keyframes installBuildPulse {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.94;
+  }
+  50% {
+    transform: scale(1.06);
+    opacity: 1;
+  }
+}
+
+@keyframes installBuildSweep {
+  0% {
+    left: -45%;
+  }
+  100% {
+    left: 105%;
+  }
+}
+
+html.dark .install-building-card {
+  background: #171d1b;
+  border-color: #2a3430;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.35);
+}
+
+html.dark .install-building-center-icon {
+  background: #202d28;
+  color: #82b3a2;
+}
+
+html.dark .install-building-ring-outer {
+  border-top-color: #7eb5a3;
+  border-right-color: rgba(126, 181, 163, 0.3);
+}
+
+html.dark .install-building-ring-inner {
+  border-bottom-color: #5fa08a;
+  border-left-color: rgba(95, 160, 138, 0.25);
+}
+
+html.dark .install-building-copy h2,
+html.dark .install-building-copy strong {
+  color: #edf2ef;
+}
+
+html.dark .install-building-copy p,
+html.dark .install-building-steps {
+  color: #9ba8a1;
+}
+
+html.dark .install-building-progress {
+  background: #232c28;
+}
+
+html.dark .install-building-steps svg {
+  color: #7eb5a3;
+}
+
+.install-wizard-page.is-preview-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  background: rgba(240, 241, 237, 0.92);
+  backdrop-filter: blur(6px);
+}
+
+html.dark .install-wizard-page.is-preview-overlay {
+  background: rgba(15, 20, 19, 0.9);
+}
+
+.install-building-preview-close {
+  margin-top: 4px;
+  min-height: 36px;
+  padding: 0 16px;
+  font-size: 12.5px;
+}
+
+.install-wizard-page.is-preview-overlay.is-global-request-loader {
+  z-index: 9998;
+  animation: installLoaderFadeIn 0.14s ease-out;
+}
+
+.install-wizard-page.is-global-request-loader .install-building-card {
+  animation: installLoaderCardIn 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes installLoaderFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes installLoaderCardIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* ============================================================
+   DB QUERY SKELETON LOADERS (Modules, Settings, Search)
+   ============================================================ */
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.erp-skel-box {
+  position: relative;
+  display: inline-block;
+  flex-shrink: 0;
+  overflow: hidden;
+  border-radius: 8px;
+  background: #ecefe9;
+}
+
+.erp-skel-box::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.58) 50%,
+    transparent 100%
+  );
+  animation: erpSkeletonShimmer 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.erp-skel-box.erp-skel-circle {
+  border-radius: 999px;
+}
+
+.erp-skel-box.erp-skel-pill {
+  border-radius: 999px;
+}
+
+.erp-skel-max-full {
+  max-width: 100%;
+}
+
+@keyframes erpSkeletonShimmer {
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .erp-skel-box::after {
+    animation: none;
+    display: none;
+  }
+}
+
+.erp-skel-page {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.erp-skel-page-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.erp-skel-head-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  max-width: 100%;
+}
+
+.erp-skel-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.erp-skel-tabs-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-bottom: 10px;
+  border-bottom: 1px solid #e7ebe4;
+}
+
+.erp-skel-card {
+  background: #ffffff;
+  border: 1px solid #e3e5df;
+  border-radius: 14px;
+  padding: 18px 20px;
+}
+
+.erp-skel-kpi-grid {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.erp-skel-kpi-grid.cols-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.erp-skel-kpi-grid.cols-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.erp-skel-kpi-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.erp-skel-split-grid {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+}
+
+.erp-skel-split-grid.even {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.erp-skel-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.erp-skel-card-top > div {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.erp-skel-chart-bars {
+  height: 196px;
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  align-items: end;
+  gap: 12px;
+  padding: 12px 6px 0;
+}
+
+.erp-skel-bar-col {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.erp-skel-bar {
+  width: 100%;
+  max-width: 34px;
+  border-radius: 7px 7px 4px 4px;
+}
+
+.erp-skel-feed-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.erp-skel-feed-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.erp-skel-feed-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.erp-skel-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.erp-skel-search {
+  flex: 1 1 240px;
+  max-width: 340px;
+}
+
+.erp-skel-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.erp-skel-table {
+  display: flex;
+  flex-direction: column;
+}
+
+.erp-skel-table-head,
+.erp-skel-table-row {
+  display: grid;
+  gap: 14px;
+  align-items: center;
+  padding: 11px 4px;
+}
+
+.erp-skel-table-head {
+  border-bottom: 1px solid #e7ebe4;
+  padding-top: 2px;
+}
+
+.erp-skel-table-row {
+  border-bottom: 1px solid #f0f2ed;
+}
+
+.erp-skel-table-row:last-child {
+  border-bottom: 0;
+  padding-bottom: 2px;
+}
+
+.erp-skel-panel-block,
+.erp-skel-lines-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.erp-skel-settings-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.erp-skel-settings-card {
+  display: flex;
+  flex-direction: column;
+}
+
+.erp-skel-form-grid {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.erp-skel-form-grid.cols-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.erp-skel-field {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.erp-skel-cards-grid {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.erp-skel-cards-grid.cols-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.erp-skel-role-card {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.erp-skel-role-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 6px;
+  padding-top: 10px;
+  border-top: 1px solid #eef1ec;
+}
+
+.erp-skel-toggle-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.erp-skel-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 10px 0;
+  border-bottom: 1px solid #eff2ec;
+}
+
+.erp-skel-toggle-row:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+
+.erp-skel-toggle-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.erp-skel-fido2-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-top: 6px;
+}
+
+.erp-skel-fido2-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.erp-skel-fido2-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid #e7ebe4;
+  border-radius: 10px;
+  background: #fafbf9;
+}
+
+.erp-skel-fido2-row-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.erp-skel-fido2-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid #e7ebe4;
+  border-radius: 10px;
+}
+
+.erp-skel-search-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 6px 4px;
+}
+
+.erp-skel-search-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1px solid #eef1ec;
+  background: #fbfcfa;
+}
+
+.erp-skel-search-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* Dark theme adjustments */
+html.dark .erp-skel-box {
+  background: #232c28;
+}
+
+html.dark .erp-skel-box::after {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.08) 50%,
+    transparent 100%
+  );
+}
+
+html.dark .erp-skel-card {
+  background: #171d1b;
+  border-color: #2a3430;
+}
+
+html.dark .erp-skel-tabs-bar,
+html.dark .erp-skel-table-head,
+html.dark .erp-skel-role-foot,
+html.dark .erp-skel-toggle-row {
+  border-color: #26302c;
+}
+
+html.dark .erp-skel-table-row {
+  border-color: #1f2824;
+}
+
+html.dark .erp-skel-fido2-row,
+html.dark .erp-skel-fido2-form,
+html.dark .erp-skel-search-row {
+  background: #1b221f;
+  border-color: #2a3430;
+}
+
+@media (max-width: 980px) {
+  .erp-skel-kpi-grid,
+  .erp-skel-kpi-grid.cols-3,
+  .erp-skel-split-grid,
+  .erp-skel-split-grid.even,
+  .erp-skel-form-grid,
+  .erp-skel-form-grid.cols-3,
+  .erp-skel-cards-grid,
+  .erp-skel-cards-grid.cols-3 {
+    grid-template-columns: 1fr;
+  }
+}
+
+

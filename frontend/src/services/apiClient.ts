@@ -1,4 +1,5 @@
 import { getInMemoryAuthSession, refreshAuthSession } from './authService'
+import { beginBackendRequest, describeBackendRequest } from './requestLoaderStore'
 
 const API_BASE_URL =
   (typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_URL) || '/api/v1'
@@ -24,6 +25,9 @@ export class ApiRequestError extends Error {
 
 export interface ApiRequestOptions extends RequestInit {
   idempotencyKey?: string
+  silentLoader?: boolean
+  loaderTitle?: string
+  loaderDetail?: string
 }
 
 export function getApiBaseUrl(): string {
@@ -69,73 +73,95 @@ export async function apiRequest<T>(
   path: string,
   options: ApiRequestOptions = {}
 ): Promise<T> {
-  const { idempotencyKey, headers: customHeaders, ...fetchOptions } = options
+  const {
+    idempotencyKey,
+    silentLoader,
+    loaderTitle,
+    loaderDetail,
+    headers: customHeaders,
+    ...fetchOptions
+  } = options
   const url = path.startsWith('http')
     ? path
     : `${API_BASE_URL}${path.startsWith('/') ? path : `/${path}`}`
 
-  const currentSession = getInMemoryAuthSession()
-  if (
-    !isAuthLifecyclePath(path) &&
-    currentSession?.expiresAt &&
-    currentSession.expiresAt - Date.now() < 45_000
-  ) {
-    await refreshAuthSession()
-  }
+  const method = (fetchOptions.method || 'GET').toUpperCase()
+  const isSilentLoader = silentLoader ?? (method === 'GET' && !loaderTitle)
+  const meta = describeBackendRequest(path, method)
+  const finishLoader = isSilentLoader
+    ? null
+    : beginBackendRequest({
+        ...meta,
+        ...(loaderTitle ? { title: loaderTitle } : {}),
+        ...(loaderDetail ? { detail: loaderDetail } : {}),
+      })
 
-  const executeFetch = async () => {
-    const mergedHeaders = buildAuthHeaders(
-      fetchOptions.body ? { 'Content-Type': 'application/json' } : undefined
-    )
-
-    if (idempotencyKey) {
-      mergedHeaders['Idempotency-Key'] = idempotencyKey
+  try {
+    const currentSession = getInMemoryAuthSession()
+    if (
+      !isAuthLifecyclePath(path) &&
+      currentSession?.expiresAt &&
+      currentSession.expiresAt - Date.now() < 45_000
+    ) {
+      await refreshAuthSession()
     }
 
-    if (customHeaders) {
-      Object.assign(mergedHeaders, customHeaders as Record<string, string>)
+    const executeFetch = async () => {
+      const mergedHeaders = buildAuthHeaders(
+        fetchOptions.body ? { 'Content-Type': 'application/json' } : undefined
+      )
+
+      if (idempotencyKey) {
+        mergedHeaders['Idempotency-Key'] = idempotencyKey
+      }
+
+      if (customHeaders) {
+        Object.assign(mergedHeaders, customHeaders as Record<string, string>)
+      }
+
+      return fetch(url, {
+        ...fetchOptions,
+        credentials: 'include',
+        headers: mergedHeaders,
+      })
     }
 
-    return fetch(url, {
-      ...fetchOptions,
-      credentials: 'include',
-      headers: mergedHeaders,
-    })
-  }
+    let response = await executeFetch()
 
-  let response = await executeFetch()
-
-  if (response.status === 401 && !isAuthLifecyclePath(path)) {
-    const refreshed = await refreshAuthSession()
-    if (refreshed?.token) {
-      response = await executeFetch()
+    if (response.status === 401 && !isAuthLifecyclePath(path)) {
+      const refreshed = await refreshAuthSession()
+      if (refreshed?.token) {
+        response = await executeFetch()
+      }
     }
+
+    if (response.status === 204) {
+      return undefined as T
+    }
+
+    const contentType = response.headers.get('content-type') || ''
+    const isJson = contentType.includes('json')
+    const payload = isJson ? await response.json().catch(() => null) : null
+
+    if (!response.ok) {
+      const message =
+        (typeof payload?.detail === 'string' && payload.detail) ||
+        (typeof payload?.error?.message === 'string' && payload.error.message) ||
+        (typeof payload?.message === 'string' && payload.message) ||
+        `Error HTTP ${response.status}`
+      const code =
+        (typeof payload?.errorCode === 'string' && payload.errorCode) ||
+        (typeof payload?.error?.code === 'string' && payload.error.code) ||
+        undefined
+      const fieldErrors =
+        payload?.errors && typeof payload.errors === 'object'
+          ? (payload.errors as Record<string, string[]>)
+          : undefined
+      throw new ApiRequestError(message, response.status, code, fieldErrors)
+    }
+
+    return payload as T
+  } finally {
+    finishLoader?.()
   }
-
-  if (response.status === 204) {
-    return undefined as T
-  }
-
-  const contentType = response.headers.get('content-type') || ''
-  const isJson = contentType.includes('json')
-  const payload = isJson ? await response.json().catch(() => null) : null
-
-  if (!response.ok) {
-    const message =
-      (typeof payload?.detail === 'string' && payload.detail) ||
-      (typeof payload?.error?.message === 'string' && payload.error.message) ||
-      (typeof payload?.message === 'string' && payload.message) ||
-      `Error HTTP ${response.status}`
-    const code =
-      (typeof payload?.errorCode === 'string' && payload.errorCode) ||
-      (typeof payload?.error?.code === 'string' && payload.error.code) ||
-      undefined
-    const fieldErrors =
-      payload?.errors && typeof payload.errors === 'object'
-        ? (payload.errors as Record<string, string[]>)
-        : undefined
-    throw new ApiRequestError(message, response.status, code, fieldErrors)
-  }
-
-  return payload as T
 }

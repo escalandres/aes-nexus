@@ -1100,11 +1100,13 @@ export class AuthRepository {
     const generalSettings = {
       setupCompleted: true,
       workspaceName: input.workspaceName,
+      companyDisplayName: input.workspaceName,
       slug: baseSlug,
       description: input.description,
       mainCountry: input.mainCountry,
       reportingCurrency: input.reportingCurrency,
       primaryEmail: input.primaryEmail,
+      supportEmail: input.primaryEmail,
       phone: input.phone,
       website: input.website,
       avatarColor: '#456a61',
@@ -1114,7 +1116,9 @@ export class AuthRepository {
       legalName: input.legalName,
       tradeName: input.workspaceName,
       rfc: input.rfc,
+      taxId: input.rfc,
       taxRegime: input.taxRegime,
+      fiscalRegime: input.taxRegime,
       legalRep: input.legalRep,
       fiscalStreet: input.fiscalStreet,
       fiscalColony: input.fiscalColony,
@@ -1122,6 +1126,9 @@ export class AuthRepository {
       fiscalCity: input.fiscalCity,
       fiscalState: input.fiscalState,
       fiscalCountry: input.fiscalCountry,
+      country: input.fiscalCountry,
+      currency: input.reportingCurrency,
+      timezone: input.timezone,
       certificateStatus: 'none',
       logoDataUrl: input.logoDataUrl || '',
       logoFileName: input.logoFileName || '',
@@ -1295,7 +1302,7 @@ export class AuthRepository {
 
   async getOrganizationsSetupMap(orgIds: string[]): Promise<Record<string, boolean>> {
     const out: Record<string, boolean> = {}
-    for (const id of orgIds) out[id] = true
+    for (const id of orgIds) out[id] = false
     if (orgIds.length === 0) return out
 
     if (isPostgresEnabled()) {
@@ -1311,8 +1318,8 @@ export class AuthRepository {
         [orgIds]
       )
       for (const row of res.rows) {
-        if (row.general_settings && row.general_settings.setupCompleted === false) {
-          out[row.organization_id] = false
+        if (row.general_settings && row.general_settings.setupCompleted === true) {
+          out[row.organization_id] = true
         }
       }
       return out
@@ -1321,8 +1328,8 @@ export class AuthRepository {
     const db = readDb()
     for (const ws of db.workspaceSettings) {
       if (orgIds.includes(ws.organizationId) && !ws.deletedAt) {
-        if (ws.generalSettings?.setupCompleted === false) {
-          out[ws.organizationId] = false
+        if (ws.generalSettings?.setupCompleted === true) {
+          out[ws.organizationId] = true
         }
       }
     }

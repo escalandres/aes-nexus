@@ -174,18 +174,27 @@ export class AuthService {
 
   private async findUserCredentialInOrgs(user: CoreUserRecord, orgHintIds: string[] = []) {
     const candidateOrgIds = Array.from(
-      new Set([...user.organizationIds, ...orgHintIds].filter(Boolean))
+      new Set([...orgHintIds, ...user.organizationIds].filter(Boolean))
     )
+    let pendingMatch: { organizationId: string; credential: StoredMfaCredential } | null = null
+
     for (const orgId of candidateOrgIds) {
       const cred = await this.authRepo.getUserMfaCredential(orgId, user.id)
+      if (!cred) continue
       if (
-        cred &&
-        (hasTotpVerified(cred) ||
-          (cred.fido2Credentials && cred.fido2Credentials.length > 0) ||
-          (cred.recoveryHashes && cred.recoveryHashes.length > 0))
+        hasTotpVerified(cred) ||
+        (cred.fido2Credentials && cred.fido2Credentials.length > 0) ||
+        (cred.recoveryHashes && cred.recoveryHashes.length > 0)
       ) {
         return { organizationId: orgId, credential: cred }
       }
+      if (!pendingMatch && (cred.encryptedSecret || cred.pendingWebAuthnChallenge)) {
+        pendingMatch = { organizationId: orgId, credential: cred }
+      }
+    }
+
+    if (pendingMatch) {
+      return pendingMatch
     }
     return { organizationId: candidateOrgIds[0] || null, credential: null }
   }

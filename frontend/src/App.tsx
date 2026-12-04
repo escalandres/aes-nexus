@@ -30,6 +30,8 @@ import {
   type AuthSession,
 } from './services/authService'
 import { AccountSetupWizard } from './components/AccountSetupWizard'
+import { BackendRequestLoader } from './components/BackendRequestLoader'
+import { ModulePageSkeleton } from './components/DbSkeletons'
 import { LoginView } from './components/LoginView'
 import CountryDropdown, { countries, findCountry } from './components/CountryDropdown'
 import { CountryFlag } from './components/CountryFlag'
@@ -913,6 +915,9 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
   const [adminSection, setAdminSection] = useState<AdminSectionTab>(() => adminSectionFromPath(window.location.pathname))
   const [selectedSubsidiaryId, setSelectedSubsidiaryId] = useState<string | null>(() =>
     subsidiaryIdFromPath(window.location.pathname)
+  )
+  const [isHydratingWorkspace, setIsHydratingWorkspace] = useState<boolean>(() =>
+    Boolean(authSession.token)
   )
   const skipDataPersistRef = useRef(false)
   const [quotes, setQuotes] = useState<Quote[]>(() =>
@@ -5080,9 +5085,13 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
   }
 
   useEffect(() => {
-    if (!authSession.token) return
+    if (!authSession.token) {
+      setIsHydratingWorkspace(false)
+      return
+    }
     let cancelled = false
-    void hydrateErpWorkspaceFromApi(hydrationContextRef.current)
+    setIsHydratingWorkspace(true)
+    const hydratePromise = hydrateErpWorkspaceFromApi(hydrationContextRef.current)
       .then((hydrated) => {
         if (cancelled) return
         if (hydrated.subsidiaries) setSubsidiaries(hydrated.subsidiaries)
@@ -5171,7 +5180,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
         toast.warning(msg, 'Hidratación de sesión')
       })
 
-    void apiRequest<{
+    const summaryPromise = apiRequest<{
       settings?: {
         generalSettings?: Record<string, unknown>
         organizationSettings?: Record<string, unknown>
@@ -5259,6 +5268,10 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
       .catch(() => {
         // Ignore summary hydration errors gracefully
       })
+
+    void Promise.allSettled([hydratePromise, summaryPromise]).finally(() => {
+      if (!cancelled) setIsHydratingWorkspace(false)
+    })
 
     return () => {
       cancelled = true
@@ -8394,10 +8407,14 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
               onUpdateCategoryThresholds={handleUpdateCategoryThresholds}
               currentUserName={activeSessionProfile.name}
               currentUserId={activeActorUserId}
+              isHydratingWorkspace={isHydratingWorkspace}
               onResetTransactionalData={handleResetTransactionalData}
               onResetAllWorkspaceData={handleResetAllWorkspaceData}
             />
           ) : activePage === 'CRM' ? (
+            isHydratingWorkspace ? (
+              <ModulePageSkeleton variant="crm" title={t('module.crm.title')} tabsCount={7} />
+            ) : (
             <section className="crm-page" aria-labelledby="crm-title">
               <div className="crm-heading"><div><div className="eyebrow"><span className="eyebrow-line" /> AES NEXUS · H2 PILOTO COMERCIAL</div><h1 id="crm-title">{t('module.crm.title')}</h1><p>{t('module.crm.subtitle')}</p></div></div>
               {notice && <div className="notice" role="status">{notice}<button aria-label={t('common.close')} onClick={() => setNotice('')}><X size={15} /></button></div>}
@@ -8847,7 +8864,11 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                 </div>
               )}
             </section>
+            )
           ) : activePage === 'Ventas' ? (
+            isHydratingWorkspace ? (
+              <ModulePageSkeleton variant="sales" title={t('module.sales.title')} tabsCount={6} />
+            ) : (
             <section className="crm-page sales-page" aria-labelledby="sales-title">
               <div className="crm-heading">
                 <div>
@@ -9156,7 +9177,11 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                 />
               )}
             </section>
+            )
           ) : activePage === 'Compras' ? (
+            isHydratingWorkspace ? (
+              <ModulePageSkeleton variant="purchases" title={t('module.purchases.title')} tabsCount={6} />
+            ) : (
             <section className="crm-page sales-page" aria-labelledby="purchases-title">
               <div className="crm-heading">
                 <div>
@@ -9569,7 +9594,11 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                 />
               )}
             </section>
+            )
           ) : activePage === 'Operaciones' ? (
+            isHydratingWorkspace ? (
+              <ModulePageSkeleton variant="operations" title={t('module.operations.title')} tabsCount={5} />
+            ) : (
             <section className="sales-page" aria-labelledby="operations-title">
               <div className="crm-heading">
                 <div>
@@ -9850,7 +9879,11 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                 />
               )}
             </section>
+            )
           ) : activePage === 'Finanzas' ? (
+            isHydratingWorkspace ? (
+              <ModulePageSkeleton variant="finance" title={t('module.finance.title')} tabsCount={5} />
+            ) : (
             <section className="sales-page" aria-labelledby="finance-title">
               <div className="crm-heading">
                 <div>
@@ -10099,7 +10132,11 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                 />
               )}
             </section>
+            )
           ) : activePage === 'Gastos' ? (
+            isHydratingWorkspace ? (
+              <ModulePageSkeleton variant="expenses" title={t('module.expenses.title')} tabsCount={4} />
+            ) : (
             <section className="sales-page" aria-labelledby="expenses-module-title">
               <FinanceCompanyExpenses
                 mode="module"
@@ -10190,7 +10227,11 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                 }}
               />
             </section>
+            )
           ) : activePage === 'Reportes' ? (
+            isHydratingWorkspace ? (
+              <ModulePageSkeleton variant="reports" title="Reportes" tabsCount={6} />
+            ) : (
             <ReportsSection
               activeTab={reportsSection}
               allowedTabs={([
@@ -10252,7 +10293,11 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                 })
               }
             />
+            )
           ) : activePage === 'Administración' ? (
+            isHydratingWorkspace ? (
+              <ModulePageSkeleton variant="admin" title="Administración" tabsCount={6} />
+            ) : (
             <AdministrationSection
               subsidiaries={subsidiaries}
               departments={departments}
@@ -10332,6 +10377,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                 )
               }
             />
+            )
           ) : activePage === 'Centro de ayuda' ? (
             <HelpCenterSection
               activeUserName={activeSessionProfile.name}
@@ -10405,6 +10451,9 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
               }}
             />
           ) : activePage === 'Inicio' ? (
+            isHydratingWorkspace ? (
+              <ModulePageSkeleton variant="dashboard" title="Resumen Ejecutivo" />
+            ) : (
             <ExecutiveDashboard
               orders={orders}
               quotes={quotes}
@@ -10454,6 +10503,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
               }}
               onOpenCreateOpportunity={handleCreate}
             />
+            )
           ) : (
             (() => {
               const detail = moduleDetails[activePage as keyof typeof moduleDetails]
@@ -12234,6 +12284,7 @@ export default function App() {
     <ToastProvider>
       <I18nProvider>
         <AuthGate />
+        <BackendRequestLoader />
       </I18nProvider>
     </ToastProvider>
   )
