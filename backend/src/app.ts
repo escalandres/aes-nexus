@@ -122,7 +122,7 @@ const authRateLimiter = rateLimit({
   standardHeaders: 'draft-8',
   legacyHeaders: false,
   keyGenerator: (req) => `auth:${resolveRateLimitIp(req)}`,
-  skip: (req) => req.method !== 'POST',
+  skip: (req) => req.method !== 'POST' && req.method !== 'PUT',
   handler: (_req, _res, next) => {
     next(
       new AppError(
@@ -164,15 +164,18 @@ function applyCommonApiMiddlewares(router: express.Router) {
 
   router.use(apiRateLimiter)
   const uploadJsonParser = express.json({ limit: '15mb' })
+  const installCompanyJsonParser = express.json({ limit: '4mb' })
   const standardJsonParser = express.json({ limit: '2mb' })
   router.use((req, res, next) => {
+    if (req.path === '/storage/upload' || req.path === '/v1/storage/upload') {
+      uploadJsonParser(req, res, next)
+      return
+    }
     if (
-      req.path === '/storage/upload' ||
-      req.path === '/v1/storage/upload' ||
       req.path === '/auth/install/complete-company' ||
       req.path === '/v1/auth/install/complete-company'
     ) {
-      uploadJsonParser(req, res, next)
+      installCompanyJsonParser(req, res, next)
       return
     }
     standardJsonParser(req, res, next)
@@ -185,8 +188,18 @@ function mountV1Routes(router: express.Router) {
   router.use('/auth/login/mfa', authRateLimiter)
   router.use('/auth/login/fido2/options', authRateLimiter)
   router.use('/auth/login/fido2/verify', authRateLimiter)
+  router.use('/auth/password-reset/request', authRateLimiter)
+  router.use('/auth/password-reset/confirm', authRateLimiter)
+  router.use('/auth/password-reset/mfa', authRateLimiter)
   router.use('/auth/bootstrap-admin', authRateLimiter)
   router.use('/auth/install/start', authRateLimiter)
+  router.use('/auth/install/mfa-setup', authRateLimiter)
+  router.use('/auth/install/verify-mfa', authRateLimiter)
+  router.use('/auth/install/localization', authRateLimiter)
+  router.use('/auth/install/complete-company', authRateLimiter)
+  router.use('/auth/mfa/fido2/register-options', authRateLimiter)
+  router.use('/auth/mfa/fido2/register-verify', authRateLimiter)
+  router.use('/auth/mfa/recovery-codes/regenerate', authRateLimiter)
   router.use('/auth', authRouter)
   router.use('/integrations', integrationsRouter)
   router.use('/crm', crmRouter)

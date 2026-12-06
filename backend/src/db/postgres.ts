@@ -321,6 +321,21 @@ async function runIdempotentSchemaEnhancements(client: PoolClient): Promise<void
 
     CREATE INDEX IF NOT EXISTS idx_obj_attachments_org_created
       ON obj_attachments (organization_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS core_password_reset_tokens (
+      id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      user_id      UUID NOT NULL REFERENCES core_users(id) ON DELETE CASCADE,
+      code_hash    VARCHAR(64) NOT NULL,
+      attempts     INT NOT NULL DEFAULT 0,
+      max_attempts INT NOT NULL DEFAULT 5,
+      expires_at   TIMESTAMPTZ NOT NULL,
+      used_at      TIMESTAMPTZ NULL,
+      created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_core_pw_reset_user_active
+      ON core_password_reset_tokens (user_id, created_at DESC)
+      WHERE used_at IS NULL;
   `)
 
   // Seed default organization & built-in roles idempotently
@@ -348,7 +363,7 @@ async function runIdempotentSchemaEnhancements(client: PoolClient): Promise<void
         Gastos: { 'Resumen y control': 'full', 'Registro y pólizas': 'full', 'Presupuestos y alertas': 'full', 'Gastos recurrentes': 'full' },
         Reportes: { 'Resumen ejecutivo': 'full', 'Estado de Resultados': 'full', 'Finanzas y Tesorería': 'full', 'CxP y Pagos EBP': 'full', 'Ventas y CxC': 'full', 'Compras e Inventario': 'full', 'Nómina y RRHH': 'full' },
         Administración: { Subsidiarias: 'full', Departamentos: 'full', Ubicaciones: 'full', 'Flujos de devoluciones': 'full', Resumen: 'full', 'Historial de Auditoría': 'full' },
-        Configuración: { General: 'full', Organización: 'full', 'Idioma y región': 'full', Usuarios: 'full', 'Roles y permisos': 'full', Seguridad: 'full', Apariencia: 'full', Notificaciones: 'full', 'Umbrales de stock': 'full', Auditoría: 'full', Integraciones: 'full', 'Plan y facturación': 'full' },
+        Configuración: { General: 'full', Organización: 'full', 'Idioma y región': 'full', Monedas: 'full', Usuarios: 'full', 'Roles y permisos': 'full', Seguridad: 'full', Apariencia: 'full', Notificaciones: 'full', 'Umbrales de stock': 'full', Auditoría: 'full', Integraciones: 'full', 'Plan y facturación': 'full' },
       },
     },
     {

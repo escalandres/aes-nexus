@@ -56,7 +56,28 @@ export interface AuthSession {
 
 export interface BootstrapStatusResponse {
   requiresBootstrap: boolean
+  hasAdmin?: boolean
+  hasCompany?: boolean
+  initialSetupCompleted?: boolean
   passcodeRequired: boolean
+  emailResetAvailable?: boolean
+}
+
+export interface PasswordResetRequestResponse {
+  sent: boolean
+  emailConfigured: boolean
+  expiresInMinutes: number
+  message: string
+}
+
+export interface PasswordResetCompleteResponse {
+  ok: boolean
+  message: string
+}
+
+export interface RegenerateRecoveryCodesResponse {
+  recoveryCodes: string[]
+  recoveryCodesRemaining: number
 }
 
 export interface LoginPayload {
@@ -596,6 +617,57 @@ export async function authenticateWithFido2Login(
   return hydrateAuthSession(data)
 }
 
+export async function requestPasswordReset(
+  email: string
+): Promise<PasswordResetRequestResponse> {
+  return fetchAuthJson<PasswordResetRequestResponse>(
+    '/auth/password-reset/request',
+    {
+      method: 'POST',
+      body: JSON.stringify({ email: email.trim() }),
+    },
+    'No fue posible procesar la solicitud de recuperación.'
+  )
+}
+
+export async function confirmPasswordResetWithCode(payload: {
+  email: string
+  code: string
+  newPassword: string
+}): Promise<PasswordResetCompleteResponse> {
+  return fetchAuthJson<PasswordResetCompleteResponse>(
+    '/auth/password-reset/confirm',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        email: payload.email.trim(),
+        code: payload.code.trim(),
+        newPassword: payload.newPassword,
+      }),
+    },
+    'El código de recuperación es inválido o ha expirado.'
+  )
+}
+
+export async function resetPasswordWithMfa(payload: {
+  email: string
+  mfaCode: string
+  newPassword: string
+}): Promise<PasswordResetCompleteResponse> {
+  return fetchAuthJson<PasswordResetCompleteResponse>(
+    '/auth/password-reset/mfa',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        email: payload.email.trim(),
+        mfaCode: payload.mfaCode.trim(),
+        newPassword: payload.newPassword,
+      }),
+    },
+    'No fue posible validar el código 2FA para restablecer la contraseña.'
+  )
+}
+
 export async function bootstrapInitialAdmin(
   payload: BootstrapAdminPayload
 ): Promise<AuthSession> {
@@ -748,6 +820,24 @@ export async function deleteFido2Credential(
     `/auth/mfa/fido2/${encodeURIComponent(credentialId)}`,
     { method: 'DELETE' },
     'No fue posible revocar la llave de seguridad FIDO2.',
+    { requireAuth: true, sessionOverride }
+  )
+}
+
+export async function regenerateRecoveryCodes(
+  payload: { currentPassword?: string; totpCode?: string },
+  sessionOverride?: AuthSession | null
+): Promise<RegenerateRecoveryCodesResponse> {
+  return fetchAuthJson<RegenerateRecoveryCodesResponse>(
+    '/auth/mfa/recovery-codes/regenerate',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        ...(payload.currentPassword ? { currentPassword: payload.currentPassword } : {}),
+        ...(payload.totpCode?.trim() ? { totpCode: payload.totpCode.trim() } : {}),
+      }),
+    },
+    'No fue posible regenerar los códigos de respaldo.',
     { requireAuth: true, sessionOverride }
   )
 }

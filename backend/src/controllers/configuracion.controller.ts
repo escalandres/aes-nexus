@@ -25,6 +25,10 @@ const updateUserSchema = z.object({
   status: z.enum(['active', 'suspended']).optional(),
 })
 
+const resetUserTwoFactorSchema = z.object({
+  adminPassword: z.string().min(1).max(128),
+})
+
 const defaultNewUserRoleSchema = z.object({
   roleId: z.string().trim().min(1).max(80),
 })
@@ -142,11 +146,41 @@ const addTicketNoteSchema = z.object({
   message: z.string().trim().min(2).max(2000),
 })
 
+const operatingCurrencyItemSchema = z.object({
+  code: z
+    .string()
+    .trim()
+    .toUpperCase()
+    .regex(/^[A-Z]{3}$/, 'El código de moneda debe seguir el formato ISO-4217 de 3 letras (ej. USD, EUR, GBP).'),
+  name: z.string().trim().min(2).max(80),
+  symbol: z.string().trim().min(1).max(8),
+  rateToMxn: z.number().finite().positive().max(1_000_000),
+  decimals: z.union([z.literal(0), z.literal(2), z.literal(4)]).default(2),
+  enabled: z.boolean(),
+  isCustom: z.boolean().optional(),
+  notes: z.string().trim().max(240).optional(),
+})
+
+const updateOperatingCurrenciesSchema = z.object({
+  allowMultiCurrency: z.boolean().optional(),
+  autoConvertReports: z.boolean().optional(),
+  currencies: z.array(operatingCurrencyItemSchema).min(1).max(50),
+})
+
 export class ConfiguracionController {
   private readonly service = new ConfiguracionService()
 
   getSummary = async (req: Request, res: Response): Promise<void> => {
     res.json(await this.service.getAllSettings(req.tenantContext!))
+  }
+
+  getOperatingCurrencies = async (req: Request, res: Response): Promise<void> => {
+    res.json(await this.service.getOperatingCurrencies(req.tenantContext!))
+  }
+
+  updateOperatingCurrencies = async (req: Request, res: Response): Promise<void> => {
+    const body = updateOperatingCurrenciesSchema.parse(req.body)
+    res.json(await this.service.updateOperatingCurrencies(req.tenantContext!, body))
   }
 
   getSectionHandler =
@@ -201,6 +235,17 @@ export class ConfiguracionController {
   updateUser = async (req: Request, res: Response): Promise<void> => {
     const body = updateUserSchema.parse(req.body)
     res.json(await this.service.updateUser(req.tenantContext!, String(req.params.id), body))
+  }
+
+  resetUserTwoFactor = async (req: Request, res: Response): Promise<void> => {
+    const body = resetUserTwoFactorSchema.parse(req.body)
+    res.json(
+      await this.service.resetUserTwoFactor(
+        req.tenantContext!,
+        String(req.params.id),
+        body.adminPassword
+      )
+    )
   }
 
   updateDefaultNewUserRole = async (req: Request, res: Response): Promise<void> => {

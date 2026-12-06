@@ -32,6 +32,7 @@ export interface PublicWorkspaceUser {
   fullName: string
   avatarInitials: string
   status: 'active' | 'suspended'
+  mfaEnrolled: boolean
   role: string
   roles: string[]
   externalId: string | null
@@ -99,6 +100,7 @@ interface PgUserJoinRow extends QueryResultRow {
   full_name: string
   avatar_initials: string
   status: 'active' | 'suspended'
+  mfa_enrolled: boolean | null
   primary_role_id: string
   role_ids: string[] | null
   external_id: string | null
@@ -220,7 +222,7 @@ function createDefaultWorkspaceSettings(organizationId: string, now = new Date()
 
 function sanitizeSecuritySettings(raw: Record<string, unknown> | null | undefined): Record<string, unknown> {
   if (!raw || typeof raw !== 'object') return {}
-  const { _mfaCredentials: _ignored, ...rest } = raw
+  const { _mfaCredentials: _ignored, _passwordResetTokens: _ignoredReset, ...rest } = raw
   return rest
 }
 
@@ -407,6 +409,7 @@ function toPublicUser(u: CoreUserRecord, orgId: string): PublicWorkspaceUser {
     fullName: u.fullName,
     avatarInitials: u.avatarInitials,
     status: u.status,
+    mfaEnrolled: Boolean(u.mfaEnrolled),
     role: roles[0] || 'Operaciones',
     roles,
     externalId: u.externalId,
@@ -531,6 +534,43 @@ export class ConfiguracionRepository {
     return updated
   }
 
+  async getOrganizationReportingCurrency(organizationId: string): Promise<string> {
+    if (isPostgresEnabled()) {
+      const res = await queryPg<{ reporting_currency: string | null }>(
+        `SELECT reporting_currency FROM core_organizations WHERE id = $1 LIMIT 1`,
+        [organizationId]
+      )
+      const code = String(res.rows[0]?.reporting_currency || 'MXN').trim().toUpperCase()
+      return /^[A-Z]{3}$/.test(code) ? code : 'MXN'
+    }
+    const db = readDb()
+    const org = db.organizations.find((o) => o.id === organizationId)
+    const code = String(org?.reportingCurrency || 'MXN').trim().toUpperCase()
+    return /^[A-Z]{3}$/.test(code) ? code : 'MXN'
+  }
+
+  async syncOrganizationReportingCurrency(organizationId: string, reportingCurrency: string): Promise<void> {
+    const clean = reportingCurrency.trim().toUpperCase()
+    if (!/^[A-Z]{3}$/.test(clean)) return
+    if (isPostgresEnabled()) {
+      await queryPg(
+        `UPDATE core_organizations SET reporting_currency = $2, updated_at = NOW() WHERE id = $1`,
+        [organizationId, clean]
+      )
+      return
+    }
+    const db = readDb()
+    const idx = db.organizations.findIndex((o) => o.id === organizationId)
+    if (idx !== -1) {
+      db.organizations[idx] = {
+        ...db.organizations[idx],
+        reportingCurrency: clean,
+        updatedAt: new Date().toISOString(),
+      }
+      persistDb(db)
+    }
+  }
+
   // --------------------------------------------------------------------------
   // Workspace Users (scoped strictly by organizationId, NEVER exposing passwordHash)
   // --------------------------------------------------------------------------
@@ -539,7 +579,7 @@ export class ConfiguracionRepository {
       const res = await queryPg<PgUserJoinRow>(
         `
           SELECT u.id, u.email, u.full_name, u.avatar_initials, m.status,
-                 m.primary_role_id, m.role_ids,
+                 u.mfa_enrolled, m.primary_role_id, m.role_ids,
                  u.external_id, u.external_source, u.external_synced_at,
                  u.created_at, u.updated_at
           FROM core_users u
@@ -558,6 +598,7 @@ export class ConfiguracionRepository {
           fullName: r.full_name,
           avatarInitials: r.avatar_initials,
           status: r.status,
+          mfaEnrolled: Boolean(r.mfa_enrolled),
           role: r.primary_role_id,
           roles,
           externalId: r.external_id,

@@ -40,9 +40,36 @@ const PUBLIC_V1_ENDPOINTS = new Set<string>([
   'POST /auth/login/mfa',
   'POST /auth/login/fido2/options',
   'POST /auth/login/fido2/verify',
+  'POST /auth/password-reset/request',
+  'POST /auth/password-reset/confirm',
+  'POST /auth/password-reset/mfa',
   'POST /auth/refresh',
   'POST /auth/logout',
 ])
+
+const PRE_MFA_ALLOWED_V1_ENDPOINTS = new Set<string>([
+  'GET /auth/me',
+  'POST /auth/logout',
+  'POST /auth/refresh',
+  'GET /auth/mfa/status',
+  'POST /auth/install/mfa-setup',
+  'POST /auth/install/verify-mfa',
+  'POST /auth/mfa/fido2/register-options',
+  'POST /auth/mfa/fido2/register-verify',
+])
+
+const PRE_SETUP_ALLOWED_V1_ENDPOINTS = new Set<string>([
+  ...PRE_MFA_ALLOWED_V1_ENDPOINTS,
+  'PUT /auth/install/localization',
+  'POST /auth/install/complete-company',
+])
+
+function normalizeEndpointRoute(req: Request): string {
+  const full = `${req.baseUrl || ''}${req.path || ''}`.replace(/\/+$/, '') || '/'
+  const stripped =
+    full.replace(/^\/(?:api\/)?v1(?=\/|$)/, '').replace(/^\/api(?=\/|$)/, '') || '/'
+  return `${req.method.toUpperCase()} ${stripped}`
+}
 
 const authRepo = new AuthRepository()
 const apiKeyRateWindows = new Map<string, number[]>()
@@ -309,6 +336,15 @@ export async function authenticateJwtAndTenantMiddleware(
 
     // 1) External Integration API Keys (nexus_live_ / nexus_sbx_) scoped to X-Organization-Id
     if (token.startsWith('nexus_live_') || token.startsWith('nexus_sbx_')) {
+      const setupMap = await authRepo.getOrganizationsSetupMap([orgId])
+      if (setupMap[orgId] !== true) {
+        throw new AppError(
+          403,
+          'INVALID_STATE_TRANSITION',
+          'La empresa aún no ha completado su constitución inicial.'
+        )
+      }
+
       const keyHash = hashSecretSha256(token)
       const keyRec = await authRepo.findActiveApiKeyByHash(orgId, keyHash)
       if (!keyRec) {
@@ -388,6 +424,24 @@ export async function authenticateJwtAndTenantMiddleware(
         403,
         'TENANT_MISMATCH',
         'El token JWT no autoriza el acceso a la organización solicitada.'
+      )
+    }
+
+    const normalizedRoute = normalizeEndpointRoute(req)
+    if (!user.mfaEnrolled && !PRE_MFA_ALLOWED_V1_ENDPOINTS.has(normalizedRoute)) {
+      throw new AppError(
+        403,
+        'INVALID_STATE_TRANSITION',
+        'Debes vincular y verificar tu autenticación en dos pasos (2FA) antes de acceder a este recurso.'
+      )
+    }
+
+    const setupMap = await authRepo.getOrganizationsSetupMap([orgId])
+    if (setupMap[orgId] !== true && !PRE_SETUP_ALLOWED_V1_ENDPOINTS.has(normalizedRoute)) {
+      throw new AppError(
+        403,
+        'INVALID_STATE_TRANSITION',
+        'Debes completar la constitución inicial de la empresa antes de acceder a este módulo.'
       )
     }
 

@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Building2,
+  CheckCircle2,
   Eye,
   EyeOff,
   Fingerprint,
@@ -17,9 +18,12 @@ import {
 import { AccountSetupWizard } from './AccountSetupWizard'
 import {
   authenticateWithFido2Login,
+  confirmPasswordResetWithCode,
   fetchBootstrapStatus,
   isFido2SupportedInBrowser,
   loginWithPassword,
+  requestPasswordReset,
+  resetPasswordWithMfa,
   verifyLoginMfa,
   type AuthSession,
   type BootstrapStatusResponse,
@@ -42,6 +46,19 @@ export function LoginView({ onAuthenticated, redirectedFromPath }: LoginViewProp
   const [showPassword, setShowPassword] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [errorMessage, setErrorMessage] = useState('')
+  const [loginSuccessBanner, setLoginSuccessBanner] = useState('')
+
+  // Password recovery state
+  const [recoveryOpen, setRecoveryOpen] = useState(false)
+  const [recoveryTab, setRecoveryTab] = useState<'email' | 'mfa'>('email')
+  const [recoveryEmail, setRecoveryEmail] = useState('')
+  const [emailStep, setEmailStep] = useState<'request' | 'confirm'>('request')
+  const [emailCode, setEmailCode] = useState('')
+  const [mfaRecoveryCode, setMfaRecoveryCode] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+  const [confirmNewPassword, setConfirmNewPassword] = useState('')
+  const [showNewPassword, setShowNewPassword] = useState(false)
+  const [recoveryInfoMessage, setRecoveryInfoMessage] = useState('')
 
   // 2FA challenge state during login
   const [mfaChallenge, setMfaChallenge] = useState<{
@@ -70,7 +87,13 @@ export function LoginView({ onAuthenticated, redirectedFromPath }: LoginViewProp
         }
       } catch (err) {
         if (!cancelled) {
-          setBootstrapStatus({ requiresBootstrap: false, passcodeRequired: false })
+          setBootstrapStatus({
+            requiresBootstrap: false,
+            hasAdmin: true,
+            hasCompany: true,
+            initialSetupCompleted: true,
+            passcodeRequired: false,
+          })
           setStatusError(
             err instanceof Error
               ? err.message
@@ -90,9 +113,28 @@ export function LoginView({ onAuthenticated, redirectedFromPath }: LoginViewProp
   }, [])
 
   const isBootstrapMode = Boolean(bootstrapStatus?.requiresBootstrap)
+  const hasAdmin =
+    typeof bootstrapStatus?.hasAdmin === 'boolean'
+      ? bootstrapStatus.hasAdmin
+      : !isBootstrapMode
+  const hasCompany =
+    typeof bootstrapStatus?.hasCompany === 'boolean'
+      ? bootstrapStatus.hasCompany
+      : !isBootstrapMode
+  const initialSetupCompleted =
+    typeof bootstrapStatus?.initialSetupCompleted === 'boolean'
+      ? bootstrapStatus.initialSetupCompleted
+      : hasAdmin && hasCompany
+  const canOpenFirstInstall = Boolean(
+    bootstrapStatus && !isCheckingStatus && !hasAdmin && !initialSetupCompleted
+  )
+  const needsCompanyFinishNotice = Boolean(
+    bootstrapStatus && !isCheckingStatus && hasAdmin && !initialSetupCompleted
+  )
   const passcodeRequired = Boolean(bootstrapStatus?.passcodeRequired)
+  const emailResetAvailable = bootstrapStatus?.emailResetAvailable !== false
 
-  if (!isCheckingStatus && (isBootstrapMode || installMode)) {
+  if (!isCheckingStatus && (isBootstrapMode || (installMode && canOpenFirstInstall))) {
     return (
       <AccountSetupWizard
         passcodeRequired={passcodeRequired}
@@ -104,6 +146,39 @@ export function LoginView({ onAuthenticated, redirectedFromPath }: LoginViewProp
         onCompleted={onAuthenticated}
       />
     )
+  }
+
+  const openPasswordRecovery = () => {
+    setErrorMessage('')
+    setLoginSuccessBanner('')
+    setRecoveryInfoMessage('')
+    setRecoveryEmail(email.trim())
+    setRecoveryTab(emailResetAvailable ? 'email' : 'mfa')
+    setEmailStep('request')
+    setEmailCode('')
+    setMfaRecoveryCode('')
+    setNewPassword('')
+    setConfirmNewPassword('')
+    setShowNewPassword(false)
+    setRecoveryOpen(true)
+  }
+
+  const closePasswordRecovery = (prefillEmail?: string, successMessage?: string) => {
+    setRecoveryOpen(false)
+    setErrorMessage('')
+    setRecoveryInfoMessage('')
+    setEmailCode('')
+    setMfaRecoveryCode('')
+    setNewPassword('')
+    setConfirmNewPassword('')
+    setShowNewPassword(false)
+    if (prefillEmail) {
+      setEmail(prefillEmail)
+      setPassword('')
+    }
+    if (successMessage) {
+      setLoginSuccessBanner(successMessage)
+    }
   }
 
   const handlePasswordSubmit = async (event: FormEvent<HTMLFormElement>) => {
@@ -118,6 +193,7 @@ export function LoginView({ onAuthenticated, redirectedFromPath }: LoginViewProp
 
     setIsSubmitting(true)
     setErrorMessage('')
+    setLoginSuccessBanner('')
 
     try {
       const result = await loginWithPassword({
@@ -201,6 +277,122 @@ export function LoginView({ onAuthenticated, redirectedFromPath }: LoginViewProp
     }
   }
 
+  const handleRequestEmailCode = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (isSubmitting) return
+
+    const trimmedEmail = recoveryEmail.trim()
+    if (!trimmedEmail || !trimmedEmail.includes('@')) {
+      setErrorMessage('Ingresa un correo electrónico válido para continuar.')
+      return
+    }
+
+    setIsSubmitting(true)
+    setErrorMessage('')
+    setRecoveryInfoMessage('')
+    try {
+      const res = await requestPasswordReset(trimmedEmail)
+      setRecoveryInfoMessage(res.message)
+      if (res.emailConfigured) {
+        setEmailStep('confirm')
+      }
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error
+          ? err.message
+          : 'No fue posible solicitar el código de recuperación.'
+      )
+    } finally {
+      setIsSubmitting(false)
+    }
+  }
+
+  const handleConfirmEmailReset = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (isSubmitting) return
+
+    const trimmedEmail = recoveryEmail.trim()
+    const cleanCode = emailCode.trim()
+    if (!trimmedEmail || !trimmedEmail.includes('@')) {
+      setErrorMessage('Ingresa el correo electrónico de tu cuenta.')
+      return
+    }
+    if (cleanCode.replace(/[^a-zA-Z0-9]/g, '').length < 6) {
+      setErrorMessage('Ingresa el código de verificación enviado a tu correo.')
+      return
+    }
+    if (newPassword.length < 8) {
+      setErrorMessage('La nueva contraseña debe tener al menos 8 caracteres.')
+      return
+    }
+    if (newPassword !== confirmNewPassword) {
+      setErrorMessage('Las contraseñas nuevas no coinciden.')
+      return
+    }
+
+    setIsSubmitting(true)
+    setErrorMessage('')
+    try {
+      const res = await confirmPasswordResetWithCode({
+        email: trimmedEmail,
+        code: cleanCode,
+        newPassword,
+      })
+      closePasswordRecovery(trimmedEmail, res.message)
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error
+          ? err.message
+          : 'El código ingresado es inválido o expiró.'
+      )
+    } finally {
+      setIsSubmitting(false)
+    }
+  }
+
+  const handleMfaPasswordReset = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (isSubmitting) return
+
+    const trimmedEmail = recoveryEmail.trim()
+    const cleanCode = mfaRecoveryCode.trim()
+    if (!trimmedEmail || !trimmedEmail.includes('@')) {
+      setErrorMessage('Ingresa el correo electrónico de tu cuenta.')
+      return
+    }
+    if (cleanCode.replace(/[^a-zA-Z0-9]/g, '').length < 6) {
+      setErrorMessage('Ingresa tu código TOTP de 6 dígitos o un código de respaldo.')
+      return
+    }
+    if (newPassword.length < 8) {
+      setErrorMessage('La nueva contraseña debe tener al menos 8 caracteres.')
+      return
+    }
+    if (newPassword !== confirmNewPassword) {
+      setErrorMessage('Las contraseñas nuevas no coinciden.')
+      return
+    }
+
+    setIsSubmitting(true)
+    setErrorMessage('')
+    try {
+      const res = await resetPasswordWithMfa({
+        email: trimmedEmail,
+        mfaCode: cleanCode,
+        newPassword,
+      })
+      closePasswordRecovery(trimmedEmail, res.message)
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error
+          ? err.message
+          : 'No fue posible validar el código 2FA para actualizar la contraseña.'
+      )
+    } finally {
+      setIsSubmitting(false)
+    }
+  }
+
   return (
     <div className="login-page">
       <div className="login-shell">
@@ -220,10 +412,16 @@ export function LoginView({ onAuthenticated, redirectedFromPath }: LoginViewProp
               <span className="eyebrow-line" />
               {mfaChallenge
                 ? 'VERIFICACIÓN EN DOS PASOS (2FA)'
+                : recoveryOpen
+                ? 'RECUPERACIÓN DE ACCESO'
                 : 'ACCESO CORPORATIVO AUTORIZADO'}
             </div>
             <h1 id="login-heading">
-              {mfaChallenge ? 'Confirmar identidad 2FA' : 'Iniciar sesión'}
+              {mfaChallenge
+                ? 'Confirmar identidad 2FA'
+                : recoveryOpen
+                ? 'Restablecer contraseña'
+                : 'Iniciar sesión'}
             </h1>
             <p>
               {mfaChallenge
@@ -232,16 +430,41 @@ export function LoginView({ onAuthenticated, redirectedFromPath }: LoginViewProp
                   : mfaChallenge.mfaMethods.totp
                   ? `Ingresa el código temporal de 6 dígitos de tu aplicación autenticadora o un código de respaldo para ${mfaChallenge.email}.`
                   : `Ingresa uno de tus códigos de respaldo de un solo uso para ${mfaChallenge.email}.`
+                : recoveryOpen
+                ? recoveryTab === 'email'
+                  ? emailStep === 'request'
+                    ? 'Solicita un código temporal de un solo uso a tu correo corporativo para definir una nueva contraseña.'
+                    : 'Ingresa el código de verificación recibido en tu correo y define tu nueva contraseña de acceso.'
+                  : 'Valida tu identidad con tu aplicación autenticadora (TOTP) o un código de respaldo para restablecer tu contraseña al instante.'
                 : 'Ingresa tus credenciales asignadas para acceder al panel operativo de AES Nexus.'}
             </p>
           </div>
 
-          {redirectedFromPath && redirectedFromPath !== '/' && !errorMessage && !mfaChallenge && (
+          {redirectedFromPath &&
+            redirectedFromPath !== '/' &&
+            !errorMessage &&
+            !mfaChallenge &&
+            !recoveryOpen &&
+            !loginSuccessBanner && (
+              <div className="login-info-banner" role="status">
+                <LockKeyhole size={15} />
+                <span>
+                  Inicia sesión para continuar hacia <strong>{redirectedFromPath}</strong>.
+                </span>
+              </div>
+            )}
+
+          {loginSuccessBanner && !recoveryOpen && !mfaChallenge && (
+            <div className="login-info-banner login-success-banner" role="status">
+              <CheckCircle2 size={15} />
+              <span>{loginSuccessBanner}</span>
+            </div>
+          )}
+
+          {recoveryOpen && recoveryInfoMessage && (
             <div className="login-info-banner" role="status">
-              <LockKeyhole size={15} />
-              <span>
-                Inicia sesión para continuar hacia <strong>{redirectedFromPath}</strong>.
-              </span>
+              <CheckCircle2 size={15} />
+              <span>{recoveryInfoMessage}</span>
             </div>
           )}
 
@@ -388,6 +611,11 @@ export function LoginView({ onAuthenticated, redirectedFromPath }: LoginViewProp
                 </form>
               )}
 
+              <p className="login-mfa-help-note">
+                Si perdiste tu autenticador y tus códigos de respaldo, solicita a un Administrador
+                restablecer tu 2FA desde <strong>Configuración → Usuarios</strong>.
+              </p>
+
               <button
                 type="button"
                 className="button button-secondary login-install-trigger-btn"
@@ -400,6 +628,303 @@ export function LoginView({ onAuthenticated, redirectedFromPath }: LoginViewProp
               >
                 <ArrowLeft size={14} />
                 <span>Cambiar cuenta o contraseña</span>
+              </button>
+            </div>
+          ) : recoveryOpen ? (
+            <div className="login-form">
+              <div className="login-recovery-tabs" role="tablist" aria-label="Método de recuperación">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={recoveryTab === 'email'}
+                  className={`login-recovery-tab ${recoveryTab === 'email' ? 'is-active' : ''}`}
+                  onClick={() => {
+                    setErrorMessage('')
+                    setRecoveryTab('email')
+                  }}
+                  disabled={isSubmitting}
+                >
+                  <Mail size={14} />
+                  <span>Código por correo</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={recoveryTab === 'mfa'}
+                  className={`login-recovery-tab ${recoveryTab === 'mfa' ? 'is-active' : ''}`}
+                  onClick={() => {
+                    setErrorMessage('')
+                    setRecoveryTab('mfa')
+                  }}
+                  disabled={isSubmitting}
+                >
+                  <ShieldCheck size={14} />
+                  <span>App 2FA / Respaldo</span>
+                </button>
+              </div>
+
+              {recoveryTab === 'email' ? (
+                emailStep === 'request' ? (
+                  <form className="login-form" onSubmit={handleRequestEmailCode} noValidate>
+                    {!emailResetAvailable && (
+                      <div className="login-info-banner" role="status">
+                        <AlertCircle size={15} />
+                        <span>
+                          El envío automático por correo (Resend) aún no está configurado en el servidor. Puedes usar la pestaña{' '}
+                          <strong>App 2FA / Respaldo</strong> para restablecer tu clave ahora mismo.
+                        </span>
+                      </div>
+                    )}
+
+                    <label className="login-field">
+                      <span>Correo electrónico de la cuenta</span>
+                      <div className="login-input-wrap">
+                        <Mail size={15} className="login-input-icon" aria-hidden="true" />
+                        <input
+                          type="email"
+                          name="recoveryEmail"
+                          autoComplete="email"
+                          placeholder="nombre@empresa.com"
+                          value={recoveryEmail}
+                          onChange={(e) => setRecoveryEmail(e.target.value)}
+                          required
+                          disabled={isSubmitting}
+                          autoFocus
+                        />
+                      </div>
+                    </label>
+
+                    <button
+                      type="submit"
+                      className="button button-primary login-submit-btn"
+                      disabled={isSubmitting}
+                    >
+                      <span>
+                        {isSubmitting ? 'Enviando código...' : 'Enviar código de recuperación'}
+                      </span>
+                      <ArrowRight size={15} />
+                    </button>
+
+                    <div className="login-recovery-secondary-row">
+                      <button
+                        type="button"
+                        className="login-forgot-btn"
+                        onClick={() => {
+                          setErrorMessage('')
+                          setEmailStep('confirm')
+                        }}
+                        disabled={isSubmitting}
+                      >
+                        Ya tengo un código de verificación
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <form className="login-form" onSubmit={handleConfirmEmailReset} noValidate>
+                    <label className="login-field">
+                      <span>Correo electrónico</span>
+                      <div className="login-input-wrap">
+                        <Mail size={15} className="login-input-icon" aria-hidden="true" />
+                        <input
+                          type="email"
+                          name="recoveryEmailConfirm"
+                          autoComplete="email"
+                          placeholder="nombre@empresa.com"
+                          value={recoveryEmail}
+                          onChange={(e) => setRecoveryEmail(e.target.value)}
+                          required
+                          disabled={isSubmitting}
+                        />
+                      </div>
+                    </label>
+
+                    <label className="login-field">
+                      <span>Código enviado por correo</span>
+                      <div className="login-input-wrap">
+                        <ShieldCheck size={15} className="login-input-icon" aria-hidden="true" />
+                        <input
+                          type="text"
+                          name="emailCode"
+                          autoComplete="one-time-code"
+                          placeholder="Ej. ABCD-EFGH"
+                          value={emailCode}
+                          onChange={(e) => setEmailCode(e.target.value.toUpperCase())}
+                          required
+                          disabled={isSubmitting}
+                          autoFocus
+                        />
+                      </div>
+                    </label>
+
+                    <label className="login-field">
+                      <span>Nueva contraseña (mín. 8 caracteres)</span>
+                      <div className="login-input-wrap">
+                        <KeyRound size={15} className="login-input-icon" aria-hidden="true" />
+                        <input
+                          type={showNewPassword ? 'text' : 'password'}
+                          name="newPasswordEmail"
+                          autoComplete="new-password"
+                          placeholder="Ingresa la nueva contraseña"
+                          value={newPassword}
+                          onChange={(e) => setNewPassword(e.target.value)}
+                          required
+                          disabled={isSubmitting}
+                        />
+                        <button
+                          type="button"
+                          className="login-visibility-btn"
+                          onClick={() => setShowNewPassword((prev) => !prev)}
+                          aria-label={showNewPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                          tabIndex={-1}
+                        >
+                          {showNewPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+                        </button>
+                      </div>
+                    </label>
+
+                    <label className="login-field">
+                      <span>Confirmar nueva contraseña</span>
+                      <div className="login-input-wrap">
+                        <KeyRound size={15} className="login-input-icon" aria-hidden="true" />
+                        <input
+                          type={showNewPassword ? 'text' : 'password'}
+                          name="confirmNewPasswordEmail"
+                          autoComplete="new-password"
+                          placeholder="Repite la nueva contraseña"
+                          value={confirmNewPassword}
+                          onChange={(e) => setConfirmNewPassword(e.target.value)}
+                          required
+                          disabled={isSubmitting}
+                        />
+                      </div>
+                    </label>
+
+                    <button
+                      type="submit"
+                      className="button button-primary login-submit-btn"
+                      disabled={isSubmitting}
+                    >
+                      <span>{isSubmitting ? 'Actualizando clave...' : 'Actualizar contraseña'}</span>
+                      <ArrowRight size={15} />
+                    </button>
+
+                    <div className="login-recovery-secondary-row">
+                      <button
+                        type="button"
+                        className="login-forgot-btn"
+                        onClick={() => {
+                          setErrorMessage('')
+                          setRecoveryInfoMessage('')
+                          setEmailStep('request')
+                        }}
+                        disabled={isSubmitting}
+                      >
+                        Solicitar un nuevo código por correo
+                      </button>
+                    </div>
+                  </form>
+                )
+              ) : (
+                <form className="login-form" onSubmit={handleMfaPasswordReset} noValidate>
+                  <label className="login-field">
+                    <span>Correo electrónico</span>
+                    <div className="login-input-wrap">
+                      <Mail size={15} className="login-input-icon" aria-hidden="true" />
+                      <input
+                        type="email"
+                        name="recoveryEmailMfa"
+                        autoComplete="email"
+                        placeholder="nombre@empresa.com"
+                        value={recoveryEmail}
+                        onChange={(e) => setRecoveryEmail(e.target.value)}
+                        required
+                        disabled={isSubmitting}
+                        autoFocus
+                      />
+                    </div>
+                  </label>
+
+                  <label className="login-field">
+                    <span>Código TOTP (6 dígitos) o código de respaldo</span>
+                    <div className="login-input-wrap">
+                      <ShieldCheck size={15} className="login-input-icon" aria-hidden="true" />
+                      <input
+                        type="text"
+                        name="mfaRecoveryCode"
+                        autoComplete="one-time-code"
+                        placeholder="Ej. 123456 o ABCD-EFGH"
+                        value={mfaRecoveryCode}
+                        onChange={(e) => setMfaRecoveryCode(e.target.value)}
+                        required
+                        disabled={isSubmitting}
+                      />
+                    </div>
+                  </label>
+
+                  <label className="login-field">
+                    <span>Nueva contraseña (mín. 8 caracteres)</span>
+                    <div className="login-input-wrap">
+                      <KeyRound size={15} className="login-input-icon" aria-hidden="true" />
+                      <input
+                        type={showNewPassword ? 'text' : 'password'}
+                        name="newPasswordMfa"
+                        autoComplete="new-password"
+                        placeholder="Ingresa la nueva contraseña"
+                        value={newPassword}
+                        onChange={(e) => setNewPassword(e.target.value)}
+                        required
+                        disabled={isSubmitting}
+                      />
+                      <button
+                        type="button"
+                        className="login-visibility-btn"
+                        onClick={() => setShowNewPassword((prev) => !prev)}
+                        aria-label={showNewPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                        tabIndex={-1}
+                      >
+                        {showNewPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+                      </button>
+                    </div>
+                  </label>
+
+                  <label className="login-field">
+                    <span>Confirmar nueva contraseña</span>
+                    <div className="login-input-wrap">
+                      <KeyRound size={15} className="login-input-icon" aria-hidden="true" />
+                      <input
+                        type={showNewPassword ? 'text' : 'password'}
+                        name="confirmNewPasswordMfa"
+                        autoComplete="new-password"
+                        placeholder="Repite la nueva contraseña"
+                        value={confirmNewPassword}
+                        onChange={(e) => setConfirmNewPassword(e.target.value)}
+                        required
+                        disabled={isSubmitting}
+                      />
+                    </div>
+                  </label>
+
+                  <button
+                    type="submit"
+                    className="button button-primary login-submit-btn"
+                    disabled={isSubmitting}
+                  >
+                    <span>
+                      {isSubmitting ? 'Restableciendo clave...' : 'Restablecer contraseña con 2FA'}
+                    </span>
+                    <ArrowRight size={15} />
+                  </button>
+                </form>
+              )}
+
+              <button
+                type="button"
+                className="button button-secondary login-install-trigger-btn"
+                onClick={() => closePasswordRecovery()}
+                disabled={isSubmitting}
+              >
+                <ArrowLeft size={14} />
+                <span>Volver a iniciar sesión</span>
               </button>
             </div>
           ) : (
@@ -423,7 +948,17 @@ export function LoginView({ onAuthenticated, redirectedFromPath }: LoginViewProp
               </label>
 
               <label className="login-field">
-                <span>Contraseña</span>
+                <div className="login-field-head">
+                  <span>Contraseña</span>
+                  <button
+                    type="button"
+                    className="login-forgot-btn"
+                    onClick={openPasswordRecovery}
+                    disabled={isSubmitting}
+                  >
+                    ¿Olvidaste tu contraseña?
+                  </button>
+                </div>
                 <div className="login-input-wrap">
                   <KeyRound size={15} className="login-input-icon" aria-hidden="true" />
                   <input
@@ -457,20 +992,33 @@ export function LoginView({ onAuthenticated, redirectedFromPath }: LoginViewProp
                 <ArrowRight size={15} />
               </button>
 
-              <div className="login-install-divider">
-                <span>¿Vas a constituir una nueva empresa?</span>
-                <button
-                  type="button"
-                  className="button button-secondary login-install-trigger-btn"
-                  onClick={() => {
-                    setErrorMessage('')
-                    setInstallMode(true)
-                  }}
-                >
-                  <UserPlus size={14} />
-                  <span>Instalar nueva cuenta y empresa</span>
-                </button>
-              </div>
+              {canOpenFirstInstall && (
+                <div className="login-install-divider">
+                  <span>¿Primera instalación del sistema?</span>
+                  <button
+                    type="button"
+                    className="button button-secondary login-install-trigger-btn"
+                    onClick={() => {
+                      setErrorMessage('')
+                      setLoginSuccessBanner('')
+                      setInstallMode(true)
+                    }}
+                  >
+                    <UserPlus size={14} />
+                    <span>Instalar nueva cuenta y empresa</span>
+                  </button>
+                </div>
+              )}
+
+              {needsCompanyFinishNotice && (
+                <div className="login-info-banner" role="status">
+                  <Building2 size={15} />
+                  <span>
+                    La cuenta administradora ya fue creada, pero falta constituir la empresa. Inicia
+                    sesión para completar la verificación 2FA y los datos fiscales.
+                  </span>
+                </div>
+              )}
             </form>
           )}
 

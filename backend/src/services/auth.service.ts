@@ -9,7 +9,7 @@ import {
   type RegistrationResponseJSON,
 } from '@simplewebauthn/server'
 import { env } from '../config/env.ts'
-import type { CoreOrganizationRecord, CoreUserRecord } from '../db/storage.ts'
+import { DEFAULT_ORG_ID, type CoreOrganizationRecord, type CoreUserRecord } from '../db/storage.ts'
 import { AppError } from '../errors/AppError.ts'
 import {
   signJwtRefreshToken,
@@ -43,6 +43,7 @@ import {
   uint8ArrayToBase64Url,
   type WebAuthnContext,
 } from '../utils/webauthn.ts'
+import { notificacionesService } from './notificaciones.service.ts'
 
 const LEVEL_RANK: Record<SectionAccessLevel, number> = {
   none: 0,
@@ -54,6 +55,74 @@ const LEVEL_RANK: Record<SectionAccessLevel, number> = {
 
 const MAX_LOGO_STRING_LEN = 3_000_000
 const WEBAUTHN_CHALLENGE_TTL_MS = 5 * 60_000
+const PASSWORD_RESET_TTL_MS = 15 * 60_000
+const PASSWORD_RESET_REQUEST_COOLDOWN_MS = 45_000
+const MFA_RESET_MAX_FAILURES = 5
+const MFA_RESET_LOCKOUT_MS = 15 * 60_000
+
+const passwordResetCooldowns = new Map<string, number>()
+const mfaResetFailures = new Map<string, { count: number; lockedUntil: number }>()
+const installMfaFailures = new Map<string, { count: number; lockedUntil: number }>()
+const installPasscodeFailures = new Map<string, { count: number; lockedUntil: number }>()
+
+function generateEmailResetCode(): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+  const bytes = crypto.randomBytes(8)
+  let raw = ''
+  for (let i = 0; i < 8; i += 1) {
+    raw += alphabet[bytes[i] % alphabet.length]
+  }
+  return `${raw.slice(0, 4)}-${raw.slice(4)}`
+}
+
+function hashEmailResetCode(rawCode: string): string {
+  const normalized = rawCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, '')
+  return crypto.createHmac('sha256', env.jwtSecret).update(`pw-reset:${normalized}`).digest('hex')
+}
+
+function escapeEmailHtml(value: string): string {
+  return String(value)
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;')
+}
+
+function recordFailureInMap(
+  map: Map<string, { count: number; lockedUntil: number }>,
+  key: string
+): void {
+  const now = Date.now()
+  const prev = map.get(key)
+  const nextCount = prev && prev.lockedUntil <= now ? prev.count + 1 : 1
+  if (nextCount >= MFA_RESET_MAX_FAILURES) {
+    map.set(key, {
+      count: nextCount,
+      lockedUntil: now + MFA_RESET_LOCKOUT_MS,
+    })
+  } else {
+    map.set(key, {
+      count: nextCount,
+      lockedUntil: 0,
+    })
+  }
+}
+
+function recordMfaResetFailure(normalizedEmail: string): void {
+  recordFailureInMap(mfaResetFailures, normalizedEmail)
+}
+
+function assertNotLocked(
+  map: Map<string, { count: number; lockedUntil: number }>,
+  key: string,
+  message: string
+): void {
+  const lock = map.get(key)
+  if (lock && lock.lockedUntil > Date.now()) {
+    throw new AppError(429, 'RATE_LIMIT_EXCEEDED', message)
+  }
+}
 
 function sanitizeLogoDataUrl(raw?: string): string {
   const trimmed = String(raw || '').trim()
@@ -200,10 +269,20 @@ export class AuthService {
   }
 
   async getBootstrapStatus() {
-    const hasAdmin = await this.authRepo.hasAnyUser()
+    const [hasAnyUser, hasAdminUser, hasCompany] = await Promise.all([
+      this.authRepo.hasAnyUser(),
+      this.authRepo.hasAnyAdminUser(),
+      this.authRepo.hasConstitutedCompany(),
+    ])
+    const hasAdmin = hasAdminUser || hasAnyUser
+    const initialSetupCompleted = hasAdmin && hasCompany
     return {
-      requiresBootstrap: !hasAdmin,
+      requiresBootstrap: !hasAnyUser,
+      hasAdmin,
+      hasCompany,
+      initialSetupCompleted,
       passcodeRequired: Boolean(env.adminBootstrapPasscode),
+      emailResetAvailable: Boolean(env.resendApiKey),
     }
   }
 
@@ -215,16 +294,23 @@ export class AuthService {
     externalId?: string | null
     externalSource?: string | null
   }) {
-    if (await this.authRepo.hasAnyUser()) {
+    if ((await this.authRepo.hasAnyUser()) || (await this.authRepo.hasConstitutedCompany())) {
       throw new AppError(409, 'INVALID_STATE_TRANSITION', 'El administrador inicial ya fue configurado.')
     }
 
     if (env.adminBootstrapPasscode) {
+      assertNotLocked(
+        installPasscodeFailures,
+        'bootstrap',
+        'Demasiados intentos fallidos con el código de inicialización. Espera 15 minutos.'
+      )
       const provided = Buffer.from(input.passcode || '', 'utf8')
       const expected = Buffer.from(env.adminBootstrapPasscode, 'utf8')
       if (provided.length !== expected.length || !crypto.timingSafeEqual(provided, expected)) {
+        recordFailureInMap(installPasscodeFailures, 'bootstrap')
         throw new AppError(403, 'UNAUTHORIZED', 'Passcode de inicialización inválido.')
       }
+      installPasscodeFailures.delete('bootstrap')
     }
 
     const user = await this.authRepo.createInitialAdmin({
@@ -273,12 +359,27 @@ export class AuthService {
     password: string
     passcode?: string
   }) {
+    if ((await this.authRepo.hasAnyUser()) || (await this.authRepo.hasConstitutedCompany())) {
+      throw new AppError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        'La instalación inicial del administrador y la empresa ya fue iniciada o completada. Inicia sesión con una cuenta autorizada.'
+      )
+    }
+
     if (env.adminBootstrapPasscode) {
+      assertNotLocked(
+        installPasscodeFailures,
+        'bootstrap',
+        'Demasiados intentos fallidos con el código de inicialización. Espera 15 minutos.'
+      )
       const provided = Buffer.from(input.passcode || '', 'utf8')
       const expected = Buffer.from(env.adminBootstrapPasscode, 'utf8')
       if (provided.length !== expected.length || !crypto.timingSafeEqual(provided, expected)) {
+        recordFailureInMap(installPasscodeFailures, 'bootstrap')
         throw new AppError(403, 'UNAUTHORIZED', 'Passcode de inicialización inválido.')
       }
+      installPasscodeFailures.delete('bootstrap')
     }
 
     const existing = await this.authRepo.findUserByEmail(input.email)
@@ -290,7 +391,7 @@ export class AuthService {
       )
     }
 
-    const isFirstSystemInstall = !(await this.authRepo.hasAnyUser())
+    const isFirstSystemInstall = true
     const plainSecret = generateTotpSecret()
     const encryptedMfaSecret = encryptMfaSecret(plainSecret)
 
@@ -354,6 +455,13 @@ export class AuthService {
   }
 
   async getOrRegenerateInstallMfa(ctx: TenantContext, regenerate = false) {
+    if (ctx.actorType !== 'user') {
+      throw new AppError(
+        403,
+        'RBAC_FORBIDDEN',
+        'Las llaves de API externas no pueden configurar la autenticación 2FA.'
+      )
+    }
     const user = await this.authRepo.findUserById(ctx.actorId)
     if (!user || user.status !== 'active') {
       throw new AppError(401, 'UNAUTHORIZED', 'Usuario no encontrado o inactivo.')
@@ -393,14 +501,35 @@ export class AuthService {
   }
 
   async verifyInstallMfa(ctx: TenantContext, code: string) {
+    if (ctx.actorType !== 'user') {
+      throw new AppError(
+        403,
+        'RBAC_FORBIDDEN',
+        'Las llaves de API externas no pueden verificar credenciales 2FA.'
+      )
+    }
     const user = await this.authRepo.findUserById(ctx.actorId)
     if (!user || user.status !== 'active') {
       throw new AppError(401, 'UNAUTHORIZED', 'Usuario no encontrado o inactivo.')
     }
 
+    assertNotLocked(
+      installMfaFailures,
+      user.id,
+      'Demasiados intentos fallidos al verificar tu código 2FA. Espera 15 minutos antes de reintentar.'
+    )
+
     const { organizationId: credOrgId, credential: cred } =
       await this.findUserCredentialInOrgs(user, [ctx.organizationId])
     const targetOrgId = credOrgId || ctx.organizationId
+
+    if (hasTotpVerified(cred)) {
+      throw new AppError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        'El autenticador TOTP ya fue verificado previamente.'
+      )
+    }
 
     if (!cred?.encryptedSecret) {
       throw new AppError(
@@ -412,12 +541,15 @@ export class AuthService {
 
     const plainSecret = decryptMfaSecret(cred.encryptedSecret)
     if (!verifyTotpCode(plainSecret, code)) {
+      recordFailureInMap(installMfaFailures, user.id)
       throw new AppError(
         400,
         'VALIDATION_ERROR',
         'El código TOTP de 6 dígitos no coincide o expiró. Verifica la hora de tu dispositivo.'
       )
     }
+
+    installMfaFailures.delete(user.id)
 
     const hasExistingRecovery = Array.isArray(cred.recoveryHashes) && cred.recoveryHashes.length > 0
     const generated = hasExistingRecovery ? null : generateRecoveryCodes(6)
@@ -456,6 +588,13 @@ export class AuthService {
     webauthnCtx: WebAuthnContext,
     input: { label?: string; authenticatorAttachment?: 'platform' | 'cross-platform' }
   ) {
+    if (ctx.actorType !== 'user') {
+      throw new AppError(
+        403,
+        'RBAC_FORBIDDEN',
+        'Las llaves de API externas no pueden registrar credenciales FIDO2.'
+      )
+    }
     const user = await this.authRepo.findUserById(ctx.actorId)
     if (!user || user.status !== 'active') {
       throw new AppError(401, 'UNAUTHORIZED', 'Usuario no encontrado o inactivo.')
@@ -505,6 +644,13 @@ export class AuthService {
     ctx: TenantContext,
     input: { credential: RegistrationResponseJSON; label?: string }
   ) {
+    if (ctx.actorType !== 'user') {
+      throw new AppError(
+        403,
+        'RBAC_FORBIDDEN',
+        'Las llaves de API externas no pueden verificar credenciales FIDO2.'
+      )
+    }
     const user = await this.authRepo.findUserById(ctx.actorId)
     if (!user || user.status !== 'active') {
       throw new AppError(401, 'UNAUTHORIZED', 'Usuario no encontrado o inactivo.')
@@ -629,6 +775,13 @@ export class AuthService {
   }
 
   async deleteFido2Credential(ctx: TenantContext, credentialId: string) {
+    if (ctx.actorType !== 'user') {
+      throw new AppError(
+        403,
+        'RBAC_FORBIDDEN',
+        'Las llaves de API externas no pueden eliminar credenciales FIDO2.'
+      )
+    }
     const user = await this.authRepo.findUserById(ctx.actorId)
     if (!user || user.status !== 'active') {
       throw new AppError(401, 'UNAUTHORIZED', 'Usuario no encontrado o inactivo.')
@@ -674,6 +827,92 @@ export class AuthService {
     return this.getMfaStatus(ctx)
   }
 
+  async regenerateRecoveryCodes(
+    ctx: TenantContext,
+    input: { currentPassword?: string; totpCode?: string }
+  ) {
+    if (ctx.actorType !== 'user') {
+      throw new AppError(
+        403,
+        'RBAC_FORBIDDEN',
+        'Las llaves de API externas no pueden regenerar códigos de respaldo.'
+      )
+    }
+    const user = await this.authRepo.findUserById(ctx.actorId)
+    if (!user || user.status !== 'active') {
+      throw new AppError(401, 'UNAUTHORIZED', 'Usuario no encontrado o inactivo.')
+    }
+
+    const { organizationId: targetOrgId, credential: cred } = await this.findUserCredentialInOrgs(
+      user,
+      [ctx.organizationId]
+    )
+
+    const totpActive = hasTotpVerified(cred)
+    const fido2Active = Boolean(cred?.fido2Credentials && cred.fido2Credentials.length > 0)
+    if (!targetOrgId || !cred || (!totpActive && !fido2Active)) {
+      throw new AppError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        'Activa primero una app TOTP o una llave FIDO2 antes de generar códigos de respaldo.'
+      )
+    }
+
+    let stepUpVerified = false
+    if (input.totpCode?.trim()) {
+      if (!totpActive || !cred.encryptedSecret) {
+        throw new AppError(
+          400,
+          'VALIDATION_ERROR',
+          'Tu cuenta no tiene una app autenticadora TOTP activa. Confirma con tu contraseña actual.'
+        )
+      }
+      const plainSecret = decryptMfaSecret(cred.encryptedSecret)
+      stepUpVerified = verifyTotpCode(plainSecret, input.totpCode.trim())
+    } else if (input.currentPassword) {
+      let matchesEnvPasscode = false
+      if (env.adminBootstrapPasscode && user.rolesByOrg[targetOrgId]?.includes('Administrador')) {
+        const pBuf = Buffer.from(input.currentPassword, 'utf8')
+        const eBuf = Buffer.from(env.adminBootstrapPasscode, 'utf8')
+        matchesEnvPasscode = pBuf.length === eBuf.length && crypto.timingSafeEqual(pBuf, eBuf)
+      }
+      if (matchesEnvPasscode) {
+        stepUpVerified = true
+      } else {
+        const pwCheck = await verifyPassword(input.currentPassword, user.passwordHash)
+        stepUpVerified = pwCheck.valid
+      }
+    }
+
+    if (!stepUpVerified) {
+      throw new AppError(
+        401,
+        'UNAUTHORIZED',
+        'Confirma tu contraseña actual o un código TOTP válido de 6 dígitos para regenerar los códigos de respaldo.'
+      )
+    }
+
+    const generated = generateRecoveryCodes(6)
+    await this.authRepo.saveUserMfaCredential(targetOrgId, user.id, {
+      recoveryHashes: generated.hashedCodes,
+    })
+
+    await this.auditRepo.append({
+      organizationId: targetOrgId,
+      category: 'security',
+      operation: 'update',
+      actorName: user.fullName,
+      entityType: 'Códigos de Respaldo 2FA',
+      entityId: user.id,
+      summary: `Regeneración de 6 códigos de respaldo 2FA para ${user.email} (códigos anteriores invalidados).`,
+    })
+
+    return {
+      recoveryCodes: generated.plainCodes,
+      recoveryCodesRemaining: generated.plainCodes.length,
+    }
+  }
+
   async saveInstallLocalization(
     ctx: TenantContext,
     input: {
@@ -686,6 +925,14 @@ export class AuthService {
       firstDayOfWeek: string
     }
   ) {
+    if (ctx.actorType !== 'user' || !ctx.isFullAdmin) {
+      throw new AppError(
+        403,
+        'RBAC_FORBIDDEN',
+        'Solo un Administrador autorizado puede configurar la localización inicial.'
+      )
+    }
+
     const user = await this.authRepo.findUserById(ctx.actorId)
     if (!user || user.status !== 'active') {
       throw new AppError(401, 'UNAUTHORIZED', 'Usuario no encontrado.')
@@ -695,6 +942,15 @@ export class AuthService {
         409,
         'INVALID_STATE_TRANSITION',
         'Debes vincular y verificar el segundo factor 2FA (TOTP o FIDO2) antes de continuar.'
+      )
+    }
+
+    const setupMap = await this.authRepo.getOrganizationsSetupMap([ctx.organizationId])
+    if (setupMap[ctx.organizationId] === true) {
+      throw new AppError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        'La constitución inicial de la empresa ya fue completada. Edita los parámetros regionales desde Configuración.'
       )
     }
 
@@ -736,6 +992,14 @@ export class AuthService {
       firstDayOfWeek: string
     }
   ) {
+    if (ctx.actorType !== 'user' || !ctx.isFullAdmin) {
+      throw new AppError(
+        403,
+        'RBAC_FORBIDDEN',
+        'Solo un Administrador autorizado puede completar la constitución de la empresa.'
+      )
+    }
+
     const user = await this.authRepo.findUserById(ctx.actorId)
     if (!user || user.status !== 'active') {
       throw new AppError(401, 'UNAUTHORIZED', 'Usuario no encontrado o suspendido.')
@@ -745,6 +1009,15 @@ export class AuthService {
         409,
         'INVALID_STATE_TRANSITION',
         'Debes completar la verificación 2FA antes de constituir la empresa.'
+      )
+    }
+
+    const setupMap = await this.authRepo.getOrganizationsSetupMap([ctx.organizationId])
+    if (setupMap[ctx.organizationId] === true) {
+      throw new AppError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        'La empresa ya fue constituida anteriormente. Esta ruta de instalación quedó bloqueada.'
       )
     }
 
@@ -1045,6 +1318,254 @@ export class AuthService {
       token,
       refreshToken: refresh.token,
     })
+  }
+
+  async requestPasswordReset(input: { email: string }) {
+    const normalizedEmail = input.email.trim().toLowerCase()
+    const emailConfigured = Boolean(env.resendApiKey)
+
+    const genericResponse = {
+      sent: true,
+      emailConfigured,
+      expiresInMinutes: 15,
+      message: emailConfigured
+        ? 'Si existe una cuenta activa asociada a ese correo, enviamos un código de verificación válido por 15 minutos.'
+        : 'El servicio de correo automático no está configurado en el servidor. Utiliza la verificación con App Autenticadora (2FA) o un código de respaldo.',
+    }
+
+    if (!emailConfigured) {
+      return genericResponse
+    }
+
+    const now = Date.now()
+    const lastRequestedAt = passwordResetCooldowns.get(normalizedEmail) || 0
+    if (now - lastRequestedAt < PASSWORD_RESET_REQUEST_COOLDOWN_MS) {
+      return genericResponse
+    }
+    passwordResetCooldowns.set(normalizedEmail, now)
+
+    const user = await this.authRepo.findUserByEmail(normalizedEmail)
+    if (!user || user.status !== 'active') {
+      return genericResponse
+    }
+
+    const orgs = await this.authRepo.listOrganizationsForUser(user)
+    const orgId = orgs[0]?.id || user.organizationIds[0] || DEFAULT_ORG_ID
+    const orgName = orgs[0]?.name || 'AES Nexus ERP'
+
+    const plainCode = generateEmailResetCode()
+    const codeHash = hashEmailResetCode(plainCode)
+    const expiresAt = new Date(now + PASSWORD_RESET_TTL_MS).toISOString()
+
+    await this.authRepo.createPasswordResetChallenge({
+      userId: user.id,
+      codeHash,
+      expiresAt,
+      maxAttempts: 5,
+      organizationId: orgId,
+    })
+
+    const safeName = escapeEmailHtml(user.fullName)
+    const safeOrg = escapeEmailHtml(orgName)
+    const safeCode = escapeEmailHtml(plainCode)
+
+    const subject = `Código de recuperación de contraseña · ${orgName}`
+    const html = `<!DOCTYPE html>
+<html lang="es">
+  <body style="margin:0;padding:0;background:#f0f1ed;font-family:Inter,Arial,sans-serif;color:#202a28;">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="padding:28px 16px;">
+      <tr>
+        <td align="center">
+          <table role="presentation" width="540" cellspacing="0" cellpadding="0" style="max-width:540px;background:#ffffff;border:1px solid #e3e5df;border-radius:14px;overflow:hidden;">
+            <tr>
+              <td style="padding:24px 28px;border-bottom:1px solid #eff1ed;background:#f8f9f6;">
+                <p style="margin:0 0 6px;font-size:11px;font-weight:700;letter-spacing:0.9px;color:#456a61;text-transform:uppercase;">AES NEXUS · SEGURIDAD</p>
+                <h1 style="margin:0;font-size:20px;line-height:1.25;color:#26322e;">Recuperación de contraseña</h1>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:24px 28px;">
+                <p style="margin:0 0 12px;font-size:14px;line-height:1.55;color:#36423b;">Hola <strong>${safeName}</strong>,</p>
+                <p style="margin:0 0 18px;font-size:13.5px;line-height:1.6;color:#525f58;">
+                  Recibimos una solicitud para restablecer la contraseña de tu cuenta en <strong>${safeOrg}</strong>. Ingresa el siguiente código de verificación de un solo uso en la pantalla de acceso:
+                </p>
+                <div style="margin:0 0 18px;padding:16px 20px;background:#f2f7f4;border:1px solid #d9e5de;border-radius:10px;text-align:center;">
+                  <span style="display:inline-block;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:26px;font-weight:700;letter-spacing:4px;color:#22312c;">${safeCode}</span>
+                </div>
+                <p style="margin:0 0 10px;font-size:12.5px;line-height:1.5;color:#66726b;">
+                  Este código expira en <strong>15 minutos</strong> y admite un máximo de 5 intentos.
+                </p>
+                <p style="margin:0;font-size:12px;line-height:1.5;color:#828d86;">
+                  Si no solicitaste este cambio, puedes ignorar este mensaje; tu contraseña actual seguirá activa.
+                </p>
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>`
+    const text = `AES Nexus · Recuperación de contraseña\n\nHola ${user.fullName},\n\nUsa este código de un solo uso para restablecer tu contraseña en ${orgName}:\n\n${plainCode}\n\nEl código expira en 15 minutos.`
+
+    await notificacionesService.sendEmailViaResend(orgId, {
+      to: [user.email],
+      subject,
+      html,
+      text,
+      eventType: 'password_reset_code',
+      metadata: {
+        userId: user.id,
+      },
+    })
+
+    await this.auditRepo.append({
+      organizationId: orgId,
+      category: 'security',
+      operation: 'create',
+      actorName: user.fullName,
+      entityType: 'Recuperación de Contraseña',
+      entityId: user.id,
+      summary: `Solicitud de código de recuperación de contraseña por correo para ${user.email}.`,
+    })
+
+    return genericResponse
+  }
+
+  async confirmPasswordResetWithEmailCode(input: {
+    email: string
+    code: string
+    newPassword: string
+  }) {
+    const normalizedEmail = input.email.trim().toLowerCase()
+    const user = await this.authRepo.findUserByEmail(normalizedEmail)
+    if (!user || user.status !== 'active') {
+      throw new AppError(
+        401,
+        'UNAUTHORIZED',
+        'Código de recuperación inválido, expirado o bloqueado por intentos fallidos.'
+      )
+    }
+
+    const newPasswordHash = await hashPassword(input.newPassword)
+    const outcome = await this.authRepo.consumeOrIncrementPasswordResetChallenge({
+      userId: user.id,
+      submittedCodeHash: hashEmailResetCode(input.code),
+      newPasswordHash,
+      organizationIds: user.organizationIds,
+    })
+
+    if (!outcome.ok) {
+      if (outcome.reason === 'invalid_code' && outcome.attemptsRemaining > 0) {
+        throw new AppError(
+          401,
+          'UNAUTHORIZED',
+          `El código de recuperación no es válido. Te quedan ${outcome.attemptsRemaining} intento(s).`
+        )
+      }
+      throw new AppError(
+        401,
+        'UNAUTHORIZED',
+        'Código de recuperación inválido, expirado o bloqueado por intentos fallidos.'
+      )
+    }
+
+    const orgId = user.organizationIds[0] || DEFAULT_ORG_ID
+    await this.auditRepo.append({
+      organizationId: orgId,
+      category: 'security',
+      operation: 'update',
+      actorName: user.fullName,
+      entityType: 'Restablecimiento de Contraseña',
+      entityId: user.id,
+      summary: `Contraseña restablecida mediante código de verificación por correo (${user.email}).`,
+    })
+
+    return {
+      ok: true,
+      message: 'Contraseña actualizada correctamente. Ya puedes iniciar sesión con tu nueva clave.',
+    }
+  }
+
+  async resetPasswordWithMfa(input: {
+    email: string
+    mfaCode: string
+    newPassword: string
+  }) {
+    const normalizedEmail = input.email.trim().toLowerCase()
+    const now = Date.now()
+    const lockRecord = mfaResetFailures.get(normalizedEmail)
+    if (lockRecord && lockRecord.lockedUntil > now) {
+      throw new AppError(
+        429,
+        'RATE_LIMIT_EXCEEDED',
+        'Demasiados intentos fallidos para restablecer esta cuenta. Espera unos minutos antes de reintentar.'
+      )
+    }
+
+    const genericFailMessage =
+      'No fue posible validar tu identidad. Verifica tu correo y el código de tu app autenticadora o código de respaldo.'
+
+    const user = await this.authRepo.findUserByEmail(normalizedEmail)
+    if (!user || user.status !== 'active' || !user.mfaEnrolled) {
+      recordMfaResetFailure(normalizedEmail)
+      throw new AppError(401, 'UNAUTHORIZED', genericFailMessage)
+    }
+
+    const { organizationId: matchedOrgId, credential: matchedCred } =
+      await this.findUserCredentialInOrgs(user)
+
+    if (!matchedOrgId || !matchedCred) {
+      recordMfaResetFailure(normalizedEmail)
+      throw new AppError(401, 'UNAUTHORIZED', genericFailMessage)
+    }
+
+    let verified = false
+    let verificationMethod = 'TOTP'
+
+    if (hasTotpVerified(matchedCred)) {
+      const plainSecret = decryptMfaSecret(matchedCred.encryptedSecret)
+      verified = verifyTotpCode(plainSecret, input.mfaCode)
+    }
+
+    if (!verified && Array.isArray(matchedCred.recoveryHashes) && matchedCred.recoveryHashes.length > 0) {
+      const submittedHash = hashRecoveryCode(input.mfaCode)
+      const matchIndex = matchedCred.recoveryHashes.findIndex((h) => timingSafeHexEqual(h, submittedHash))
+      if (matchIndex !== -1) {
+        verified = true
+        verificationMethod = 'Código de respaldo'
+        const remaining = matchedCred.recoveryHashes.filter((_, idx) => idx !== matchIndex)
+        await this.authRepo.saveUserMfaCredential(matchedOrgId, user.id, {
+          recoveryHashes: remaining,
+        })
+      }
+    }
+
+    if (!verified) {
+      recordMfaResetFailure(normalizedEmail)
+      throw new AppError(401, 'UNAUTHORIZED', genericFailMessage)
+    }
+
+    mfaResetFailures.delete(normalizedEmail)
+
+    const newPasswordHash = await hashPassword(input.newPassword)
+    await this.authRepo.updateUserPasswordHash(user.id, newPasswordHash)
+    await this.authRepo.revokeAllRefreshTokensForUser(user.id)
+
+    await this.auditRepo.append({
+      organizationId: matchedOrgId,
+      category: 'security',
+      operation: 'update',
+      actorName: user.fullName,
+      entityType: 'Restablecimiento de Contraseña',
+      entityId: user.id,
+      summary: `Contraseña restablecida mediante verificación 2FA (${verificationMethod}) para ${user.email}.`,
+    })
+
+    return {
+      ok: true,
+      message: 'Contraseña actualizada correctamente. Ya puedes iniciar sesión con tu nueva clave.',
+    }
   }
 
   async refreshSession(rawRefreshToken: string | null) {

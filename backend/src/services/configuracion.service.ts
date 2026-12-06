@@ -1,6 +1,8 @@
 import crypto from 'node:crypto'
+import { env } from '../config/env.ts'
 import { AppError } from '../errors/AppError.ts'
 import { AuditRepository } from '../repositories/audit.repository.ts'
+import { AuthRepository } from '../repositories/auth.repository.ts'
 import { ConfiguracionRepository } from '../repositories/configuracion.repository.ts'
 import type {
   PaginationQuery,
@@ -9,14 +11,17 @@ import type {
   TenantContext,
 } from '../types/common.ts'
 import { validateIpAllowlist } from '../utils/ipAllowlist.ts'
+import { verifyPassword } from '../utils/passwordHash.ts'
 import { assertSafeExternalUrl } from '../utils/urlSecurity.ts'
 import { resolveExternalFields } from './integrations.service.ts'
+import { notificacionesService } from './notificaciones.service.ts'
 import { dispatchCommercialIntegrationSync, schedulerService } from './scheduler.service.ts'
 
 export { assertSafeExternalUrl }
 
 export class ConfiguracionService {
   private readonly repo = new ConfiguracionRepository()
+  private readonly authRepo = new AuthRepository()
   private readonly auditRepo = new AuditRepository()
 
   // --- Workspace Settings ---
@@ -78,7 +83,35 @@ export class ConfiguracionService {
     sectionLabel: string,
     patch: Record<string, unknown>
   ) {
-    const updated = await this.repo.updateSettingsSection(ctx.organizationId, section, patch)
+    let normalizedPatch = { ...patch }
+    if (section === 'generalSettings') {
+      const existing = await this.repo.getOrCreateSettings(ctx.organizationId)
+      const rawRep =
+        typeof patch.reportingCurrency === 'string'
+          ? patch.reportingCurrency.trim().toUpperCase()
+          : undefined
+      if (rawRep) {
+        if (!/^[A-Z]{3}$/.test(rawRep)) {
+          throw new AppError(400, 'VALIDATION_ERROR', 'La moneda principal debe ser un código ISO-4217 de 3 letras.')
+        }
+        normalizedPatch.reportingCurrency = rawRep
+        await this.repo.syncOrganizationReportingCurrency(ctx.organizationId, rawRep)
+      }
+      const effectiveRep =
+        rawRep ||
+        (typeof existing.generalSettings?.reportingCurrency === 'string'
+          ? existing.generalSettings.reportingCurrency.trim().toUpperCase()
+          : await this.repo.getOrganizationReportingCurrency(ctx.organizationId))
+      const rawCurrenciesCfg =
+        patch.currenciesConfig !== undefined
+          ? patch.currenciesConfig
+          : existing.generalSettings?.currenciesConfig
+      if (rawCurrenciesCfg !== undefined) {
+        normalizedPatch.currenciesConfig = this.normalizeCurrenciesConfig(rawCurrenciesCfg, effectiveRep)
+      }
+    }
+
+    const updated = await this.repo.updateSettingsSection(ctx.organizationId, section, normalizedPatch)
     await this.auditRepo.append({
       organizationId: ctx.organizationId,
       category: 'settings',
@@ -92,6 +125,225 @@ export class ConfiguracionService {
       organizationId: updated.organizationId,
       section,
       data: updated[section],
+      updatedAt: updated.updatedAt,
+    }
+  }
+
+  private static readonly BASE_CURRENCY_CATALOG: ReadonlyArray<{
+    code: string
+    name: string
+    symbol: string
+    rateToMxn: number
+    decimals: 0 | 2 | 4
+    defaultEnabled: boolean
+  }> = [
+    { code: 'MXN', name: 'Peso mexicano', symbol: '$', rateToMxn: 1, decimals: 2, defaultEnabled: true },
+    { code: 'USD', name: 'Dólar estadounidense', symbol: 'US$', rateToMxn: 17.5, decimals: 2, defaultEnabled: true },
+    { code: 'EUR', name: 'Euro', symbol: '€', rateToMxn: 19.1, decimals: 2, defaultEnabled: true },
+    { code: 'VES', name: 'Bolívar venezolano', symbol: 'Bs.', rateToMxn: 0.39, decimals: 2, defaultEnabled: false },
+    { code: 'COP', name: 'Peso colombiano', symbol: 'COL$', rateToMxn: 0.0042, decimals: 0, defaultEnabled: false },
+    { code: 'BRL', name: 'Real brasileño', symbol: 'R$', rateToMxn: 3.05, decimals: 2, defaultEnabled: false },
+    { code: 'GBP', name: 'Libra esterlina', symbol: '£', rateToMxn: 22.15, decimals: 2, defaultEnabled: false },
+    { code: 'CAD', name: 'Dólar canadiense', symbol: 'CA$', rateToMxn: 12.65, decimals: 2, defaultEnabled: false },
+    { code: 'ARS', name: 'Peso argentino', symbol: 'ARS$', rateToMxn: 0.017, decimals: 2, defaultEnabled: false },
+    { code: 'CLP', name: 'Peso chileno', symbol: 'CLP$', rateToMxn: 0.018, decimals: 0, defaultEnabled: false },
+    { code: 'PEN', name: 'Sol peruano', symbol: 'S/', rateToMxn: 4.65, decimals: 2, defaultEnabled: false },
+    { code: 'GTQ', name: 'Quetzal guatemalteco', symbol: 'Q', rateToMxn: 2.26, decimals: 2, defaultEnabled: false },
+    { code: 'CRC', name: 'Colón costarricense', symbol: '₡', rateToMxn: 0.034, decimals: 2, defaultEnabled: false },
+    { code: 'CHF', name: 'Franco suizo', symbol: 'CHF', rateToMxn: 19.9, decimals: 2, defaultEnabled: false },
+    { code: 'JPY', name: 'Yen japonés', symbol: '¥', rateToMxn: 0.115, decimals: 0, defaultEnabled: false },
+  ]
+
+  private normalizeCurrenciesConfig(
+    raw: unknown,
+    reportingCurrency: string
+  ): {
+    allowMultiCurrency: boolean
+    autoConvertReports: boolean
+    currencies: Array<{
+      code: string
+      name: string
+      symbol: string
+      rateToMxn: number
+      decimals: 0 | 2 | 4
+      enabled: boolean
+      isCustom: boolean
+      notes?: string
+    }>
+  } {
+    const primaryCode = /^[A-Z]{3}$/.test(reportingCurrency) ? reportingCurrency : 'MXN'
+    const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
+    const allowMultiCurrency = typeof obj.allowMultiCurrency === 'boolean' ? obj.allowMultiCurrency : true
+    const autoConvertReports = typeof obj.autoConvertReports === 'boolean' ? obj.autoConvertReports : true
+
+    const rawList = Array.isArray(obj.currencies) ? obj.currencies : []
+    const byCode = new Map<
+      string,
+      {
+        code: string
+        name: string
+        symbol: string
+        rateToMxn: number
+        decimals: 0 | 2 | 4
+        enabled: boolean
+        isCustom: boolean
+        notes?: string
+      }
+    >()
+
+    if (rawList.length > 0) {
+      for (const item of rawList) {
+        if (!item || typeof item !== 'object') continue
+        const rec = item as Record<string, unknown>
+        const code = String(rec.code || '').trim().toUpperCase()
+        if (!/^[A-Z]{3}$/.test(code) || byCode.has(code)) continue
+        const catalogMatch = ConfiguracionService.BASE_CURRENCY_CATALOG.find((c) => c.code === code)
+        const name = String(rec.name || catalogMatch?.name || code).trim().slice(0, 80) || code
+        const symbol = String(rec.symbol || catalogMatch?.symbol || code).trim().slice(0, 8) || code
+        const rawRate = Number(rec.rateToMxn)
+        const rateToMxn =
+          code === 'MXN'
+            ? 1
+            : Number.isFinite(rawRate) && rawRate > 0 && rawRate <= 1_000_000
+            ? Number(rawRate.toFixed(6))
+            : catalogMatch?.rateToMxn || 1
+        const decimalsRaw = Number(rec.decimals)
+        const decimals: 0 | 2 | 4 =
+          decimalsRaw === 0 || decimalsRaw === 4 ? decimalsRaw : 2
+        const enabled = code === primaryCode ? true : Boolean(rec.enabled)
+        const isCustom = typeof rec.isCustom === 'boolean' ? rec.isCustom : !catalogMatch
+        const notes = typeof rec.notes === 'string' && rec.notes.trim() ? rec.notes.trim().slice(0, 240) : undefined
+        byCode.set(code, {
+          code,
+          name,
+          symbol,
+          rateToMxn,
+          decimals,
+          enabled,
+          isCustom,
+          ...(notes ? { notes } : {}),
+        })
+      }
+    } else {
+      for (const base of ConfiguracionService.BASE_CURRENCY_CATALOG) {
+        if (!base.defaultEnabled && base.code !== primaryCode) continue
+        byCode.set(base.code, {
+          code: base.code,
+          name: base.name,
+          symbol: base.symbol,
+          rateToMxn: base.rateToMxn,
+          decimals: base.decimals,
+          enabled: true,
+          isCustom: false,
+        })
+      }
+    }
+
+    if (!byCode.has(primaryCode)) {
+      const catalogMatch = ConfiguracionService.BASE_CURRENCY_CATALOG.find((c) => c.code === primaryCode)
+      byCode.set(primaryCode, {
+        code: primaryCode,
+        name: catalogMatch?.name || primaryCode,
+        symbol: catalogMatch?.symbol || primaryCode,
+        rateToMxn: catalogMatch?.rateToMxn || 1,
+        decimals: catalogMatch?.decimals || 2,
+        enabled: true,
+        isCustom: !catalogMatch,
+      })
+    } else {
+      const primaryEntry = byCode.get(primaryCode)!
+      byCode.set(primaryCode, { ...primaryEntry, enabled: true })
+    }
+
+    const ordered = Array.from(byCode.values()).sort((a, b) => {
+      if (a.code === primaryCode) return -1
+      if (b.code === primaryCode) return 1
+      if (a.enabled !== b.enabled) return a.enabled ? -1 : 1
+      return a.code.localeCompare(b.code)
+    })
+
+    return {
+      allowMultiCurrency,
+      autoConvertReports,
+      currencies: ordered,
+    }
+  }
+
+  async getOperatingCurrencies(ctx: TenantContext) {
+    const [settings, orgCurrency] = await Promise.all([
+      this.repo.getOrCreateSettings(ctx.organizationId),
+      this.repo.getOrganizationReportingCurrency(ctx.organizationId),
+    ])
+    const general = settings.generalSettings || {}
+    const rawRep =
+      typeof general.reportingCurrency === 'string' && /^[A-Z]{3}$/.test(general.reportingCurrency.trim().toUpperCase())
+        ? general.reportingCurrency.trim().toUpperCase()
+        : orgCurrency
+    const normalized = this.normalizeCurrenciesConfig(general.currenciesConfig, rawRep)
+    return {
+      organizationId: settings.organizationId,
+      reportingCurrency: rawRep,
+      ...normalized,
+      updatedAt: settings.updatedAt,
+    }
+  }
+
+  async updateOperatingCurrencies(
+    ctx: TenantContext,
+    input: {
+      allowMultiCurrency?: boolean
+      autoConvertReports?: boolean
+      currencies: Array<{
+        code: string
+        name: string
+        symbol: string
+        rateToMxn: number
+        decimals: 0 | 2 | 4
+        enabled: boolean
+        isCustom?: boolean
+        notes?: string
+      }>
+    }
+  ) {
+    const seen = new Set<string>()
+    for (const item of input.currencies) {
+      const code = item.code.trim().toUpperCase()
+      if (seen.has(code)) {
+        throw new AppError(400, 'VALIDATION_ERROR', `La moneda '${code}' está duplicada en la lista.`)
+      }
+      seen.add(code)
+    }
+
+    const [existing, orgCurrency] = await Promise.all([
+      this.repo.getOrCreateSettings(ctx.organizationId),
+      this.repo.getOrganizationReportingCurrency(ctx.organizationId),
+    ])
+    const general = existing.generalSettings || {}
+    const reportingCurrency =
+      typeof general.reportingCurrency === 'string' && /^[A-Z]{3}$/.test(general.reportingCurrency.trim().toUpperCase())
+        ? general.reportingCurrency.trim().toUpperCase()
+        : orgCurrency
+
+    const normalized = this.normalizeCurrenciesConfig(input, reportingCurrency)
+    const updated = await this.repo.updateSettingsSection(ctx.organizationId, 'generalSettings', {
+      currenciesConfig: normalized,
+    })
+
+    const activeCodes = normalized.currencies.filter((c) => c.enabled).map((c) => c.code)
+    await this.auditRepo.append({
+      organizationId: ctx.organizationId,
+      category: 'settings',
+      operation: 'update',
+      actorName: ctx.actorName,
+      entityType: 'Configuración · Monedas',
+      entityId: updated.id,
+      summary: `Monedas operativas actualizadas (${activeCodes.join(', ')}; principal: ${reportingCurrency}).`,
+    })
+
+    return {
+      organizationId: updated.organizationId,
+      reportingCurrency,
+      ...normalized,
       updatedAt: updated.updatedAt,
     }
   }
@@ -257,6 +509,83 @@ export class ConfiguracionService {
     })
 
     return updated
+  }
+
+  async resetUserTwoFactor(ctx: TenantContext, targetUserId: string, adminPassword: string) {
+    if (ctx.actorType !== 'user') {
+      throw new AppError(403, 'UNAUTHORIZED', 'Solo un Administrador autenticado puede restablecer 2FA.')
+    }
+
+    const actor = await this.authRepo.findUserById(ctx.actorId)
+    if (!actor || actor.status !== 'active') {
+      throw new AppError(401, 'UNAUTHORIZED', 'Sesión de administrador inválida.')
+    }
+
+    const actorOrgRoles = actor.rolesByOrg[ctx.organizationId] || []
+    if (!actorOrgRoles.includes('Administrador')) {
+      throw new AppError(
+        403,
+        'UNAUTHORIZED',
+        'Solo usuarios con el rol Administrador pueden restablecer el 2FA de otro usuario.'
+      )
+    }
+
+    if (targetUserId === actor.id) {
+      throw new AppError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        'Para administrar o regenerar tu propio 2FA, utiliza Configuración → Seguridad.'
+      )
+    }
+
+    let passwordOk = false
+    if (env.adminBootstrapPasscode) {
+      const pBuf = Buffer.from(adminPassword, 'utf8')
+      const eBuf = Buffer.from(env.adminBootstrapPasscode, 'utf8')
+      passwordOk = pBuf.length === eBuf.length && crypto.timingSafeEqual(pBuf, eBuf)
+    }
+    if (!passwordOk) {
+      const pwCheck = await verifyPassword(adminPassword, actor.passwordHash)
+      passwordOk = pwCheck.valid
+    }
+    if (!passwordOk) {
+      throw new AppError(401, 'UNAUTHORIZED', 'La contraseña de administrador es incorrecta.')
+    }
+
+    const target = await this.getUser(ctx, targetUserId)
+    await this.authRepo.resetUserMfaCredentials(ctx.organizationId, target.id)
+    const updatedUser = await this.getUser(ctx, target.id)
+
+    if (env.resendApiKey) {
+      const org = await this.authRepo.findActiveOrganization(ctx.organizationId)
+      const orgName = org?.name || 'AES Nexus ERP'
+      void notificacionesService
+        .sendEmailViaResend(ctx.organizationId, {
+          to: [target.email],
+          subject: `Tu verificación 2FA fue restablecida · ${orgName}`,
+          html: `<p>Hola <strong>${target.fullName.replace(/[<>&"]/g, '')}</strong>,</p><p>Un administrador de <strong>${orgName.replace(/[<>&"]/g, '')}</strong> restableció tu segundo factor de autenticación (2FA). En tu próximo inicio de sesión se te solicitará vincular una nueva app autenticadora o llave de seguridad.</p>`,
+          text: `Hola ${target.fullName}, un administrador de ${orgName} restableció tu 2FA. En tu próximo inicio de sesión deberás vincular un nuevo 2FA.`,
+          eventType: 'admin_reset_user_2fa',
+          metadata: { userId: target.id, resetBy: actor.id },
+        })
+        .catch(() => {})
+    }
+
+    await this.auditRepo.append({
+      organizationId: ctx.organizationId,
+      category: 'security',
+      operation: 'update',
+      actorName: actor.fullName,
+      entityType: 'Restablecimiento 2FA de Usuario',
+      entityId: target.id,
+      summary: `El administrador ${actor.email} restableció el 2FA (TOTP/FIDO2/códigos) de ${target.email}.`,
+    })
+
+    return {
+      ok: true,
+      user: updatedUser,
+      message: `Se restableció el 2FA de ${target.fullName}. Deberá vincular un nuevo método 2FA en su próximo inicio de sesión.`,
+    }
   }
 
   // --- Roles RBAC ---

@@ -12,6 +12,9 @@ authRouter.post('/login', controller.login)
 authRouter.post('/login/mfa', controller.loginMfa)
 authRouter.post('/login/fido2/options', controller.loginFido2Options)
 authRouter.post('/login/fido2/verify', controller.loginFido2Verify)
+authRouter.post('/password-reset/request', controller.requestPasswordReset)
+authRouter.post('/password-reset/confirm', controller.confirmPasswordReset)
+authRouter.post('/password-reset/mfa', controller.resetPasswordWithMfa)
 authRouter.post('/refresh', controller.refresh)
 authRouter.post('/logout', controller.logout)
 
@@ -30,6 +33,11 @@ authRouter.delete(
   '/mfa/fido2/:credentialId',
   authenticateTenantMiddleware,
   controller.deleteFido2Key
+)
+authRouter.post(
+  '/mfa/recovery-codes/regenerate',
+  authenticateTenantMiddleware,
+  controller.regenerateRecoveryCodes
 )
 
 authRouter.post('/install/mfa-setup', authenticateTenantMiddleware, controller.installMfaSetup)

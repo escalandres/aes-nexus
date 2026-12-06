@@ -28428,6 +28428,110 @@ h1, h2, p { margin-top: 0; }
   font-weight: 600;
 }
 
+.login-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.login-field-head > span {
+  color: #4b5750;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.login-forgot-btn {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #456a61;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.15s ease;
+}
+
+.login-forgot-btn:hover {
+  color: #2f4d46;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.login-forgot-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.login-recovery-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding: 4px;
+  border: 1px solid #e2e6de;
+  border-radius: 10px;
+  background: #f5f7f3;
+}
+
+.login-recovery-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 34px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: #5b6760;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.login-recovery-tab:hover {
+  color: #2c3833;
+}
+
+.login-recovery-tab.is-active {
+  border-color: #d7e0da;
+  background: #ffffff;
+  color: #26322e;
+  box-shadow: 0 1px 3px rgba(32, 42, 40, 0.06);
+}
+
+.login-recovery-tab.is-active svg {
+  color: #456a61;
+}
+
+.login-recovery-secondary-row {
+  display: flex;
+  justify-content: center;
+  padding-top: 2px;
+}
+
+.login-success-banner {
+  border-color: #cde0d4;
+  background: #eef6f1;
+  color: #2e5948;
+}
+
+.login-mfa-help-note {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid #e3e7df;
+  border-radius: 8px;
+  background: #f8f9f6;
+  color: #5a665f;
+  font-size: 11.5px;
+  line-height: 1.45;
+  text-align: center;
+}
+
 /* ==========================================================================
    Account Installation & Company Constitution Wizard (/setup & New Account)
    ========================================================================== */
@@ -29138,10 +29242,48 @@ html.dark .install-logo-controls strong {
 html.dark .login-copy p,
 html.dark .install-wizard-title-row p,
 html.dark .login-field > span,
+html.dark .login-field-head > span,
 html.dark .install-summary-item span,
 html.dark .install-mfa-block p,
 html.dark .install-stepper-text span {
   color: #9ba8a1;
+}
+
+html.dark .login-forgot-btn {
+  color: #82b3a2;
+}
+
+html.dark .login-forgot-btn:hover {
+  color: #a6d1c2;
+}
+
+html.dark .login-recovery-tabs {
+  background: #131917;
+  border-color: #28322e;
+}
+
+html.dark .login-recovery-tab {
+  color: #96a39c;
+}
+
+html.dark .login-recovery-tab:hover {
+  color: #e4ece8;
+}
+
+html.dark .login-recovery-tab.is-active {
+  background: #1f2824;
+  border-color: #364942;
+  color: #edf2ef;
+}
+
+html.dark .login-recovery-tab.is-active svg {
+  color: #82b3a2;
+}
+
+html.dark .login-success-banner {
+  background: #15251f;
+  border-color: #2c4a3d;
+  color: #93d0b5;
 }
 
 /* ==========================================================================
@@ -29639,6 +29781,212 @@ html.dark .settings-fido2-totp-verify-row input {
   background: #1d2522;
   border-color: #2f3a35;
   color: #e6ece9;
+}
+
+html.dark .login-mfa-help-note {
+  background: #161d1a;
+  border-color: #28322e;
+  color: #9ba8a1;
+}
+
+/* Backup Recovery Regeneration & User 2FA Controls */
+.settings-recovery-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid #e4e8e1;
+  border-radius: 11px;
+  background: #f9faf8;
+}
+
+.settings-recovery-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.settings-recovery-head strong {
+  display: block;
+  font-size: 12.5px;
+  color: #25322d;
+}
+
+.settings-recovery-head span {
+  display: block;
+  font-size: 11.5px;
+  color: #66736c;
+  margin-top: 2px;
+}
+
+.settings-recovery-tip {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 11px;
+  border: 1px solid #d9e5de;
+  border-radius: 8px;
+  background: #f2f7f4;
+  color: #365c4d;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.settings-recovery-tip svg {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+
+.settings-recovery-stepup-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid #dce3da;
+  border-radius: 9px;
+  background: #ffffff;
+}
+
+.settings-recovery-mode-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.settings-recovery-mode-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #33403b;
+}
+
+.settings-recovery-mode-switch {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.settings-recovery-form-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.settings-recovery-pw-input {
+  flex: 1 1 220px;
+  min-width: 180px;
+  height: 36px;
+  padding: 0 11px;
+  border: 1px solid #d9dfd6;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #222e2a;
+  font-size: 12.5px;
+}
+
+.user-access-meta-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+}
+
+.user-mfa-tag {
+  display: inline-block;
+  padding: 1px 6px;
+  border: 1px solid #d7e3dc;
+  border-radius: 5px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.user-mfa-tag.is-enrolled {
+  background: #eef7f2;
+  border-color: #c8dfd3;
+  color: #2b5d49;
+}
+
+.user-mfa-tag.is-pending {
+  background: #fdf6eb;
+  border-color: #ead7b7;
+  color: #8b5f20;
+}
+
+.settings-users-actions-group {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.settings-password-input-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.settings-password-input-wrap input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+html.dark .settings-recovery-panel,
+.app-frame[data-theme="dark"] .settings-recovery-panel {
+  background: #1a211e;
+  border-color: #2c3732;
+}
+
+html.dark .settings-recovery-head strong,
+html.dark .settings-recovery-mode-label,
+.app-frame[data-theme="dark"] .settings-recovery-head strong,
+.app-frame[data-theme="dark"] .settings-recovery-mode-label {
+  color: #edf2ef;
+}
+
+html.dark .settings-recovery-head span,
+.app-frame[data-theme="dark"] .settings-recovery-head span {
+  color: #9ba8a1;
+}
+
+html.dark .settings-recovery-tip,
+.app-frame[data-theme="dark"] .settings-recovery-tip {
+  background: #16241f;
+  border-color: #2b453a;
+  color: #96cdb5;
+}
+
+html.dark .settings-recovery-stepup-box,
+.app-frame[data-theme="dark"] .settings-recovery-stepup-box {
+  background: #141a18;
+  border-color: #2c3732;
+}
+
+html.dark .settings-recovery-pw-input,
+.app-frame[data-theme="dark"] .settings-recovery-pw-input {
+  background: #1d2522;
+  border-color: #2f3a35;
+  color: #e6ece9;
+}
+
+html.dark .user-mfa-tag.is-enrolled,
+.app-frame[data-theme="dark"] .user-mfa-tag.is-enrolled {
+  background: #1b2c25;
+  border-color: #325447;
+  color: #8cd1b4;
+}
+
+html.dark .user-mfa-tag.is-pending,
+.app-frame[data-theme="dark"] .user-mfa-tag.is-pending {
+  background: #2b2317;
+  border-color: #4f3d23;
+  color: #e3b977;
 }
 
 /* Company Constitution Loading Screen */

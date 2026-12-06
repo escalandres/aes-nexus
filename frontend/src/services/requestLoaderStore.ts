@@ -219,6 +219,7 @@ function resolveModuleContext(path: string): string {
   if (clean.includes('/finanzas/ebp')) return 'lotes y paquetes EBP'
   if (clean.includes('/gastos/')) return 'gastos y presupuestos'
   if (clean.includes('/empresas') || clean.includes('/admin/')) return 'estructura organizacional'
+  if (clean.includes('/configuracion/monedas')) return 'monedas de la empresa'
   if (clean.includes('/configuracion/roles')) return 'roles y permisos'
   if (clean.includes('/configuracion/usuarios') || clean.includes('/users')) return 'usuarios y accesos'
   if (clean.includes('/integraciones')) return 'integraciones y webhooks'
@@ -252,6 +253,34 @@ export function describeBackendRequest(path: string, method = 'GET'): BackendReq
     return {
       title: 'Verificando código 2FA...',
       detail: 'Comprobando segundo factor de autenticación para autorizar acceso.',
+      kind: 'auth',
+    }
+  }
+  if (cleanPath.includes('/auth/password-reset/request')) {
+    return {
+      title: 'Enviando código de recuperación...',
+      detail: 'Generando verificación de un solo uso para restablecer tu acceso.',
+      kind: 'auth',
+    }
+  }
+  if (cleanPath.includes('/auth/password-reset/confirm') || cleanPath.includes('/auth/password-reset/mfa')) {
+    return {
+      title: 'Actualizando contraseña...',
+      detail: 'Validando identidad y guardando la nueva clave de acceso.',
+      kind: 'auth',
+    }
+  }
+  if (cleanPath.includes('/auth/mfa/recovery-codes/regenerate')) {
+    return {
+      title: 'Regenerando códigos de respaldo...',
+      detail: 'Emitiendo 6 nuevos códigos de un solo uso e invalidando los anteriores.',
+      kind: 'auth',
+    }
+  }
+  if (cleanPath.includes('/reset-2fa')) {
+    return {
+      title: 'Restableciendo 2FA del usuario...',
+      detail: 'Revocando factores previos y solicitando nueva vinculación al usuario.',
       kind: 'auth',
     }
   }

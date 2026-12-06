@@ -15,10 +15,12 @@ import {
   type CoreOrganizationRecord,
   type CoreUserRecord,
   type ExternalApiKeyRecord,
+  type PasswordResetTokenRecord,
   type RefreshTokenRecord,
   type RoleDefinitionEntity,
 } from '../db/storage.ts'
 import type { RoleSectionPermissions } from '../types/common.ts'
+import { AppError } from '../errors/AppError.ts'
 import { hashPassword } from '../utils/passwordHash.ts'
 
 interface OrganizationRow extends QueryResultRow {
@@ -95,7 +97,7 @@ const DEFAULT_BUILTIN_ROLES = [
       Gastos: { 'Resumen y control': 'full', 'Registro y pólizas': 'full', 'Presupuestos y alertas': 'full', 'Gastos recurrentes': 'full' },
       Reportes: { 'Resumen ejecutivo': 'full', 'Estado de Resultados': 'full', 'Finanzas y Tesorería': 'full', 'CxP y Pagos EBP': 'full', 'Ventas y CxC': 'full', 'Compras e Inventario': 'full', 'Nómina y RRHH': 'full' },
       Administración: { Subsidiarias: 'full', Departamentos: 'full', Ubicaciones: 'full', 'Flujos de devoluciones': 'full', Resumen: 'full', 'Historial de Auditoría': 'full' },
-      Configuración: { General: 'full', Organización: 'full', 'Idioma y región': 'full', Usuarios: 'full', 'Roles y permisos': 'full', Seguridad: 'full', Apariencia: 'full', Notificaciones: 'full', 'Umbrales de stock': 'full', Auditoría: 'full', Integraciones: 'full', 'Plan y facturación': 'full' },
+      Configuración: { General: 'full', Organización: 'full', 'Idioma y región': 'full', Monedas: 'full', Usuarios: 'full', 'Roles y permisos': 'full', Seguridad: 'full', Apariencia: 'full', Notificaciones: 'full', 'Umbrales de stock': 'full', Auditoría: 'full', Integraciones: 'full', 'Plan y facturación': 'full' },
     },
   },
   {
@@ -284,6 +286,60 @@ export class AuthRepository {
 
     const db = readDb()
     return db.users.length > 0
+  }
+
+  async hasAnyAdminUser(): Promise<boolean> {
+    if (isPostgresEnabled()) {
+      const res = await queryPg<{ has_admin: boolean }>(
+        `
+          SELECT EXISTS (
+            SELECT 1
+            FROM core_users u
+            JOIN core_organization_memberships m ON m.user_id = u.id
+            WHERE u.deleted_at IS NULL
+              AND u.status = 'active'
+              AND m.deleted_at IS NULL
+              AND m.status = 'active'
+              AND 'Administrador' = ANY(m.role_ids)
+          ) AS has_admin
+        `
+      )
+      return Boolean(res.rows[0]?.has_admin)
+    }
+
+    const db = readDb()
+    return db.users.some(
+      (u) =>
+        u.status === 'active' &&
+        Object.values(u.rolesByOrg).some((roles) => roles.includes('Administrador'))
+    )
+  }
+
+  async hasConstitutedCompany(): Promise<boolean> {
+    if (isPostgresEnabled()) {
+      const res = await queryPg<{ has_company: boolean }>(
+        `
+          SELECT EXISTS (
+            SELECT 1
+            FROM cfg_workspace_settings ws
+            JOIN core_organizations org ON org.id = ws.organization_id
+            WHERE ws.deleted_at IS NULL
+              AND org.deleted_at IS NULL
+              AND org.status = 'active'
+              AND (ws.general_settings->>'setupCompleted') = 'true'
+          ) AS has_company
+        `
+      )
+      return Boolean(res.rows[0]?.has_company)
+    }
+
+    const db = readDb()
+    return db.workspaceSettings.some(
+      (ws) =>
+        !ws.deletedAt &&
+        ws.generalSettings?.setupCompleted === true &&
+        db.organizations.some((o) => o.id === ws.organizationId && o.status === 'active')
+    )
   }
 
   async findUserByEmail(email: string): Promise<CoreUserRecord | undefined> {
@@ -529,6 +585,18 @@ export class AuthRepository {
 
     if (isPostgresEnabled()) {
       return withPgTransaction(DEFAULT_ORG_ID, async (client) => {
+        await client.query(`SELECT pg_advisory_xact_lock(748291)`)
+        const countRes = await client.query<{ cnt: number }>(
+          `SELECT COUNT(*)::int AS cnt FROM core_users WHERE deleted_at IS NULL`
+        )
+        if ((countRes.rows[0]?.cnt ?? 0) > 0) {
+          throw new AppError(
+            409,
+            'INVALID_STATE_TRANSITION',
+            'El administrador inicial ya fue configurado.'
+          )
+        }
+
         const userId = crypto.randomUUID()
         const userRes = await client.query<UserRow>(
           `
@@ -585,6 +653,13 @@ export class AuthRepository {
     }
 
     const db = readDb()
+    if (db.users.length > 0) {
+      throw new AppError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        'El administrador inicial ya fue configurado.'
+      )
+    }
     const now = new Date().toISOString()
     const user: CoreUserRecord = {
       id: crypto.randomUUID(),
@@ -652,6 +727,17 @@ export class AuthRepository {
 
     if (isPostgresEnabled()) {
       return withPgTransaction(targetOrgId, async (client) => {
+        await client.query(`SELECT pg_advisory_xact_lock(748291)`)
+        const countRes = await client.query<{ cnt: number }>(
+          `SELECT COUNT(*)::int AS cnt FROM core_users WHERE deleted_at IS NULL`
+        )
+        if ((countRes.rows[0]?.cnt ?? 0) > 0) {
+          throw new AppError(
+            409,
+            'INVALID_STATE_TRANSITION',
+            'La cuenta administradora inicial ya fue creada. Inicia sesión para continuar o administrar el sistema.'
+          )
+        }
         if (!params.isFirstSystemInstall) {
           await client.query(
             `
@@ -742,6 +828,13 @@ export class AuthRepository {
     }
 
     const db = readDb()
+    if (db.users.length > 0) {
+      throw new AppError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        'La cuenta administradora inicial ya fue creada. Inicia sesión para continuar o administrar el sistema.'
+      )
+    }
     if (!params.isFirstSystemInstall) {
       db.organizations.push({
         id: targetOrgId,
@@ -1013,6 +1106,24 @@ export class AuthRepository {
 
     if (isPostgresEnabled()) {
       await withPgTransaction(organizationId, async (client) => {
+        const wsCheck = await client.query<{ general_settings: Record<string, unknown> | null }>(
+          `
+            SELECT general_settings
+            FROM cfg_workspace_settings
+            WHERE organization_id = $1 AND deleted_at IS NULL
+            LIMIT 1
+            FOR UPDATE
+          `,
+          [organizationId]
+        )
+        if (wsCheck.rows[0]?.general_settings?.setupCompleted === true) {
+          throw new AppError(
+            409,
+            'INVALID_STATE_TRANSITION',
+            'La constitución inicial de la empresa ya fue completada.'
+          )
+        }
+
         await client.query(
           `
             UPDATE core_organizations
@@ -1049,6 +1160,13 @@ export class AuthRepository {
     const wsIdx = db.workspaceSettings.findIndex((s) => s.organizationId === organizationId && !s.deletedAt)
     if (wsIdx !== -1) {
       const ws = db.workspaceSettings[wsIdx]
+      if (ws.generalSettings?.setupCompleted === true) {
+        throw new AppError(
+          409,
+          'INVALID_STATE_TRANSITION',
+          'La constitución inicial de la empresa ya fue completada.'
+        )
+      }
       db.workspaceSettings[wsIdx] = {
         ...ws,
         generalSettings: { ...ws.generalSettings, ...generalPatch },
@@ -1155,6 +1273,24 @@ export class AuthRepository {
 
     if (isPostgresEnabled()) {
       return withPgTransaction(organizationId, async (client) => {
+        const wsLock = await client.query<{ general_settings: Record<string, unknown> | null }>(
+          `
+            SELECT general_settings
+            FROM cfg_workspace_settings
+            WHERE organization_id = $1 AND deleted_at IS NULL
+            LIMIT 1
+            FOR UPDATE
+          `,
+          [organizationId]
+        )
+        if (wsLock.rows[0]?.general_settings?.setupCompleted === true) {
+          throw new AppError(
+            409,
+            'INVALID_STATE_TRANSITION',
+            'La empresa ya fue constituida anteriormente. Esta ruta quedó bloqueada.'
+          )
+        }
+
         const slugCheck = await client.query<{ id: string }>(
           `SELECT id FROM core_organizations WHERE slug = $1 AND id <> $2 LIMIT 1`,
           [baseSlug, organizationId]
@@ -1226,6 +1362,15 @@ export class AuthRepository {
     }
 
     const db = readDb()
+    const wsIdx = db.workspaceSettings.findIndex((s) => s.organizationId === organizationId && !s.deletedAt)
+    if (wsIdx !== -1 && db.workspaceSettings[wsIdx].generalSettings?.setupCompleted === true) {
+      throw new AppError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        'La empresa ya fue constituida anteriormente. Esta ruta quedó bloqueada.'
+      )
+    }
+
     const slugConflict = db.organizations.some((o) => o.slug === baseSlug && o.id !== organizationId)
     const finalSlug = slugConflict ? `${baseSlug}-${organizationId.slice(0, 4)}` : baseSlug
     generalSettings.slug = finalSlug
@@ -1241,7 +1386,6 @@ export class AuthRepository {
       }
     }
 
-    const wsIdx = db.workspaceSettings.findIndex((s) => s.organizationId === organizationId && !s.deletedAt)
     if (wsIdx !== -1) {
       const ws = db.workspaceSettings[wsIdx]
       db.workspaceSettings[wsIdx] = {
@@ -1599,5 +1743,550 @@ export class AuthRepository {
         persistDb(db)
       }
     }
+  }
+
+  async revokeAllRefreshTokensForUser(userId: string): Promise<void> {
+    if (!userId) return
+    const now = new Date().toISOString()
+
+    for (const [id, rec] of refreshTokenRegistry.entries()) {
+      if (rec.userId === userId) {
+        revokedTokenFamilies.add(rec.familyId)
+        if (!rec.revokedAt) {
+          refreshTokenRegistry.set(id, { ...rec, revokedAt: now })
+        }
+      }
+    }
+
+    if (!isPostgresEnabled()) {
+      const db = readDb()
+      if (Array.isArray(db.refreshTokens) && db.refreshTokens.length > 0) {
+        let changed = false
+        db.refreshTokens = db.refreshTokens.map((item) => {
+          if (item.userId === userId && !item.revokedAt) {
+            changed = true
+            revokedTokenFamilies.add(item.familyId)
+            return { ...item, revokedAt: now }
+          }
+          return item
+        })
+        if (changed) {
+          persistDb(db)
+        }
+      }
+    }
+  }
+
+  private async hasPasswordResetTable(): Promise<boolean> {
+    if (!isPostgresEnabled()) return false
+    try {
+      const res = await queryPg<{ exists: boolean }>(
+        `SELECT to_regclass('public.core_password_reset_tokens') IS NOT NULL AS exists`
+      )
+      return Boolean(res.rows[0]?.exists)
+    } catch {
+      return false
+    }
+  }
+
+  async createPasswordResetChallenge(params: {
+    userId: string
+    codeHash: string
+    expiresAt: string
+    maxAttempts?: number
+    organizationId?: string
+  }): Promise<PasswordResetTokenRecord> {
+    const id = crypto.randomUUID()
+    const now = new Date().toISOString()
+    const maxAttempts = params.maxAttempts ?? 5
+
+    if (isPostgresEnabled()) {
+      if (await this.hasPasswordResetTable()) {
+        return withPgTransaction(null, async (client) => {
+          await client.query(
+            `
+              UPDATE core_password_reset_tokens
+              SET used_at = NOW()
+              WHERE user_id = $1 AND used_at IS NULL
+            `,
+            [params.userId]
+          )
+
+          const res = await client.query<{
+            id: string
+            user_id: string
+            code_hash: string
+            attempts: number
+            max_attempts: number
+            expires_at: Date | string
+            used_at: Date | string | null
+            created_at: Date | string
+          }>(
+            `
+              INSERT INTO core_password_reset_tokens (
+                id, user_id, code_hash, attempts, max_attempts, expires_at
+              )
+              VALUES ($1, $2, $3, 0, $4, $5::timestamptz)
+              RETURNING id, user_id, code_hash, attempts, max_attempts, expires_at, used_at, created_at
+            `,
+            [id, params.userId, params.codeHash, maxAttempts, params.expiresAt]
+          )
+
+          const row = res.rows[0]
+          return {
+            id: row.id,
+            userId: row.user_id,
+            codeHash: row.code_hash,
+            attempts: Number(row.attempts) || 0,
+            maxAttempts: Number(row.max_attempts) || maxAttempts,
+            expiresAt: toIsoString(row.expires_at),
+            usedAt: toNullableIsoString(row.used_at),
+            createdAt: toIsoString(row.created_at),
+          }
+        })
+      }
+
+      // CRUD-only Postgres role fallback: store hashed token inside cfg_workspace_settings.security_settings._passwordResetTokens
+      const targetOrgId = params.organizationId || DEFAULT_ORG_ID
+      const record: PasswordResetTokenRecord = {
+        id,
+        userId: params.userId,
+        codeHash: params.codeHash,
+        attempts: 0,
+        maxAttempts,
+        expiresAt: params.expiresAt,
+        usedAt: null,
+        createdAt: now,
+      }
+      return withPgTransaction(targetOrgId, async (client) => {
+        const res = await client.query<{ security_settings: Record<string, unknown> | null }>(
+          `
+            SELECT security_settings
+            FROM cfg_workspace_settings
+            WHERE organization_id = $1 AND deleted_at IS NULL
+            LIMIT 1
+            FOR UPDATE
+          `,
+          [targetOrgId]
+        )
+        const sec =
+          res.rows[0]?.security_settings && typeof res.rows[0].security_settings === 'object'
+            ? { ...res.rows[0].security_settings }
+            : {}
+        const map =
+          sec._passwordResetTokens && typeof sec._passwordResetTokens === 'object'
+            ? { ...(sec._passwordResetTokens as Record<string, PasswordResetTokenRecord>) }
+            : {}
+        map[params.userId] = record
+        sec._passwordResetTokens = map
+
+        if (res.rows.length > 0) {
+          await client.query(
+            `
+              UPDATE cfg_workspace_settings
+              SET security_settings = $2::jsonb,
+                  updated_at = NOW()
+              WHERE organization_id = $1
+            `,
+            [targetOrgId, JSON.stringify(sec)]
+          )
+        } else {
+          await client.query(
+            `
+              INSERT INTO cfg_workspace_settings (organization_id, security_settings)
+              VALUES ($1, $2::jsonb)
+            `,
+            [targetOrgId, JSON.stringify(sec)]
+          )
+        }
+        return record
+      })
+    }
+
+    const db = readDb()
+    const nowMs = Date.now()
+    const record: PasswordResetTokenRecord = {
+      id,
+      userId: params.userId,
+      codeHash: params.codeHash,
+      attempts: 0,
+      maxAttempts,
+      expiresAt: params.expiresAt,
+      usedAt: null,
+      createdAt: now,
+    }
+    const existing = Array.isArray(db.passwordResetTokens) ? db.passwordResetTokens : []
+    db.passwordResetTokens = [
+      ...existing
+        .filter((item) => {
+          const expMs = Date.parse(item.expiresAt)
+          return !Number.isFinite(expMs) || expMs >= nowMs - 24 * 60 * 60 * 1000
+        })
+        .map((item) =>
+          item.userId === params.userId && !item.usedAt ? { ...item, usedAt: now } : item
+        ),
+      record,
+    ].slice(-300)
+    persistDb(db)
+    return record
+  }
+
+  async consumeOrIncrementPasswordResetChallenge(params: {
+    userId: string
+    submittedCodeHash: string
+    newPasswordHash: string
+    organizationIds?: string[]
+  }): Promise<
+    | { ok: true }
+    | { ok: false; reason: 'expired_or_missing' }
+    | { ok: false; reason: 'invalid_code'; attemptsRemaining: number }
+  > {
+    if (isPostgresEnabled()) {
+      if (await this.hasPasswordResetTable()) {
+        const outcome = await withPgTransaction<
+          | { ok: true }
+          | { ok: false; reason: 'expired_or_missing' }
+          | { ok: false; reason: 'invalid_code'; attemptsRemaining: number }
+        >(null, async (client) => {
+          const res = await client.query<{
+            id: string
+            code_hash: string
+            attempts: number
+            max_attempts: number
+            expires_at: Date | string
+            used_at: Date | string | null
+          }>(
+            `
+              SELECT id, code_hash, attempts, max_attempts, expires_at, used_at
+              FROM core_password_reset_tokens
+              WHERE user_id = $1 AND used_at IS NULL
+              ORDER BY created_at DESC
+              LIMIT 1
+              FOR UPDATE
+            `,
+            [params.userId]
+          )
+
+          const row = res.rows[0]
+          if (!row || row.used_at) {
+            return { ok: false, reason: 'expired_or_missing' }
+          }
+
+          const expMs = new Date(row.expires_at).getTime()
+          if (!Number.isFinite(expMs) || expMs <= Date.now() || row.attempts >= row.max_attempts) {
+            await client.query(
+              `UPDATE core_password_reset_tokens SET used_at = NOW() WHERE id = $1`,
+              [row.id]
+            )
+            return { ok: false, reason: 'expired_or_missing' }
+          }
+
+          const expectedBuf = Buffer.from(row.code_hash, 'utf8')
+          const submittedBuf = Buffer.from(params.submittedCodeHash, 'utf8')
+          const matches =
+            expectedBuf.length === submittedBuf.length &&
+            crypto.timingSafeEqual(expectedBuf, submittedBuf)
+
+          if (!matches) {
+            const nextAttempts = Number(row.attempts) + 1
+            const exhausted = nextAttempts >= Number(row.max_attempts)
+            await client.query(
+              `
+                UPDATE core_password_reset_tokens
+                SET attempts = $2,
+                    used_at = CASE WHEN $3 THEN NOW() ELSE NULL END
+                WHERE id = $1
+              `,
+              [row.id, nextAttempts, exhausted]
+            )
+            return {
+              ok: false,
+              reason: 'invalid_code',
+              attemptsRemaining: Math.max(0, Number(row.max_attempts) - nextAttempts),
+            }
+          }
+
+          await client.query(
+            `UPDATE core_password_reset_tokens SET used_at = NOW() WHERE id = $1`,
+            [row.id]
+          )
+          if (params.newPasswordHash) {
+            await client.query(
+              `
+                UPDATE core_users
+                SET password_hash = $2,
+                    updated_at = NOW()
+                WHERE id = $1
+              `,
+              [params.userId, params.newPasswordHash]
+            )
+          }
+          return { ok: true }
+        })
+
+        if (outcome.ok) {
+          await this.revokeAllRefreshTokensForUser(params.userId)
+        }
+        return outcome
+      }
+
+      // CRUD-only Postgres fallback via cfg_workspace_settings.security_settings._passwordResetTokens
+      const candidateOrgIds = Array.from(
+        new Set([...(params.organizationIds || []), DEFAULT_ORG_ID].filter(Boolean))
+      )
+      for (const orgId of candidateOrgIds) {
+        const outcome = await withPgTransaction<
+          | { ok: true }
+          | { ok: false; reason: 'expired_or_missing' }
+          | { ok: false; reason: 'invalid_code'; attemptsRemaining: number }
+          | null
+        >(orgId, async (client) => {
+          const res = await client.query<{ security_settings: Record<string, unknown> | null }>(
+            `
+              SELECT security_settings
+              FROM cfg_workspace_settings
+              WHERE organization_id = $1 AND deleted_at IS NULL
+              LIMIT 1
+              FOR UPDATE
+            `,
+            [orgId]
+          )
+          const sec =
+            res.rows[0]?.security_settings && typeof res.rows[0].security_settings === 'object'
+              ? { ...res.rows[0].security_settings }
+              : null
+          if (!sec || !sec._passwordResetTokens || typeof sec._passwordResetTokens !== 'object') {
+            return null
+          }
+          const map = { ...(sec._passwordResetTokens as Record<string, PasswordResetTokenRecord>) }
+          const current = map[params.userId]
+          if (!current || current.usedAt) {
+            return null
+          }
+
+          const now = new Date().toISOString()
+          const expMs = Date.parse(current.expiresAt)
+          if (!Number.isFinite(expMs) || expMs <= Date.now() || current.attempts >= current.maxAttempts) {
+            map[params.userId] = { ...current, usedAt: now }
+            sec._passwordResetTokens = map
+            await client.query(
+              `UPDATE cfg_workspace_settings SET security_settings = $2::jsonb, updated_at = NOW() WHERE organization_id = $1`,
+              [orgId, JSON.stringify(sec)]
+            )
+            return { ok: false, reason: 'expired_or_missing' }
+          }
+
+          const expectedBuf = Buffer.from(current.codeHash, 'utf8')
+          const submittedBuf = Buffer.from(params.submittedCodeHash, 'utf8')
+          const matches =
+            expectedBuf.length === submittedBuf.length &&
+            crypto.timingSafeEqual(expectedBuf, submittedBuf)
+
+          if (!matches) {
+            const nextAttempts = current.attempts + 1
+            const exhausted = nextAttempts >= current.maxAttempts
+            map[params.userId] = {
+              ...current,
+              attempts: nextAttempts,
+              usedAt: exhausted ? now : null,
+            }
+            sec._passwordResetTokens = map
+            await client.query(
+              `UPDATE cfg_workspace_settings SET security_settings = $2::jsonb, updated_at = NOW() WHERE organization_id = $1`,
+              [orgId, JSON.stringify(sec)]
+            )
+            return {
+              ok: false,
+              reason: 'invalid_code',
+              attemptsRemaining: Math.max(0, current.maxAttempts - nextAttempts),
+            }
+          }
+
+          map[params.userId] = { ...current, usedAt: now }
+          sec._passwordResetTokens = map
+          await client.query(
+            `UPDATE cfg_workspace_settings SET security_settings = $2::jsonb, updated_at = NOW() WHERE organization_id = $1`,
+            [orgId, JSON.stringify(sec)]
+          )
+          if (params.newPasswordHash) {
+            await client.query(
+              `UPDATE core_users SET password_hash = $2, updated_at = NOW() WHERE id = $1`,
+              [params.userId, params.newPasswordHash]
+            )
+          }
+          return { ok: true }
+        })
+
+        if (outcome !== null) {
+          if (outcome.ok) {
+            await this.revokeAllRefreshTokensForUser(params.userId)
+          }
+          return outcome
+        }
+      }
+      return { ok: false, reason: 'expired_or_missing' }
+    }
+
+    const db = readDb()
+    const tokens = Array.isArray(db.passwordResetTokens) ? db.passwordResetTokens : []
+    let targetIdx = -1
+    for (let i = tokens.length - 1; i >= 0; i -= 1) {
+      if (tokens[i].userId === params.userId && !tokens[i].usedAt) {
+        targetIdx = i
+        break
+      }
+    }
+
+    if (targetIdx === -1) {
+      return { ok: false, reason: 'expired_or_missing' }
+    }
+
+    const now = new Date().toISOString()
+    const current = tokens[targetIdx]
+    const expMs = Date.parse(current.expiresAt)
+    if (!Number.isFinite(expMs) || expMs <= Date.now() || current.attempts >= current.maxAttempts) {
+      tokens[targetIdx] = { ...current, usedAt: now }
+      db.passwordResetTokens = tokens
+      persistDb(db)
+      return { ok: false, reason: 'expired_or_missing' }
+    }
+
+    const expectedBuf = Buffer.from(current.codeHash, 'utf8')
+    const submittedBuf = Buffer.from(params.submittedCodeHash, 'utf8')
+    const matches =
+      expectedBuf.length === submittedBuf.length &&
+      crypto.timingSafeEqual(expectedBuf, submittedBuf)
+
+    if (!matches) {
+      const nextAttempts = current.attempts + 1
+      const exhausted = nextAttempts >= current.maxAttempts
+      tokens[targetIdx] = {
+        ...current,
+        attempts: nextAttempts,
+        usedAt: exhausted ? now : null,
+      }
+      db.passwordResetTokens = tokens
+      persistDb(db)
+      return {
+        ok: false,
+        reason: 'invalid_code',
+        attemptsRemaining: Math.max(0, current.maxAttempts - nextAttempts),
+      }
+    }
+
+    tokens[targetIdx] = { ...current, usedAt: now }
+    db.passwordResetTokens = tokens
+    if (params.newPasswordHash) {
+      const uIdx = db.users.findIndex((u) => u.id === params.userId)
+      if (uIdx !== -1) {
+        db.users[uIdx] = {
+          ...db.users[uIdx],
+          passwordHash: params.newPasswordHash,
+          updatedAt: now,
+        }
+      }
+    }
+    persistDb(db)
+    await this.revokeAllRefreshTokensForUser(params.userId)
+    return { ok: true }
+  }
+
+  async resetUserMfaCredentials(
+    organizationId: string,
+    userId: string,
+    opts?: {
+      newEncryptedSecret?: string
+      recoveryHashes?: string[]
+    }
+  ): Promise<void> {
+    const now = new Date().toISOString()
+    const nextCred: StoredMfaCredential = {
+      encryptedSecret: opts?.newEncryptedSecret || '',
+      totpVerified: false,
+      recoveryHashes: opts?.recoveryHashes || [],
+      fido2Credentials: [],
+      pendingWebAuthnChallenge: null,
+      pendingAt: opts?.newEncryptedSecret ? now : undefined,
+    }
+
+    if (isPostgresEnabled()) {
+      await withPgTransaction(organizationId, async (client) => {
+        const res = await client.query<{ security_settings: Record<string, unknown> | null }>(
+          `
+            SELECT security_settings
+            FROM cfg_workspace_settings
+            WHERE organization_id = $1 AND deleted_at IS NULL
+            LIMIT 1
+            FOR UPDATE
+          `,
+          [organizationId]
+        )
+
+        const currentSec =
+          res.rows[0]?.security_settings && typeof res.rows[0].security_settings === 'object'
+            ? { ...res.rows[0].security_settings }
+            : {}
+        const currentMap =
+          currentSec._mfaCredentials && typeof currentSec._mfaCredentials === 'object'
+            ? { ...(currentSec._mfaCredentials as Record<string, StoredMfaCredential>) }
+            : {}
+        currentMap[userId] = nextCred
+        currentSec._mfaCredentials = currentMap
+
+        if (res.rows.length > 0) {
+          await client.query(
+            `
+              UPDATE cfg_workspace_settings
+              SET security_settings = $2::jsonb,
+                  updated_at = NOW()
+              WHERE organization_id = $1
+            `,
+            [organizationId, JSON.stringify(currentSec)]
+          )
+        } else {
+          await client.query(
+            `
+              INSERT INTO cfg_workspace_settings (organization_id, security_settings)
+              VALUES ($1, $2::jsonb)
+            `,
+            [organizationId, JSON.stringify(currentSec)]
+          )
+        }
+
+        await client.query(
+          `
+            UPDATE core_users
+            SET mfa_enrolled = FALSE,
+                updated_at = NOW()
+            WHERE id = $1
+          `,
+          [userId]
+        )
+      })
+      await this.revokeAllRefreshTokensForUser(userId)
+      return
+    }
+
+    const db = readDb()
+    const wsIdx = db.workspaceSettings.findIndex((s) => s.organizationId === organizationId && !s.deletedAt)
+    if (wsIdx !== -1) {
+      const sec = { ...db.workspaceSettings[wsIdx].securitySettings }
+      const map = {
+        ...((sec._mfaCredentials as Record<string, StoredMfaCredential> | undefined) || {}),
+      }
+      map[userId] = nextCred
+      sec._mfaCredentials = map
+      db.workspaceSettings[wsIdx] = {
+        ...db.workspaceSettings[wsIdx],
+        securitySettings: sec,
+        updatedAt: now,
+      }
+    }
+    const uIdx = db.users.findIndex((u) => u.id === userId)
+    if (uIdx !== -1) {
+      db.users[uIdx] = { ...db.users[uIdx], mfaEnrolled: false, updatedAt: now }
+    }
+    persistDb(db)
+    await this.revokeAllRefreshTokensForUser(userId)
   }
 }

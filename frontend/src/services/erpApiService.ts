@@ -73,6 +73,7 @@ import {
   type ExternalSystemType,
   type RoleDefinition,
   type RoleSectionPermissions,
+  type WorkspaceUserRecord,
 } from '../data/settings'
 
 export interface DirectoryApiRecord {
@@ -3729,6 +3730,162 @@ export async function deleteStorageAttachmentApi(
 ): Promise<{ deleted: true; id: string }> {
   return apiRequest(`/storage/objects/${encodeURIComponent(id)}`, {
     method: 'DELETE',
+  })
+}
+
+export interface BackendWorkspaceUserRow {
+  id: string
+  email: string
+  fullName: string
+  avatarInitials: string
+  status: 'active' | 'suspended'
+  mfaEnrolled?: boolean
+  role: string
+  roles?: string[]
+  createdAt: string
+  updatedAt: string
+}
+
+function mapBackendWorkspaceUser(row: BackendWorkspaceUserRow): WorkspaceUserRecord {
+  const roles =
+    Array.isArray(row.roles) && row.roles.length > 0
+      ? row.roles
+      : row.role
+      ? [row.role]
+      : ['Operaciones']
+  return {
+    id: row.id,
+    name: row.fullName,
+    email: row.email,
+    role: roles[0] || 'Operaciones',
+    roles,
+    status: row.status === 'suspended' ? 'suspended' : 'active',
+    mfaEnrolled: typeof row.mfaEnrolled === 'boolean' ? row.mfaEnrolled : undefined,
+    lastLogin: row.mfaEnrolled ? '2FA activo' : 'Pendiente de vincular 2FA',
+    avatarInitials: row.avatarInitials || 'US',
+  }
+}
+
+export async function fetchWorkspaceUsersApi(): Promise<{
+  users: WorkspaceUserRecord[]
+  defaultNewUserRole: string
+}> {
+  if (!isApiAuthenticated()) {
+    return { users: [], defaultNewUserRole: 'Operaciones' }
+  }
+  const res = await apiRequest<{
+    data: BackendWorkspaceUserRow[]
+    defaultNewUserRole?: string
+  }>('/configuracion/users', { method: 'GET' })
+  const rows = Array.isArray(res?.data) ? res.data : []
+  return {
+    users: rows.map(mapBackendWorkspaceUser),
+    defaultNewUserRole: res?.defaultNewUserRole || 'Operaciones',
+  }
+}
+
+export async function createWorkspaceUserApi(input: {
+  fullName: string
+  email: string
+  password: string
+  roles: string[]
+}): Promise<WorkspaceUserRecord> {
+  const created = await apiRequest<BackendWorkspaceUserRow>('/configuracion/users', {
+    method: 'POST',
+    idempotencyKey: createIdempotencyKey('cfg_usr'),
+    body: JSON.stringify({
+      fullName: input.fullName.trim(),
+      email: input.email.trim().toLowerCase(),
+      password: input.password,
+      roles: input.roles,
+    }),
+  })
+  return mapBackendWorkspaceUser(created)
+}
+
+export async function updateWorkspaceUserStatusApi(
+  userId: string,
+  status: 'active' | 'suspended'
+): Promise<WorkspaceUserRecord> {
+  const updated = await apiRequest<BackendWorkspaceUserRow>(
+    `/configuracion/users/${encodeURIComponent(userId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    }
+  )
+  return mapBackendWorkspaceUser(updated)
+}
+
+export async function resetWorkspaceUserMfaApi(
+  userId: string,
+  adminPassword: string
+): Promise<{ ok: boolean; user: WorkspaceUserRecord; message: string }> {
+  const res = await apiRequest<{
+    ok: boolean
+    user: BackendWorkspaceUserRow
+    message: string
+  }>(`/configuracion/users/${encodeURIComponent(userId)}/reset-2fa`, {
+    method: 'POST',
+    body: JSON.stringify({ adminPassword }),
+  })
+  return {
+    ok: Boolean(res.ok),
+    user: mapBackendWorkspaceUser(res.user),
+    message: res.message,
+  }
+}
+
+export interface BackendOperatingCurrenciesResponse {
+  organizationId: string
+  reportingCurrency: string
+  allowMultiCurrency: boolean
+  autoConvertReports: boolean
+  currencies: Array<{
+    code: string
+    name: string
+    symbol: string
+    rateToMxn: number
+    decimals: 0 | 2 | 4
+    enabled: boolean
+    isCustom?: boolean
+    notes?: string
+  }>
+  updatedAt: string
+}
+
+export async function fetchOperatingCurrenciesApi(): Promise<BackendOperatingCurrenciesResponse> {
+  return apiRequest<BackendOperatingCurrenciesResponse>('/configuracion/monedas', {
+    method: 'GET',
+  })
+}
+
+export async function saveOperatingCurrenciesApi(payload: {
+  allowMultiCurrency: boolean
+  autoConvertReports: boolean
+  currencies: Array<{
+    code: string
+    name: string
+    symbol: string
+    rateToMxn: number
+    decimals: 0 | 2 | 4
+    enabled: boolean
+    isCustom?: boolean
+    notes?: string
+  }>
+}): Promise<BackendOperatingCurrenciesResponse> {
+  return apiRequest<BackendOperatingCurrenciesResponse>('/configuracion/monedas', {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function updateGeneralSettingsApi(
+  patch: Record<string, unknown>
+): Promise<{ organizationId: string; section: string; data: Record<string, unknown>; updatedAt: string }> {
+  return apiRequest('/configuracion/general', {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
   })
 }
 

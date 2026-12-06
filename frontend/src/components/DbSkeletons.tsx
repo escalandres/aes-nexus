@@ -15,6 +15,7 @@ export type SettingsSkeletonVariant =
   | 'General'
   | 'Organización'
   | 'Idioma y región'
+  | 'Monedas'
   | 'Usuarios'
   | 'Roles y permisos'
   | 'Seguridad'
@@ -400,7 +401,7 @@ export function SettingsSectionSkeleton({
           {renderFormCard(2, 2)}
           <SkeletonTableCard rows={5} cols={5} withFilterBar={false} />
         </div>
-      ) : variant === 'Umbrales de stock' ? (
+      ) : variant === 'Umbrales de stock' || variant === 'Monedas' ? (
         <div className="settings-card-group">
           <SkeletonKpiRow count={4} />
           <SkeletonTableCard rows={5} cols={5} />

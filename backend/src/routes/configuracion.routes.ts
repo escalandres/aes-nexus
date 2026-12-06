@@ -63,6 +63,23 @@ configuracionRouter.patch(
   controller.updateSectionHandler('localeSettings', 'Idioma y región')
 )
 
+// Monedas operativas
+configuracionRouter.get(
+  '/monedas',
+  requireSectionAccess('Configuración', 'Monedas', 'view'),
+  controller.getOperatingCurrencies
+)
+configuracionRouter.put(
+  '/monedas',
+  requireSectionAccess('Configuración', 'Monedas', 'edit'),
+  controller.updateOperatingCurrencies
+)
+configuracionRouter.patch(
+  '/monedas',
+  requireSectionAccess('Configuración', 'Monedas', 'edit'),
+  controller.updateOperatingCurrencies
+)
+
 // Seguridad
 configuracionRouter.get(
   '/seguridad',
@@ -152,6 +169,11 @@ configuracionRouter.get('/users/:id', requireSectionAccess('Configuración', 'Us
 configuracionRouter.post('/users', requireSectionAccess('Configuración', 'Usuarios', 'create'), controller.createUser)
 configuracionRouter.put('/users/:id', requireSectionAccess('Configuración', 'Usuarios', 'edit'), controller.updateUser)
 configuracionRouter.patch('/users/:id', requireSectionAccess('Configuración', 'Usuarios', 'edit'), controller.updateUser)
+configuracionRouter.post(
+  '/users/:id/reset-2fa',
+  requireSectionAccess('Configuración', 'Usuarios', 'edit'),
+  controller.resetUserTwoFactor
+)
 configuracionRouter.put(
   '/default-new-user-role',
   requireSectionAccess('Configuración', 'Usuarios', 'edit'),

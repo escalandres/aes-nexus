@@ -1113,10 +1113,22 @@ export interface RefreshTokenRecord {
   createdAt: string
 }
 
+export interface PasswordResetTokenRecord {
+  id: string
+  userId: string
+  codeHash: string
+  attempts: number
+  maxAttempts: number
+  expiresAt: string
+  usedAt: string | null
+  createdAt: string
+}
+
 export interface DatabaseState {
   organizations: CoreOrganizationRecord[]
   users: CoreUserRecord[]
   refreshTokens?: RefreshTokenRecord[]
+  passwordResetTokens?: PasswordResetTokenRecord[]
   apiKeys: ExternalApiKeyRecord[]
   roles: RoleDefinitionEntity[]
   clients: ClientEntity[]
@@ -1353,7 +1365,7 @@ function createInitialSeed(): DatabaseState {
           Gastos: { 'Resumen y control': 'full', 'Registro y pólizas': 'full', 'Presupuestos y alertas': 'full', 'Gastos recurrentes': 'full' },
           Reportes: { 'Resumen ejecutivo': 'full', 'Estado de Resultados': 'full', 'Finanzas y Tesorería': 'full', 'CxP y Pagos EBP': 'full', 'Ventas y CxC': 'full', 'Compras e Inventario': 'full', 'Nómina y RRHH': 'full' },
           Administración: { Subsidiarias: 'full', Departamentos: 'full', Ubicaciones: 'full', 'Flujos de devoluciones': 'full', Resumen: 'full', 'Historial de Auditoría': 'full' },
-          Configuración: { General: 'full', Organización: 'full', 'Idioma y región': 'full', Usuarios: 'full', 'Roles y permisos': 'full', Seguridad: 'full', Apariencia: 'full', Notificaciones: 'full', 'Umbrales de stock': 'full', Auditoría: 'full', Integraciones: 'full', 'Plan y facturación': 'full' },
+          Configuración: { General: 'full', Organización: 'full', 'Idioma y región': 'full', Monedas: 'full', Usuarios: 'full', 'Roles y permisos': 'full', Seguridad: 'full', Apariencia: 'full', Notificaciones: 'full', 'Umbrales de stock': 'full', Auditoría: 'full', Integraciones: 'full', 'Plan y facturación': 'full' },
         },
         externalId: null,
         externalSource: null,
@@ -3298,6 +3310,7 @@ function createInitialSeed(): DatabaseState {
     notificationDeliveryLogs: [],
     attachments: [],
     refreshTokens: [],
+    passwordResetTokens: [],
     auditLogs: [],
     idempotencyKeys: [],
     folioSequences: {},
@@ -3426,6 +3439,9 @@ export function readDb(): DatabaseState {
       }
       if (!Array.isArray(parsed.refreshTokens)) {
         parsed.refreshTokens = []
+      }
+      if (!Array.isArray(parsed.passwordResetTokens)) {
+        parsed.passwordResetTokens = []
       }
       cachedState = parsed
       return cachedState

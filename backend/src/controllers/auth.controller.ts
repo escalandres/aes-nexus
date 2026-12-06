@@ -100,6 +100,31 @@ const loginFido2VerifySchema = z.object({
   credential: z.record(z.string(), z.unknown()),
 })
 
+const passwordResetRequestSchema = z.object({
+  email: z.string().trim().email().max(180),
+})
+
+const passwordResetConfirmSchema = z.object({
+  email: z.string().trim().email().max(180),
+  code: z.string().trim().min(6).max(32),
+  newPassword: z.string().min(8).max(128),
+})
+
+const passwordResetMfaSchema = z.object({
+  email: z.string().trim().email().max(180),
+  mfaCode: z.string().trim().min(6).max(32),
+  newPassword: z.string().min(8).max(128),
+})
+
+const regenerateRecoveryCodesSchema = z
+  .object({
+    currentPassword: z.string().min(1).max(128).optional(),
+    totpCode: z.string().trim().min(6).max(12).optional(),
+  })
+  .refine((d) => Boolean(d.currentPassword || d.totpCode), {
+    message: 'Debes proporcionar tu contraseña actual o un código TOTP de 6 dígitos.',
+  })
+
 const issueApiKeySchema = z.object({
   name: z.string().trim().min(2).max(140),
   externalSystem: z
@@ -174,6 +199,11 @@ export class AuthController {
     res.json(await this.authService.deleteFido2Credential(req.tenantContext!, credentialId))
   }
 
+  regenerateRecoveryCodes = async (req: Request, res: Response): Promise<void> => {
+    const body = regenerateRecoveryCodesSchema.parse(req.body || {})
+    res.json(await this.authService.regenerateRecoveryCodes(req.tenantContext!, body))
+  }
+
   installLocalization = async (req: Request, res: Response): Promise<void> => {
     const body = installLocalizationSchema.parse(req.body)
     res.json(await this.authService.saveInstallLocalization(req.tenantContext!, body))
@@ -222,6 +252,21 @@ export class AuthController {
     })
     setRefreshTokenCookie(req, res, refreshToken)
     res.json(publicPayload)
+  }
+
+  requestPasswordReset = async (req: Request, res: Response): Promise<void> => {
+    const body = passwordResetRequestSchema.parse(req.body)
+    res.json(await this.authService.requestPasswordReset(body))
+  }
+
+  confirmPasswordReset = async (req: Request, res: Response): Promise<void> => {
+    const body = passwordResetConfirmSchema.parse(req.body)
+    res.json(await this.authService.confirmPasswordResetWithEmailCode(body))
+  }
+
+  resetPasswordWithMfa = async (req: Request, res: Response): Promise<void> => {
+    const body = passwordResetMfaSchema.parse(req.body)
+    res.json(await this.authService.resetPasswordWithMfa(body))
   }
 
   refresh = async (req: Request, res: Response): Promise<void> => {

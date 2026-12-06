@@ -213,9 +213,26 @@ model User {
   employees           Employee[]
   supportTickets      SupportTicket[]
   uploadedAttachments Attachment[]
+  passwordResetTokens PasswordResetToken[]
 
   @@index([externalSource, externalId])
   @@map("core_users")
+}
+
+model PasswordResetToken {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId      String    @map("user_id") @db.Uuid
+  codeHash    String    @map("code_hash") @db.VarChar(64)
+  attempts    Int       @default(0)
+  maxAttempts Int       @default(5) @map("max_attempts")
+  expiresAt   DateTime  @map("expires_at") @db.Timestamptz(6)
+  usedAt      DateTime? @map("used_at") @db.Timestamptz(6)
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@map("core_password_reset_tokens")
 }
 
 model OrganizationMembership {

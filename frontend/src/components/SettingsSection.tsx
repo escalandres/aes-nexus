@@ -152,6 +152,7 @@ import {
   clearIntegrationLogsApi,
   createCommercialIntegrationApi,
   createCustomIntegrationApi,
+  createWorkspaceUserApi,
   deleteCommercialIntegrationApi,
   deleteCustomIntegrationApi,
   deleteRoleApi,
@@ -159,8 +160,10 @@ import {
   fetchIntegrationsApi,
   fetchNotificationStatusApi,
   fetchRolesApi,
+  fetchWorkspaceUsersApi,
   isApiAuthenticated,
   isUuid,
+  resetWorkspaceUserMfaApi,
   rotateCustomIntegrationKeyApi,
   saveNotificationPreferencesApi,
   saveRoleApi,
@@ -169,6 +172,7 @@ import {
   updateCommercialIntegrationApi,
   updateCustomIntegrationApi,
   updateCustomIntegrationStatusApi,
+  updateWorkspaceUserStatusApi,
   uploadStorageAttachmentApi,
   type NotificationProviderStatus,
 } from '../services/erpApiService'
@@ -177,6 +181,7 @@ import {
   fetchMfaStatus,
   fetchOrRegenerateMfaSetup,
   isFido2SupportedInBrowser,
+  regenerateRecoveryCodes,
   registerFido2Credential,
   verifyInstallMfa,
   type MfaSetupPayload,
@@ -421,6 +426,11 @@ export function SettingsSection({
 
   // 4. USERS & ACCESS
   const [users, setUsers] = useState<UserMember[]>(() => loadStoredWorkspaceUsers())
+  const [isLoadingWorkspaceUsers, setIsLoadingWorkspaceUsers] = useState(false)
+  const [reset2faTargetUser, setReset2faTargetUser] = useState<UserMember | null>(null)
+  const [reset2faAdminPassword, setReset2faAdminPassword] = useState('')
+  const [showReset2faPassword, setShowReset2faPassword] = useState(false)
+  const [isResettingUser2fa, setIsResettingUser2fa] = useState(false)
 
   // 5. SECURITY SETTINGS
   const [security, setSecurity] = useState<SecuritySettings>(() => {
@@ -474,6 +484,11 @@ export function SettingsSection({
   const [settingsTotpCode, setSettingsTotpCode] = useState('')
   const [isLoadingSettingsTotp, setIsLoadingSettingsTotp] = useState(false)
   const [isVerifyingSettingsTotp, setIsVerifyingSettingsTotp] = useState(false)
+  const [showRegenRecoveryBox, setShowRegenRecoveryBox] = useState(false)
+  const [regenVerifyMode, setRegenVerifyMode] = useState<'password' | 'totp'>('password')
+  const [regenCurrentPassword, setRegenCurrentPassword] = useState('')
+  const [regenTotpCode, setRegenTotpCode] = useState('')
+  const [isRegeneratingRecovery, setIsRegeneratingRecovery] = useState(false)
   const fido2BrowserSupported = isFido2SupportedInBrowser()
 
   useEffect(() => {
@@ -498,6 +513,32 @@ export function SettingsSection({
       })
       .finally(() => {
         if (!cancelled) setIsLoadingMfaStatus(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [activeSetting])
+
+  useEffect(() => {
+    if (activeSetting !== 'Usuarios' || !isApiAuthenticated()) return
+    let cancelled = false
+    setIsLoadingWorkspaceUsers(true)
+    void fetchWorkspaceUsersApi()
+      .then((res) => {
+        if (cancelled) return
+        if (Array.isArray(res.users) && res.users.length > 0) {
+          persistUsers(res.users)
+        }
+        if (res.defaultNewUserRole) {
+          setDefaultNewUserRole(res.defaultNewUserRole)
+          saveDefaultNewUserRole(res.defaultNewUserRole)
+        }
+      })
+      .catch(() => {
+        // Retain cached workspace users if backend is temporarily unreachable
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingWorkspaceUsers(false)
       })
     return () => {
       cancelled = true
@@ -1278,6 +1319,9 @@ export function SettingsSection({
   const [showInviteModal, setShowInviteModal] = useState(false)
   const [inviteName, setInviteName] = useState('')
   const [inviteEmail, setInviteEmail] = useState('')
+  const [inviteTempPassword, setInviteTempPassword] = useState('')
+  const [showInviteTempPassword, setShowInviteTempPassword] = useState(false)
+  const [isSubmittingInvite, setIsSubmittingInvite] = useState(false)
   const [inviteRoles, setInviteRoles] = useState<RoleKey[]>(() => [
     loadDefaultNewUserRole(loadStoredRoleDefinitions()),
   ])
@@ -1788,6 +1832,63 @@ export function SettingsSection({
     }
   }
 
+  const handleRegenerateSettingsRecovery = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (isRegeneratingRecovery) return
+    setMfaStatusError('')
+
+    if (regenVerifyMode === 'totp') {
+      const cleanTotp = regenTotpCode.trim().replace(/\s+/g, '')
+      if (!/^\d{6}$/.test(cleanTotp)) {
+        toast.warning('Ingresa el código actual de 6 dígitos de tu app autenticadora.', 'Verificación 2FA')
+        return
+      }
+    } else if (!regenCurrentPassword.trim()) {
+      toast.warning('Ingresa tu contraseña actual para confirmar la regeneración.', 'Verificación requerida')
+      return
+    }
+
+    setIsRegeneratingRecovery(true)
+    try {
+      const res = await regenerateRecoveryCodes(
+        regenVerifyMode === 'totp'
+          ? { totpCode: regenTotpCode.trim().replace(/\s+/g, '') }
+          : { currentPassword: regenCurrentPassword }
+      )
+      setSettingsRecoveryCodes(res.recoveryCodes)
+      setMfaStatus((prev) =>
+        prev
+          ? { ...prev, recoveryCodesRemaining: res.recoveryCodesRemaining }
+          : {
+              mfaEnrolled: true,
+              hasTotp: regenVerifyMode === 'totp',
+              fido2Keys: [],
+              recoveryCodesRemaining: res.recoveryCodesRemaining,
+            }
+      )
+      setShowRegenRecoveryBox(false)
+      setRegenCurrentPassword('')
+      setRegenTotpCode('')
+      recordAudit({
+        category: 'security',
+        action: 'Códigos de respaldo 2FA regenerados',
+        detail: `Se generaron ${res.recoveryCodesRemaining} nuevos códigos de respaldo para ${currentUserName}.`,
+        user: currentUserName,
+      })
+      toast.success(
+        `Se generaron ${res.recoveryCodesRemaining} nuevos códigos de respaldo. Los anteriores quedaron revocados.`,
+        'Códigos de respaldo'
+      )
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'No fue posible regenerar los códigos de respaldo.'
+      setMfaStatusError(msg)
+      toast.error(msg, 'Códigos de respaldo')
+    } finally {
+      setIsRegeneratingRecovery(false)
+    }
+  }
+
   const handleSaveNotifications = async () => {
     let parsedPush: Record<string, unknown> = {}
     let parsedEmail: Record<string, unknown> = {}
@@ -1845,8 +1946,9 @@ export function SettingsSection({
   }
 
   // Invite user handler
-  const handleInviteUserSubmit = (e: React.FormEvent) => {
+  const handleInviteUserSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (isSubmittingInvite) return
     if (!inviteName.trim() || !inviteEmail.trim()) {
       toast.warning(t('settings.users.missingFieldsToast'), t('settings.users.missingFieldsTitle'))
       return
@@ -1860,13 +1962,28 @@ export function SettingsSection({
       )
       return
     }
-    const initials = inviteName
-      .split(' ')
-      .slice(0, 2)
-      .map((n) => n[0]?.toUpperCase() || '')
-      .join('') || 'US'
 
-    const newUser: UserMember = {
+    if (isApiAuthenticated() && inviteTempPassword.length < 8) {
+      toast.warning(
+        'Asigna una contraseña temporal inicial de al menos 8 caracteres para crear el acceso.',
+        t('settings.users.missingFieldsTitle')
+      )
+      return
+    }
+
+    const initials =
+      inviteName
+        .split(' ')
+        .slice(0, 2)
+        .map((n) => n[0]?.toUpperCase() || '')
+        .join('') || 'US'
+
+    const roleSummary = selectedRoleIds
+      .map((rId) => getRoleLabel(rId))
+      .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))
+      .join(', ')
+
+    let createdUser: UserMember = {
       id: `usr_${Date.now()}`,
       name: inviteName.trim(),
       email: inviteEmail.trim().toLowerCase(),
@@ -1877,26 +1994,44 @@ export function SettingsSection({
       avatarInitials: initials,
     }
 
-    const roleSummary = selectedRoleIds
-      .map((rId) => getRoleLabel(rId))
-      .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))
-      .join(', ')
+    if (isApiAuthenticated()) {
+      setIsSubmittingInvite(true)
+      try {
+        createdUser = await createWorkspaceUserApi({
+          fullName: inviteName.trim(),
+          email: inviteEmail.trim().toLowerCase(),
+          password: inviteTempPassword,
+          roles: selectedRoleIds,
+        })
+      } catch (err) {
+        toast.error(
+          err instanceof Error ? err.message : 'No fue posible crear el usuario en el servidor.',
+          t('settings.users.invitedTitle')
+        )
+        setIsSubmittingInvite(false)
+        return
+      } finally {
+        setIsSubmittingInvite(false)
+      }
+    }
 
-    const updated = [...users, newUser]
+    const updated = [...users, createdUser]
     persistUsers(updated)
     recordAudit({
       category: 'users',
       action: t('settings.users.invitedTitle'),
-      detail: `${newUser.name} (${newUser.email}) · ${roleSummary}`,
-      user: 'Andrea Morales',
+      detail: `${createdUser.name} (${createdUser.email}) · ${roleSummary}`,
+      user: currentUserName,
     })
     setInviteName('')
     setInviteEmail('')
+    setInviteTempPassword('')
+    setShowInviteTempPassword(false)
     setInviteRoles([loadDefaultNewUserRole(roleDefinitions)])
     setShowInviteModal(false)
     toast.success(
       t('settings.users.invitedToast', {
-        email: newUser.email,
+        email: createdUser.email,
         role: roleSummary,
       }),
       t('settings.users.invitedTitle')
@@ -1906,6 +2041,8 @@ export function SettingsSection({
   const handleOpenInviteModal = () => {
     const resolvedDefault = loadDefaultNewUserRole(roleDefinitions)
     setInviteRoles([resolvedDefault])
+    setInviteTempPassword('')
+    setShowInviteTempPassword(false)
     setShowInviteModal(true)
   }
 
@@ -1927,7 +2064,7 @@ export function SettingsSection({
       category: 'users',
       action: 'Rol predeterminado de registro actualizado',
       detail: `Nuevos usuarios recibirán: ${roleLabel}`,
-      user: 'Andrea Morales',
+      user: currentUserName,
     })
     toast.success(
       `Todo usuario nuevo registrado o invitado recibirá automáticamente el rol "${roleLabel}".`,
@@ -1945,39 +2082,95 @@ export function SettingsSection({
     })
   }
 
-  const handleToggleUserStatus = (userId: string) => {
+  const handleToggleUserStatus = async (userId: string) => {
     const targetUser = users.find((u) => u.id === userId)
-    if (targetUser && targetUser.status === 'active' && isUserAdminRole(targetUser)) {
+    if (!targetUser) return
+    if (targetUser.status === 'active' && isUserAdminRole(targetUser)) {
       toast.warning(
         'Los usuarios con el rol Administrador no pueden ser suspendidos.',
         'Usuario protegido'
       )
       return
     }
-    const updated = users.map((u) => {
-      if (u.id === userId) {
-        const nextStatus = u.status === 'active' ? ('suspended' as const) : ('active' as const)
-        const nextLabel = nextStatus === 'active'
-          ? t('settings.users.statusActive')
-          : t('settings.users.statusSuspended')
-        recordAudit({
-          category: 'users',
-          action: t('settings.users.statusChangedTitle'),
-          detail: `${u.name} → ${nextLabel}`,
-          user: 'Andrea Morales',
-        })
-        toast.info(
-          t('settings.users.statusChangedToast', {
-            name: u.name,
-            status: nextLabel,
-          }),
+    const nextStatus = targetUser.status === 'active' ? ('suspended' as const) : ('active' as const)
+    let syncedUser: UserMember | null = null
+    if (isApiAuthenticated() && isUuid(userId)) {
+      try {
+        syncedUser = await updateWorkspaceUserStatusApi(userId, nextStatus)
+      } catch (err) {
+        toast.error(
+          err instanceof Error ? err.message : 'No se pudo actualizar el estado del usuario.',
           t('settings.users.statusChangedTitle')
         )
-        return { ...u, status: nextStatus }
+        return
+      }
+    }
+    const nextLabel =
+      nextStatus === 'active'
+        ? t('settings.users.statusActive')
+        : t('settings.users.statusSuspended')
+    const updated = users.map((u) => {
+      if (u.id === userId) {
+        return syncedUser ? { ...u, ...syncedUser, status: nextStatus } : { ...u, status: nextStatus }
       }
       return u
     })
     persistUsers(updated)
+    recordAudit({
+      category: 'users',
+      action: t('settings.users.statusChangedTitle'),
+      detail: `${targetUser.name} → ${nextLabel}`,
+      user: currentUserName,
+    })
+    toast.info(
+      t('settings.users.statusChangedToast', {
+        name: targetUser.name,
+        status: nextLabel,
+      }),
+      t('settings.users.statusChangedTitle')
+    )
+  }
+
+  const handleConfirmResetUser2fa = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (isResettingUser2fa || !reset2faTargetUser) return
+    if (!reset2faAdminPassword.trim()) {
+      toast.warning('Ingresa tu contraseña actual de administrador para confirmar.', 'Confirmación requerida')
+      return
+    }
+
+    setIsResettingUser2fa(true)
+    try {
+      const res = await resetWorkspaceUserMfaApi(reset2faTargetUser.id, reset2faAdminPassword)
+      const updated = users.map((u) =>
+        u.id === reset2faTargetUser.id
+          ? {
+              ...u,
+              ...res.user,
+              mfaEnrolled: false,
+              lastLogin: 'Pendiente de vincular 2FA',
+            }
+          : u
+      )
+      persistUsers(updated)
+      recordAudit({
+        category: 'security',
+        action: '2FA restablecido por Administrador',
+        detail: `${reset2faTargetUser.name} (${reset2faTargetUser.email}) deberá vincular un nuevo 2FA en su próximo ingreso.`,
+        user: currentUserName,
+      })
+      toast.success(res.message, '2FA restablecido')
+      setReset2faTargetUser(null)
+      setReset2faAdminPassword('')
+      setShowReset2faPassword(false)
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : 'No fue posible restablecer el 2FA del usuario.',
+        'Restablecer 2FA'
+      )
+    } finally {
+      setIsResettingUser2fa(false)
+    }
   }
 
   const handleAddBranchSubmit = (e: React.FormEvent) => {
@@ -5632,7 +5825,7 @@ export function SettingsSection({
 
           {/* 5. USUARIOS */}
           {activeSetting === 'Usuarios' && (
-            isHydratingWorkspace ? (
+            isHydratingWorkspace || (isApiAuthenticated() && isLoadingWorkspaceUsers) ? (
               <SettingsSectionSkeleton variant="Usuarios" />
             ) : (
             <div className="settings-form-container">
@@ -5832,30 +6025,60 @@ export function SettingsSection({
                               </span>
                             </td>
                             <td>
-                              <span className="user-last-login">{user.lastLogin}</span>
+                              <div className="user-access-meta-cell">
+                                <span className="user-last-login">{user.lastLogin}</span>
+                                {typeof user.mfaEnrolled === 'boolean' && (
+                                  <span
+                                    className={`user-mfa-tag ${
+                                      user.mfaEnrolled ? 'is-enrolled' : 'is-pending'
+                                    }`}
+                                  >
+                                    {user.mfaEnrolled ? '2FA activo' : '2FA pendiente'}
+                                  </span>
+                                )}
+                              </div>
                             </td>
                             <td style={{ textAlign: 'right' }}>
-                              {isAdminUser && user.status === 'active' ? (
-                                <button
-                                  type="button"
-                                  className="button button-ghost button-sm user-admin-protected-btn"
-                                  disabled
-                                  title="Los usuarios con el rol Administrador no pueden ser suspendidos"
-                                  aria-label="Usuario Administrador protegido contra suspensión"
-                                >
-                                  <LockKeyhole size={12} /> Protegido
-                                </button>
-                              ) : (
-                                <button
-                                  type="button"
-                                  className="button button-ghost button-sm"
-                                  onClick={() => handleToggleUserStatus(user.id)}
-                                >
-                                  {user.status === 'active'
-                                    ? t('settings.users.actionSuspend')
-                                    : t('settings.users.actionReactivate')}
-                                </button>
-                              )}
+                              <div className="settings-users-actions-group">
+                                {isFullAdmin &&
+                                  isApiAuthenticated() &&
+                                  user.id !== currentUserId &&
+                                  isUuid(user.id) && (
+                                    <button
+                                      type="button"
+                                      className="button button-secondary button-sm"
+                                      onClick={() => {
+                                        setReset2faTargetUser(user)
+                                        setReset2faAdminPassword('')
+                                        setShowReset2faPassword(false)
+                                      }}
+                                      title="Revocar TOTP/FIDO2 de este usuario y forzar nuevo vínculo en su próximo acceso"
+                                    >
+                                      <RotateCcw size={12} /> Restablecer 2FA
+                                    </button>
+                                  )}
+                                {isAdminUser && user.status === 'active' ? (
+                                  <button
+                                    type="button"
+                                    className="button button-ghost button-sm user-admin-protected-btn"
+                                    disabled
+                                    title="Los usuarios con el rol Administrador no pueden ser suspendidos"
+                                    aria-label="Usuario Administrador protegido contra suspensión"
+                                  >
+                                    <LockKeyhole size={12} /> Protegido
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    className="button button-ghost button-sm"
+                                    onClick={() => void handleToggleUserStatus(user.id)}
+                                  >
+                                    {user.status === 'active'
+                                      ? t('settings.users.actionSuspend')
+                                      : t('settings.users.actionReactivate')}
+                                  </button>
+                                )}
+                              </div>
                             </td>
                           </tr>
                         )
@@ -6337,6 +6560,142 @@ export function SettingsSection({
                             </button>
                           </div>
                         </div>
+                      </div>
+
+                      <div className="settings-recovery-panel">
+                        <div className="settings-recovery-head">
+                          <div>
+                            <strong>Códigos de respaldo 2FA (un solo uso)</strong>
+                            <span>
+                              Tienes{' '}
+                              <strong>{mfaStatus?.recoveryCodesRemaining ?? 0}</strong>{' '}
+                              {(mfaStatus?.recoveryCodesRemaining ?? 0) === 1
+                                ? 'código disponible'
+                                : 'códigos disponibles'}
+                              . Si pierdes tu app autenticadora o vas a cambiar de teléfono,
+                              regenera un lote nuevo aquí.
+                            </span>
+                          </div>
+                          {!showRegenRecoveryBox && (
+                            <button
+                              type="button"
+                              className="button button-secondary button-sm"
+                              onClick={() => {
+                                setShowRegenRecoveryBox(true)
+                                setRegenVerifyMode(mfaStatus?.hasTotp ? 'password' : 'password')
+                                setRegenCurrentPassword('')
+                                setRegenTotpCode('')
+                              }}
+                            >
+                              <RefreshCw size={13} />
+                              <span>Regenerar códigos de respaldo</span>
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="settings-recovery-tip">
+                          <Fingerprint size={14} />
+                          <span>
+                            Recomendación: además de tus códigos de respaldo, registra una{' '}
+                            <strong>Passkey o llave FIDO2</strong> arriba como respaldo paralelo por
+                            si cambias de celular.
+                          </span>
+                        </div>
+
+                        {showRegenRecoveryBox && (
+                          <form
+                            className="settings-recovery-stepup-box"
+                            onSubmit={(e) => void handleRegenerateSettingsRecovery(e)}
+                          >
+                            <div className="settings-recovery-mode-row">
+                              <span className="settings-recovery-mode-label">
+                                Confirma tu identidad para reemplazar los códigos anteriores:
+                              </span>
+                              <div className="settings-recovery-mode-switch">
+                                <button
+                                  type="button"
+                                  className={`button button-sm ${
+                                    regenVerifyMode === 'password'
+                                      ? 'button-primary'
+                                      : 'button-secondary'
+                                  }`}
+                                  onClick={() => setRegenVerifyMode('password')}
+                                  disabled={isRegeneratingRecovery}
+                                >
+                                  Contraseña actual
+                                </button>
+                                {mfaStatus?.hasTotp && (
+                                  <button
+                                    type="button"
+                                    className={`button button-sm ${
+                                      regenVerifyMode === 'totp'
+                                        ? 'button-primary'
+                                        : 'button-secondary'
+                                    }`}
+                                    onClick={() => setRegenVerifyMode('totp')}
+                                    disabled={isRegeneratingRecovery}
+                                  >
+                                    Código TOTP (6 dígitos)
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="settings-recovery-form-row">
+                              {regenVerifyMode === 'totp' && mfaStatus?.hasTotp ? (
+                                <input
+                                  type="text"
+                                  inputMode="numeric"
+                                  maxLength={6}
+                                  placeholder="Código TOTP (6 dígitos)"
+                                  value={regenTotpCode}
+                                  onChange={(e) =>
+                                    setRegenTotpCode(e.target.value.replace(/\D/g, '').slice(0, 6))
+                                  }
+                                  className="install-totp-input"
+                                  disabled={isRegeneratingRecovery}
+                                  autoFocus
+                                />
+                              ) : (
+                                <input
+                                  type="password"
+                                  autoComplete="current-password"
+                                  placeholder="Ingresa tu contraseña actual"
+                                  value={regenCurrentPassword}
+                                  onChange={(e) => setRegenCurrentPassword(e.target.value)}
+                                  className="settings-recovery-pw-input"
+                                  disabled={isRegeneratingRecovery}
+                                  autoFocus
+                                />
+                              )}
+
+                              <button
+                                type="submit"
+                                className="button button-primary button-sm"
+                                disabled={isRegeneratingRecovery}
+                              >
+                                <KeyRound size={13} />
+                                <span>
+                                  {isRegeneratingRecovery
+                                    ? 'Generando...'
+                                    : 'Confirmar y generar 6 códigos'}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                className="button button-ghost button-sm"
+                                onClick={() => {
+                                  setShowRegenRecoveryBox(false)
+                                  setRegenCurrentPassword('')
+                                  setRegenTotpCode('')
+                                }}
+                                disabled={isRegeneratingRecovery}
+                              >
+                                Cancelar
+                              </button>
+                            </div>
+                          </form>
+                        )}
                       </div>
 
                       {!mfaStatus?.hasTotp && (
@@ -9668,7 +10027,7 @@ export function SettingsSection({
               </button>
             </div>
 
-            <form onSubmit={handleInviteUserSubmit}>
+            <form onSubmit={(e) => void handleInviteUserSubmit(e)}>
               <div className="form-field">
                 <label htmlFor="invite-name-input">{t('settings.modal.invite.nameLabel')}</label>
                 <input
@@ -9678,6 +10037,7 @@ export function SettingsSection({
                   value={inviteName}
                   onChange={(e) => setInviteName(e.target.value)}
                   required
+                  disabled={isSubmittingInvite}
                 />
               </div>
 
@@ -9690,8 +10050,40 @@ export function SettingsSection({
                   value={inviteEmail}
                   onChange={(e) => setInviteEmail(e.target.value)}
                   required
+                  disabled={isSubmittingInvite}
                 />
               </div>
+
+              {isApiAuthenticated() && (
+                <div className="form-field">
+                  <label htmlFor="invite-temp-password-input">
+                    Contraseña temporal inicial (mín. 8 caracteres)
+                  </label>
+                  <div className="settings-password-input-wrap">
+                    <input
+                      id="invite-temp-password-input"
+                      type={showInviteTempPassword ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      placeholder="Ej. AccesoTemporal2026!"
+                      value={inviteTempPassword}
+                      onChange={(e) => setInviteTempPassword(e.target.value)}
+                      required
+                      minLength={8}
+                      disabled={isSubmittingInvite}
+                    />
+                    <button
+                      type="button"
+                      className="button button-ghost button-sm"
+                      onClick={() => setShowInviteTempPassword((prev) => !prev)}
+                      aria-label={
+                        showInviteTempPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'
+                      }
+                    >
+                      {showInviteTempPassword ? <EyeOff size={14} /> : <Eye size={14} />}
+                    </button>
+                  </div>
+                </div>
+              )}
 
               <div className="form-field">
                 <label>{t('settings.modal.invite.roleLabel')} ({inviteRoles.length})</label>
@@ -9724,6 +10116,7 @@ export function SettingsSection({
                                 : [...prev, r.id]
                             )
                           }
+                          disabled={isSubmittingInvite}
                         />
                         <span>{labelText}</span>
                         {isDefault && (
@@ -9740,11 +10133,116 @@ export function SettingsSection({
                   type="button"
                   className="button button-secondary"
                   onClick={() => setShowInviteModal(false)}
+                  disabled={isSubmittingInvite}
                 >
                   {t('common.cancel')}
                 </button>
-                <button type="submit" className="button button-primary">
-                  <UserCheck size={14} /> {t('settings.modal.invite.submitBtn')}
+                <button
+                  type="submit"
+                  className="button button-primary"
+                  disabled={isSubmittingInvite}
+                >
+                  <UserCheck size={14} />{' '}
+                  {isSubmittingInvite
+                    ? 'Creando acceso...'
+                    : t('settings.modal.invite.submitBtn')}
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
+      )}
+
+      {/* MODAL: RESTABLECER 2FA DE USUARIO */}
+      {reset2faTargetUser && (
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget && !isResettingUser2fa) {
+              setReset2faTargetUser(null)
+              setReset2faAdminPassword('')
+            }
+          }}
+        >
+          <section
+            className="create-modal"
+            style={{ maxWidth: '460px' }}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="reset-2fa-modal-title"
+          >
+            <div className="create-modal-heading">
+              <div>
+                <div className="panel-kicker">SEGURIDAD DE CUENTA</div>
+                <h2 id="reset-2fa-modal-title">Restablecer 2FA de colaborador</h2>
+                <p>
+                  Se revocarán la app TOTP, llaves FIDO2, códigos de respaldo y sesiones activas de{' '}
+                  <strong>{reset2faTargetUser.name}</strong> ({reset2faTargetUser.email}). En su
+                  próximo inicio de sesión deberá configurar un nuevo 2FA obligatorio.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="modal-close-btn"
+                onClick={() => {
+                  if (isResettingUser2fa) return
+                  setReset2faTargetUser(null)
+                  setReset2faAdminPassword('')
+                }}
+                aria-label={t('settings.modal.closeAria')}
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <form onSubmit={(e) => void handleConfirmResetUser2fa(e)}>
+              <div className="form-field">
+                <label htmlFor="reset-2fa-admin-password">
+                  Tu contraseña de Administrador para autorizar
+                </label>
+                <div className="settings-password-input-wrap">
+                  <input
+                    id="reset-2fa-admin-password"
+                    type={showReset2faPassword ? 'text' : 'password'}
+                    autoComplete="current-password"
+                    placeholder="Ingresa tu contraseña actual"
+                    value={reset2faAdminPassword}
+                    onChange={(e) => setReset2faAdminPassword(e.target.value)}
+                    required
+                    disabled={isResettingUser2fa}
+                    autoFocus
+                  />
+                  <button
+                    type="button"
+                    className="button button-ghost button-sm"
+                    onClick={() => setShowReset2faPassword((prev) => !prev)}
+                    aria-label={showReset2faPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                  >
+                    {showReset2faPassword ? <EyeOff size={14} /> : <Eye size={14} />}
+                  </button>
+                </div>
+              </div>
+
+              <div className="create-modal-actions">
+                <button
+                  type="button"
+                  className="button button-secondary"
+                  onClick={() => {
+                    setReset2faTargetUser(null)
+                    setReset2faAdminPassword('')
+                  }}
+                  disabled={isResettingUser2fa}
+                >
+                  {t('common.cancel')}
+                </button>
+                <button
+                  type="submit"
+                  className="button button-primary"
+                  disabled={isResettingUser2fa || !reset2faAdminPassword.trim()}
+                >
+                  <RotateCcw size={14} />{' '}
+                  {isResettingUser2fa ? 'Restableciendo...' : 'Confirmar y restablecer 2FA'}
                 </button>
               </div>
             </form>

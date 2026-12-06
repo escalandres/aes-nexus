@@ -39,6 +39,10 @@ import { ToastProvider, useToast } from './components/Toast'
 import { I18nProvider, useI18n } from './i18n/I18nContext'
 import { normalizeLocale } from './i18n/types'
 import type { TranslationKey } from './i18n/translations'
+import {
+  saveStoredCurrenciesConfig,
+  type WorkspaceCurrenciesSettings,
+} from './services/currencyService'
 import { getEntityCountryFields } from './data/countryLocalization'
 import { SettingsSection } from './components/SettingsSection'
 import { RoleSessionSelectorModal } from './components/RoleSessionSelectorModal'
@@ -5221,6 +5225,15 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
               : undefined
           if (nextCountry) {
             updateGeneralLocalization(nextCountry, nextCurrency)
+          }
+          if (
+            generalSettings.currenciesConfig &&
+            typeof generalSettings.currenciesConfig === 'object'
+          ) {
+            saveStoredCurrenciesConfig(
+              generalSettings.currenciesConfig as Partial<WorkspaceCurrenciesSettings>,
+              nextCurrency
+            )
           }
         }
         if (organizationSettings && typeof organizationSettings === 'object') {
