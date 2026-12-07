@@ -164,7 +164,7 @@ const operatingCurrencyItemSchema = z.object({
 const updateOperatingCurrenciesSchema = z.object({
   allowMultiCurrency: z.boolean().optional(),
   autoConvertReports: z.boolean().optional(),
-  currencies: z.array(operatingCurrencyItemSchema).min(1).max(50),
+  currencies: z.array(operatingCurrencyItemSchema).min(1).max(120),
 })
 
 export class ConfiguracionController {

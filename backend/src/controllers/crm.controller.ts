@@ -15,6 +15,12 @@ const addressSchema = z.object({
   isBilling: z.boolean().optional(),
 })
 
+const isoCurrencyField = z
+  .string()
+  .trim()
+  .toUpperCase()
+  .regex(/^[A-Z]{3}$/, 'El código de moneda debe seguir el formato ISO-4217 de 3 letras.')
+
 const createClientSchema = externalReferenceInputSchema.extend({
   clientCode: z.string().max(40).nullable().optional(),
   entityType: z.enum(['company', 'individual']).optional(),
@@ -25,7 +31,7 @@ const createClientSchema = externalReferenceInputSchema.extend({
   rfc: z.string().max(24).nullable().optional(),
   status: z.enum(['Activo', 'Prospecto', 'Inactivo']).optional(),
   country: z.string().min(2).max(8).optional(),
-  currency: z.enum(['MXN', 'USD', 'EUR', 'VES', 'COP', 'BRL']).optional(),
+  currency: isoCurrencyField.optional(),
   paymentTerms: z.enum(['Contado', 'Crédito 15 días', 'Crédito 30 días', 'Crédito 60 días']).optional(),
   city: z.string().max(120).nullable().optional(),
   state: z.string().max(120).nullable().optional(),
@@ -46,7 +52,7 @@ const createVendorSchema = externalReferenceInputSchema.extend({
   category: z.string().max(80).nullable().optional(),
   status: z.enum(['Activo', 'Inactivo']).optional(),
   country: z.string().min(2).max(8).optional(),
-  currency: z.enum(['MXN', 'USD', 'EUR', 'VES', 'COP', 'BRL']).optional(),
+  currency: isoCurrencyField.optional(),
   paymentTerms: z.enum(['Contado', 'Crédito 15 días', 'Crédito 30 días', 'Crédito 60 días']).optional(),
   notes: z.string().max(2000).nullable().optional(),
   addresses: z.array(addressSchema).optional(),
@@ -60,7 +66,7 @@ const createSupplierBankAccountSchema = externalReferenceInputSchema.extend({
   bankName: z.string().trim().min(1).max(120),
   clabe: z.string().max(32).nullable().optional(),
   accountNumber: z.string().max(40).nullable().optional(),
-  currency: z.enum(['MXN', 'USD', 'EUR', 'VES', 'COP', 'BRL']).optional(),
+  currency: isoCurrencyField.optional(),
   defaultReference: z.string().max(120).nullable().optional(),
   isDefault: z.boolean().optional(),
   bankPackValues: z.record(z.string(), z.unknown()).nullable().optional(),
@@ -121,7 +127,7 @@ const createOpportunitySchema = externalReferenceInputSchema.extend({
   ownerName: z.string().trim().min(1).max(140).optional(),
   stage: z.enum(['Prospecto', 'Calificada', 'Propuesta', 'Negociación', 'Ganada', 'Perdida']).optional(),
   value: z.number().min(0).optional(),
-  currency: z.enum(['MXN', 'USD', 'EUR', 'VES', 'COP', 'BRL']).optional(),
+  currency: isoCurrencyField.optional(),
   probability: z.number().int().min(0).max(100).optional(),
   expectedCloseDate: z.string().max(32).nullable().optional(),
   notes: z.string().max(2000).nullable().optional(),

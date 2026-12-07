@@ -304,7 +304,7 @@ export function AdministrationSection({
   canDeleteInTab,
 }: AdministrationSectionProps) {
   const toast = useToast()
-  const { t, formatDate, formatTime, countryProfile } = useI18n()
+  const { t, formatDate, formatTime, countryProfile, reportingCurrency, activeOperatingCurrencies } = useI18n()
 
   const canCreateSub = canCreateInTab ? canCreateInTab('Subsidiarias') : true
   const canEditSub = canEditInTab ? canEditInTab('Subsidiarias') : true
@@ -407,7 +407,7 @@ export function AdministrationSection({
   const [subLegalName, setSubLegalName] = useState('')
   const [subTaxId, setSubTaxId] = useState('')
   const [subCountry, setSubCountry] = useState('México')
-  const [subCurrency, setSubCurrency] = useState('MXN')
+  const [subCurrency, setSubCurrency] = useState(() => reportingCurrency || activeOperatingCurrencies[0]?.code || 'MXN')
   const [subLegalRep, setSubLegalRep] = useState('')
   const [subFiscalAddress, setSubFiscalAddress] = useState('')
   const [subIsHolding, setSubIsHolding] = useState(false)
@@ -3272,15 +3272,18 @@ export function AdministrationSection({
                   <span>Divisa contable *</span>
                   <select
                     required
-                    value={subCurrency}
+                    value={
+                      activeOperatingCurrencies.some((c) => c.code === subCurrency)
+                        ? subCurrency
+                        : activeOperatingCurrencies[0]?.code || reportingCurrency
+                    }
                     onChange={(e) => setSubCurrency(e.target.value)}
                   >
-                    <option value="MXN">MXN · Peso Mexicano</option>
-                    <option value="USD">USD · Dólar Estadounidense</option>
-                    <option value="EUR">EUR · Euro</option>
-                    <option value="COP">COP · Peso Colombiano</option>
-                    <option value="CLP">CLP · Peso Chileno</option>
-                    <option value="BRL">BRL · Real Brasileño</option>
+                    {activeOperatingCurrencies.map((cur) => (
+                      <option key={cur.code} value={cur.code}>
+                        {cur.code} · {cur.name}
+                      </option>
+                    ))}
                   </select>
                 </label>
               </div>

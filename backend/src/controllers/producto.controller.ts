@@ -1,7 +1,7 @@
 import type { Request, Response } from 'express'
 import { z } from 'zod'
 import { ProductoService } from '../services/producto.service.ts'
-import { externalReferenceInputSchema, parsePaginationQuery } from '../validators/common.validator.ts'
+import { externalReferenceInputSchema, isoCurrencyCodeSchema, parsePaginationQuery } from '../validators/common.validator.ts'
 
 const externalSourceSlugSchema = z
   .string()
@@ -19,7 +19,7 @@ const createProductoSchema = externalReferenceInputSchema.extend({
   unitPrice: z.number().min(0),
   costPrice: z.number().min(0).optional(),
   taxRate: z.number().min(0).max(100).optional(),
-  currency: z.enum(['MXN', 'USD', 'EUR', 'VES', 'COP', 'BRL']).optional(),
+  currency: isoCurrencyCodeSchema.optional(),
   billingModel: z.enum(['Único', 'Recurrente']).optional(),
   status: z.enum(['Activo', 'Inactivo']).optional(),
   trackInventory: z.boolean().optional(),

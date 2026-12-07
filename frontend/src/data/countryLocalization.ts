@@ -1,7 +1,7 @@
 import { validateClabeMod10 } from './ebp'
 import { resolveCountryCode } from '../i18n/timezones'
 
-export type FocusCountryCode = 'MX' | 'ES' | 'VE' | 'GLOBAL'
+export type FocusCountryCode = 'MX' | 'ES' | 'VE' | 'DO' | 'GLOBAL'
 
 export interface CountryTaxIdValidation {
   valid: boolean
@@ -19,7 +19,9 @@ export interface CountryLocalizationProfile {
   code: FocusCountryCode
   countryName: string
   isFocusCountry: boolean
-  defaultCurrency: 'MXN' | 'EUR' | 'VES' | 'USD'
+  defaultCurrency: string
+  taxCertificateBadge: string
+  taxRegimeLabel: string
   taxId: {
     label: string
     shortLabel: string
@@ -55,6 +57,7 @@ export interface CountryLocalizationProfile {
     routingShortLabel: string
     routingFormatHint: string
     routingPlaceholder: string
+    routingMaxLength: number
     networkName: string
     defaultTransferMethod: string
     sameBankOrLocalLabel: string
@@ -75,6 +78,20 @@ export interface CountryLocalizationProfile {
   }
   hr: {
     socialSecurityLabel: string
+    socialSecurityPlaceholder: string
+    nationalIdLabel: string
+    nationalIdShortLabel: string
+    nationalIdPlaceholder: string
+    incomeTaxShortLabel: string
+    payrollTaxSummaryLabel: string
+  }
+  entity: {
+    entityTypeLabels: {
+      company: string
+      individual: string
+    }
+    contactEmailPlaceholder: string
+    phonePlaceholder: string
   }
   regimes: ReadonlyArray<{ value: string; label: string }>
   supportedCurrencies: ReadonlyArray<{ code: string; label: string }>
@@ -137,6 +154,24 @@ function validateVeTaxId(raw: string): CountryTaxIdValidation {
   }
 }
 
+function validateDoTaxId(raw: string): CountryTaxIdValidation {
+  const cleanDigits = raw.replace(/[\s-]/g, '').trim()
+  if (!cleanDigits) return { valid: false, reason: 'Ingresa el RNC o Cédula DGII.' }
+  if (!/^\d+$/.test(cleanDigits)) {
+    return { valid: false, reason: 'El RNC o Cédula solo debe contener dígitos y guiones opcionales.' }
+  }
+  if (cleanDigits.length === 9) {
+    return { valid: true, kindLabel: 'RNC (Persona Jurídica)' }
+  }
+  if (cleanDigits.length === 11) {
+    return { valid: true, kindLabel: 'Cédula (Persona Física)' }
+  }
+  return {
+    valid: false,
+    reason: 'Longitud esperada DGII: 9 dígitos (RNC) u 11 dígitos (Cédula).',
+  }
+}
+
 function validateGlobalTaxId(raw: string): CountryTaxIdValidation {
   const clean = cleanAlnumUpper(raw)
   if (!clean) return { valid: false, reason: 'Ingresa el identificador fiscal.' }
@@ -182,6 +217,21 @@ function validateVeAccount20(raw: string): CountryRoutingValidation {
   return { valid: true, normalized }
 }
 
+function validateDoAccount(raw: string): CountryRoutingValidation {
+  const normalized = cleanAlnumUpper(raw).replace(/-/g, '')
+  if (!normalized) {
+    return { valid: false, reason: 'El número de cuenta o ruta ACH es obligatorio.', normalized }
+  }
+  if (!/^[A-Z0-9]{8,24}$/.test(normalized)) {
+    return {
+      valid: false,
+      reason: 'Formato esperado en RD: 8 a 24 caracteres alfanuméricos (ACH / LBTR BCRD).',
+      normalized,
+    }
+  }
+  return { valid: true, normalized }
+}
+
 function validateGlobalRouting(raw: string): CountryRoutingValidation {
   const normalized = cleanAlnumUpper(raw)
   if (!normalized) {
@@ -203,6 +253,8 @@ export const COUNTRY_LOCALIZATION_CATALOG: Record<FocusCountryCode, CountryLocal
     countryName: 'México',
     isFocusCountry: true,
     defaultCurrency: 'MXN',
+    taxCertificateBadge: 'CSD SAT / e.firma Vigente',
+    taxRegimeLabel: 'Régimen Fiscal (SAT)',
     taxId: {
       label: 'RFC',
       shortLabel: 'RFC',
@@ -244,6 +296,7 @@ export const COUNTRY_LOCALIZATION_CATALOG: Record<FocusCountryCode, CountryLocal
       routingShortLabel: 'CLABE',
       routingFormatHint: '18 dígitos (SPEI)',
       routingPlaceholder: '012180001234567890',
+      routingMaxLength: 18,
       networkName: 'SPEI',
       defaultTransferMethod: 'Transferencia SPEI',
       sameBankOrLocalLabel: 'SPEI',
@@ -271,6 +324,20 @@ export const COUNTRY_LOCALIZATION_CATALOG: Record<FocusCountryCode, CountryLocal
     },
     hr: {
       socialSecurityLabel: 'NSS',
+      socialSecurityPlaceholder: '11 dígitos',
+      nationalIdLabel: 'CURP',
+      nationalIdShortLabel: 'CURP',
+      nationalIdPlaceholder: '18 caracteres',
+      incomeTaxShortLabel: 'ISR',
+      payrollTaxSummaryLabel: 'ISR / IMSS',
+    },
+    entity: {
+      entityTypeLabels: {
+        company: 'Persona Moral (Empresa)',
+        individual: 'Persona Física (Individual)',
+      },
+      contactEmailPlaceholder: 'contacto@empresa.mx',
+      phonePlaceholder: '55 1234 5678',
     },
     regimes: [
       { value: '601 - General de Ley Personas Morales', label: '601 · General de Ley Personas Morales' },
@@ -283,6 +350,7 @@ export const COUNTRY_LOCALIZATION_CATALOG: Record<FocusCountryCode, CountryLocal
       { code: 'USD', label: 'USD — Dólar estadounidense' },
       { code: 'EUR', label: 'EUR — Euro' },
       { code: 'VES', label: 'VES — Bolívar venezolano' },
+      { code: 'DOP', label: 'DOP — Peso dominicano' },
     ],
   },
   ES: {
@@ -290,6 +358,8 @@ export const COUNTRY_LOCALIZATION_CATALOG: Record<FocusCountryCode, CountryLocal
     countryName: 'España',
     isFocusCountry: true,
     defaultCurrency: 'EUR',
+    taxCertificateBadge: 'Certificado FNMT / AEAT Verifactu',
+    taxRegimeLabel: 'Régimen Fiscal (AEAT)',
     taxId: {
       label: 'NIF / CIF',
       shortLabel: 'NIF',
@@ -330,6 +400,7 @@ export const COUNTRY_LOCALIZATION_CATALOG: Record<FocusCountryCode, CountryLocal
       routingShortLabel: 'IBAN',
       routingFormatHint: '24 caracteres (ES + 22 dígitos SEPA)',
       routingPlaceholder: 'ES9121000418450200051332',
+      routingMaxLength: 24,
       networkName: 'SEPA',
       defaultTransferMethod: 'Transferencia SEPA',
       sameBankOrLocalLabel: 'SEPA',
@@ -350,6 +421,20 @@ export const COUNTRY_LOCALIZATION_CATALOG: Record<FocusCountryCode, CountryLocal
     },
     hr: {
       socialSecurityLabel: 'Núm. Seg. Social',
+      socialSecurityPlaceholder: 'Núm. Seguridad Social',
+      nationalIdLabel: 'DNI / NIE',
+      nationalIdShortLabel: 'DNI / NIE',
+      nationalIdPlaceholder: '12345678Z',
+      incomeTaxShortLabel: 'IRPF',
+      payrollTaxSummaryLabel: 'IRPF / Seg. Social',
+    },
+    entity: {
+      entityTypeLabels: {
+        company: 'Sociedad / Empresa (CIF)',
+        individual: 'Autónomo / Persona Física',
+      },
+      contactEmailPlaceholder: 'contacto@empresa.es',
+      phonePlaceholder: '+34 91 123 45 67',
     },
     regimes: [
       { value: 'Régimen General IVA · Impuesto sobre Sociedades', label: 'Régimen General IVA · Impuesto sobre Sociedades' },
@@ -362,6 +447,7 @@ export const COUNTRY_LOCALIZATION_CATALOG: Record<FocusCountryCode, CountryLocal
       { code: 'USD', label: 'USD — Dólar estadounidense' },
       { code: 'MXN', label: 'MXN — Peso mexicano' },
       { code: 'VES', label: 'VES — Bolívar venezolano' },
+      { code: 'DOP', label: 'DOP — Peso dominicano' },
     ],
   },
   VE: {
@@ -369,6 +455,8 @@ export const COUNTRY_LOCALIZATION_CATALOG: Record<FocusCountryCode, CountryLocal
     countryName: 'Venezuela',
     isFocusCountry: true,
     defaultCurrency: 'VES',
+    taxCertificateBadge: 'RIF SENIAT / Firma Electrónica',
+    taxRegimeLabel: 'Régimen Fiscal (SENIAT)',
     taxId: {
       label: 'RIF',
       shortLabel: 'RIF',
@@ -409,6 +497,7 @@ export const COUNTRY_LOCALIZATION_CATALOG: Record<FocusCountryCode, CountryLocal
       routingShortLabel: 'Cuenta (20d)',
       routingFormatHint: '20 dígitos SUDEBAN',
       routingPlaceholder: '01020112345678901234',
+      routingMaxLength: 20,
       networkName: 'Transferencia Nacional / Pago Móvil',
       defaultTransferMethod: 'Transferencia bancaria VE',
       sameBankOrLocalLabel: 'Pago Móvil / Transf.',
@@ -429,6 +518,20 @@ export const COUNTRY_LOCALIZATION_CATALOG: Record<FocusCountryCode, CountryLocal
     },
     hr: {
       socialSecurityLabel: 'IVSS',
+      socialSecurityPlaceholder: 'Núm. IVSS / FAOV',
+      nationalIdLabel: 'Cédula de identidad',
+      nationalIdShortLabel: 'Cédula',
+      nationalIdPlaceholder: 'V-12345678',
+      incomeTaxShortLabel: 'ISLR',
+      payrollTaxSummaryLabel: 'ISLR / IVSS',
+    },
+    entity: {
+      entityTypeLabels: {
+        company: 'Persona Jurídica (Empresa)',
+        individual: 'Persona Natural (Firma Personal)',
+      },
+      contactEmailPlaceholder: 'contacto@empresa.com.ve',
+      phonePlaceholder: '+58 212 123 4567',
     },
     regimes: [
       { value: 'Contribuyente Especial (Agente de Retención IVA/ISLR)', label: 'Contribuyente Especial (SENIAT)' },
@@ -441,6 +544,112 @@ export const COUNTRY_LOCALIZATION_CATALOG: Record<FocusCountryCode, CountryLocal
       { code: 'USD', label: 'USD — Dólar estadounidense' },
       { code: 'EUR', label: 'EUR — Euro' },
       { code: 'MXN', label: 'MXN — Peso mexicano' },
+      { code: 'DOP', label: 'DOP — Peso dominicano' },
+    ],
+  },
+  DO: {
+    code: 'DO',
+    countryName: 'República Dominicana',
+    isFocusCountry: true,
+    defaultCurrency: 'DOP',
+    taxCertificateBadge: 'Certificado Digital DGII / e-CF',
+    taxRegimeLabel: 'Régimen Fiscal (DGII)',
+    taxId: {
+      label: 'RNC / Cédula',
+      shortLabel: 'RNC',
+      placeholder: '130123456',
+      formatHint: '9 dígitos (RNC) u 11 dígitos (Cédula) · DGII',
+      authority: 'DGII',
+      validate: validateDoTaxId,
+    },
+    vat: {
+      label: 'ITBIS',
+      standardRatePct: 18,
+      reducedRatePct: 16,
+      standardOptionLabel: 'ITBIS 18% (Tasa general)',
+      reducedOptionLabel: 'ITBIS 16% (Tasa reducida)',
+      exemptOptionLabel: 'Exento de ITBIS (Art. 343 CT)',
+      transferredLabel: 'ITBIS facturado',
+    },
+    fiscalDoc: {
+      documentName: 'e-CF / NCF DGII',
+      documentShort: 'e-CF / NCF',
+      documentKicker: 'COMPROBANTE FISCAL ELECTRÓNICO · DGII',
+      uuidLabel: 'e-NCF / Código Seguridad',
+      usageLabel: 'Tipo de Comprobante (NCF)',
+      defaultUsageCode: '31 · Factura de Crédito Fiscal',
+      usageOptions: [
+        { code: '31 · Factura de Crédito Fiscal', label: '31 · Factura de Crédito Fiscal' },
+        { code: '32 · Factura de Consumo', label: '32 · Factura de Consumo' },
+        { code: '34 · Nota de Crédito Electrónica', label: '34 · Nota de Crédito Electrónica' },
+        { code: '41 · Comprobante de Compras', label: '41 · Comprobante de Compras' },
+        { code: '45 · Comprobante Gubernamental', label: '45 · Comprobante Gubernamental' },
+      ],
+      taxAuthorityVendorName: 'DGII / TSS · Retenciones de Nómina',
+      taxAuthorityPaymentMethod: 'Autorización de pago DGII / Banco',
+      externalAccountingLabel: 'Contabilidad Externa / DGII 606-607',
+      billingEmailLabel: 'Correo de envío de e-CF / NCF',
+    },
+    bank: {
+      routingLabel: 'Cuenta bancaria / ACH',
+      routingShortLabel: 'Cuenta / ACH',
+      routingFormatHint: '8 a 24 caracteres (ACH / LBTR BCRD)',
+      routingPlaceholder: '000123456789',
+      routingMaxLength: 24,
+      networkName: 'ACH / LBTR BCRD',
+      defaultTransferMethod: 'Transferencia ACH / LBTR',
+      sameBankOrLocalLabel: 'ACH / LBTR',
+      sampleBanks: [
+        'Banco Popular Dominicano',
+        'Banreservas',
+        'Banco BHD',
+        'Scotiabank RD',
+        'Banco Santa Cruz',
+        'Asociación Popular (APAP)',
+      ],
+      validateRouting: validateDoAccount,
+    },
+    territory: {
+      stateLabel: 'Provincia',
+      districtLabel: 'Sector / Municipio',
+      districtShortLabel: 'Sector',
+      postalLabel: 'Código postal',
+      postalShortLabel: 'C.P.',
+      postalPlaceholder: '10101',
+      streetPlaceholder: 'Ej. Av. Winston Churchill 1099, Torre Empresarial',
+      districtPlaceholder: 'Ej. Piantini / Ensanche Naco',
+      cityPlaceholder: 'Ej. Santo Domingo',
+      statePlaceholder: 'Ej. Distrito Nacional',
+    },
+    hr: {
+      socialSecurityLabel: 'TSS',
+      socialSecurityPlaceholder: 'Núm. TSS / SUIR+',
+      nationalIdLabel: 'Cédula de Identidad',
+      nationalIdShortLabel: 'Cédula',
+      nationalIdPlaceholder: '001-0000000-0',
+      incomeTaxShortLabel: 'ISR',
+      payrollTaxSummaryLabel: 'ISR / TSS',
+    },
+    entity: {
+      entityTypeLabels: {
+        company: 'Persona Jurídica (SRL / SAS / EIRL)',
+        individual: 'Persona Física (Contribuyente)',
+      },
+      contactEmailPlaceholder: 'contacto@empresa.com.do',
+      phonePlaceholder: '+1 809 555 0100',
+    },
+    regimes: [
+      { value: 'Régimen Ordinario · ISR + ITBIS (DGII)', label: 'Régimen Ordinario · ISR + ITBIS (DGII)' },
+      { value: 'Régimen Simplificado de Tributación (RST) · Ingresos', label: 'Régimen Simplificado (RST) · Ingresos' },
+      { value: 'Régimen Simplificado de Tributación (RST) · Compras', label: 'Régimen Simplificado (RST) · Compras' },
+      { value: 'Zona Franca / Régimen Especial (Ley 8-90)', label: 'Zona Franca / Régimen Especial (Ley 8-90)' },
+      { value: 'Entidad sin fines de lucro (Ley 122-05)', label: 'Entidad sin fines de lucro (Ley 122-05)' },
+    ],
+    supportedCurrencies: [
+      { code: 'DOP', label: 'DOP — Peso dominicano' },
+      { code: 'USD', label: 'USD — Dólar estadounidense' },
+      { code: 'EUR', label: 'EUR — Euro' },
+      { code: 'MXN', label: 'MXN — Peso mexicano' },
     ],
   },
   GLOBAL: {
@@ -448,6 +657,8 @@ export const COUNTRY_LOCALIZATION_CATALOG: Record<FocusCountryCode, CountryLocal
     countryName: 'Global',
     isFocusCountry: false,
     defaultCurrency: 'USD',
+    taxCertificateBadge: 'Identificación Tributaria Verificada',
+    taxRegimeLabel: 'Régimen Fiscal (Autoridad Tributaria)',
     taxId: {
       label: 'Tax ID',
       shortLabel: 'Tax ID',
@@ -488,6 +699,7 @@ export const COUNTRY_LOCALIZATION_CATALOG: Record<FocusCountryCode, CountryLocal
       routingShortLabel: 'Cuenta / IBAN',
       routingFormatHint: 'Código bancario internacional',
       routingPlaceholder: 'IBAN o número de cuenta',
+      routingMaxLength: 34,
       networkName: 'Transferencia bancaria',
       defaultTransferMethod: 'Transferencia bancaria',
       sameBankOrLocalLabel: 'Transf. bancaria',
@@ -508,6 +720,20 @@ export const COUNTRY_LOCALIZATION_CATALOG: Record<FocusCountryCode, CountryLocal
     },
     hr: {
       socialSecurityLabel: 'ID Seguridad Social',
+      socialSecurityPlaceholder: 'ID Seguridad Social',
+      nationalIdLabel: 'Documento nacional ID',
+      nationalIdShortLabel: 'ID Nacional',
+      nationalIdPlaceholder: 'Documento oficial',
+      incomeTaxShortLabel: 'IMP. RENTA',
+      payrollTaxSummaryLabel: 'Retenciones / Seg. Soc.',
+    },
+    entity: {
+      entityTypeLabels: {
+        company: 'Empresa / Corporación',
+        individual: 'Persona Individual / Profesional',
+      },
+      contactEmailPlaceholder: 'contact@company.com',
+      phonePlaceholder: '+1 555 010 2030',
     },
     regimes: [
       { value: 'Régimen Corporativo Estándar', label: 'Régimen Corporativo Estándar' },
@@ -520,28 +746,48 @@ export const COUNTRY_LOCALIZATION_CATALOG: Record<FocusCountryCode, CountryLocal
       { code: 'EUR', label: 'EUR — Euro' },
       { code: 'MXN', label: 'MXN — Peso mexicano' },
       { code: 'VES', label: 'VES — Bolívar venezolano' },
+      { code: 'DOP', label: 'DOP — Peso dominicano' },
       { code: 'COP', label: 'COP — Peso colombiano' },
       { code: 'BRL', label: 'BRL — Real brasileño' },
     ],
   },
 }
 
-export const FOCUS_COUNTRIES: ReadonlyArray<{ code: FocusCountryCode; label: string }> = [
-  { code: 'MX', label: 'México' },
-  { code: 'ES', label: 'España' },
-  { code: 'VE', label: 'Venezuela' },
-  { code: 'GLOBAL', label: 'Global (otros países)' },
+export const REGISTERED_LOCALIZATION_PROFILES: ReadonlyArray<CountryLocalizationProfile> = [
+  ...Object.values(COUNTRY_LOCALIZATION_CATALOG).filter((p) => p.isFocusCountry),
+  COUNTRY_LOCALIZATION_CATALOG.GLOBAL,
 ]
 
-export function getCountryProfile(countryCodeOrName?: string): CountryLocalizationProfile {
-  if (countryCodeOrName?.trim().toUpperCase() === 'GLOBAL') {
-    return COUNTRY_LOCALIZATION_CATALOG.GLOBAL
+export const FOCUS_COUNTRIES: ReadonlyArray<{ code: FocusCountryCode; label: string }> =
+  REGISTERED_LOCALIZATION_PROFILES.map((profile) => ({
+    code: profile.code,
+    label:
+      profile.code === 'GLOBAL'
+        ? 'Global (otros países)'
+        : profile.countryName,
+  }))
+
+export function resolveFocusCountryCode(countryCodeOrName?: string): FocusCountryCode {
+  const raw = countryCodeOrName?.trim()
+  if (!raw) return 'GLOBAL'
+  const upper = raw.toUpperCase()
+  if (upper in COUNTRY_LOCALIZATION_CATALOG) {
+    return upper as FocusCountryCode
   }
-  const code = resolveCountryCode(countryCodeOrName)
-  if (code === 'MX') return COUNTRY_LOCALIZATION_CATALOG.MX
-  if (code === 'ES') return COUNTRY_LOCALIZATION_CATALOG.ES
-  if (code === 'VE') return COUNTRY_LOCALIZATION_CATALOG.VE
-  return COUNTRY_LOCALIZATION_CATALOG.GLOBAL
+  const byName = Object.values(COUNTRY_LOCALIZATION_CATALOG).find(
+    (entry) => entry.countryName.toLowerCase() === raw.toLowerCase()
+  )
+  if (byName) return byName.code
+  const resolved = resolveCountryCode(raw)
+  if (resolved in COUNTRY_LOCALIZATION_CATALOG) {
+    return resolved as FocusCountryCode
+  }
+  return 'GLOBAL'
+}
+
+export function getCountryProfile(countryCodeOrName?: string): CountryLocalizationProfile {
+  const code = resolveFocusCountryCode(countryCodeOrName)
+  return COUNTRY_LOCALIZATION_CATALOG[code] || COUNTRY_LOCALIZATION_CATALOG.GLOBAL
 }
 
 export interface EntityCountryFields {
@@ -579,56 +825,7 @@ export interface EntityCountryFields {
   validateBankRouting: (raw: string) => CountryRoutingValidation
 }
 
-const ENTITY_COUNTRY_META: Record<
-  FocusCountryCode,
-  {
-    entityTypeLabels: { company: string; individual: string }
-    contactEmailPlaceholder: string
-    phonePlaceholder: string
-    bankRoutingMaxLength: number
-  }
-> = {
-  MX: {
-    entityTypeLabels: {
-      company: 'Persona Moral (Empresa)',
-      individual: 'Persona Física (Individual)',
-    },
-    contactEmailPlaceholder: 'contacto@empresa.mx',
-    phonePlaceholder: '55 1234 5678',
-    bankRoutingMaxLength: 18,
-  },
-  ES: {
-    entityTypeLabels: {
-      company: 'Sociedad / Empresa (CIF)',
-      individual: 'Autónomo / Persona Física',
-    },
-    contactEmailPlaceholder: 'contacto@empresa.es',
-    phonePlaceholder: '+34 91 123 45 67',
-    bankRoutingMaxLength: 24,
-  },
-  VE: {
-    entityTypeLabels: {
-      company: 'Persona Jurídica (Empresa)',
-      individual: 'Persona Natural (Firma Personal)',
-    },
-    contactEmailPlaceholder: 'contacto@empresa.com.ve',
-    phonePlaceholder: '+58 212 123 4567',
-    bankRoutingMaxLength: 20,
-  },
-  GLOBAL: {
-    entityTypeLabels: {
-      company: 'Empresa / Corporación',
-      individual: 'Persona Individual / Profesional',
-    },
-    contactEmailPlaceholder: 'contact@company.com',
-    phonePlaceholder: '+1 555 010 2030',
-    bankRoutingMaxLength: 34,
-  },
-}
-
-function buildEntityCountryFields(code: FocusCountryCode): EntityCountryFields {
-  const profile = COUNTRY_LOCALIZATION_CATALOG[code]
-  const meta = ENTITY_COUNTRY_META[code]
+function buildEntityCountryFields(profile: CountryLocalizationProfile): EntityCountryFields {
   return {
     countryCode: profile.code,
     countryName: profile.countryName,
@@ -637,7 +834,7 @@ function buildEntityCountryFields(code: FocusCountryCode): EntityCountryFields {
     taxIdPlaceholder: profile.taxId.placeholder,
     taxIdFormatHint: profile.taxId.formatHint,
     validateTaxId: profile.taxId.validate,
-    entityTypeLabels: meta.entityTypeLabels,
+    entityTypeLabels: profile.entity.entityTypeLabels,
     stateLabel: profile.territory.stateLabel,
     statePlaceholder: profile.territory.statePlaceholder,
     districtLabel: profile.territory.districtLabel,
@@ -649,25 +846,26 @@ function buildEntityCountryFields(code: FocusCountryCode): EntityCountryFields {
     postalLabel: profile.territory.postalLabel,
     postalShortLabel: profile.territory.postalShortLabel,
     postalPlaceholder: profile.territory.postalPlaceholder,
-    contactEmailPlaceholder: meta.contactEmailPlaceholder,
-    phonePlaceholder: meta.phonePlaceholder,
+    contactEmailPlaceholder: profile.entity.contactEmailPlaceholder,
+    phonePlaceholder: profile.entity.phonePlaceholder,
     bankRoutingLabel: profile.bank.routingLabel,
     bankRoutingShortLabel: profile.bank.routingShortLabel,
     bankRoutingFormatHint: profile.bank.routingFormatHint,
     bankRoutingPlaceholder: profile.bank.routingPlaceholder,
-    bankRoutingMaxLength: meta.bankRoutingMaxLength,
+    bankRoutingMaxLength: profile.bank.routingMaxLength,
     bankNetworkName: profile.bank.networkName,
     bankSampleBanks: profile.bank.sampleBanks,
     validateBankRouting: profile.bank.validateRouting,
   }
 }
 
-export const ENTITY_COUNTRY_FIELD_MAP: Record<FocusCountryCode, EntityCountryFields> = {
-  MX: buildEntityCountryFields('MX'),
-  ES: buildEntityCountryFields('ES'),
-  VE: buildEntityCountryFields('VE'),
-  GLOBAL: buildEntityCountryFields('GLOBAL'),
-}
+export const ENTITY_COUNTRY_FIELD_MAP: Record<FocusCountryCode, EntityCountryFields> =
+  Object.fromEntries(
+    Object.values(COUNTRY_LOCALIZATION_CATALOG).map((profile) => [
+      profile.code,
+      buildEntityCountryFields(profile),
+    ])
+  ) as Record<FocusCountryCode, EntityCountryFields>
 
 export function getEntityCountryFields(
   countryCodeOrName?: string,

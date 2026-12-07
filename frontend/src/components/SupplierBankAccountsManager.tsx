@@ -35,7 +35,7 @@ export function SupplierBankAccountsManager({
   countryCode,
   onChange,
 }: SupplierBankAccountsManagerProps) {
-  const { countryProfile } = useI18n()
+  const { countryProfile, reportingCurrency, activeOperatingCurrencies } = useI18n()
   const entityFields = getEntityCountryFields(countryCode, countryProfile.code)
   const [selectedId, setSelectedId] = useState<string>(() => accounts[0]?.id || '')
 
@@ -63,7 +63,11 @@ export function SupplierBankAccountsManager({
       bankName: '',
       clabe: '',
       accountNumber: '',
-      currency: defaultCurrency,
+      currency:
+        activeOperatingCurrencies.find((c) => c.code === defaultCurrency)?.code ||
+        activeOperatingCurrencies.find((c) => c.code === reportingCurrency)?.code ||
+        activeOperatingCurrencies[0]?.code ||
+        'MXN',
       defaultReference: '',
       isDefault: accounts.length === 0,
       active: true,
@@ -259,16 +263,22 @@ export function SupplierBankAccountsManager({
                 <label className="form-field">
                   <span>Moneda de la cuenta *</span>
                   <select
-                    value={activeAccount.currency}
+                    value={
+                      activeOperatingCurrencies.some((c) => c.code === activeAccount.currency)
+                        ? activeAccount.currency
+                        : activeOperatingCurrencies[0]?.code || reportingCurrency
+                    }
                     onChange={(e) =>
                       updateAccount(activeAccount.id, {
                         currency: e.target.value as EbpCurrency,
                       })
                     }
                   >
-                    <option value="MXN">MXN · Peso Mexicano</option>
-                    <option value="USD">USD · Dólar Americano</option>
-                    <option value="EUR">EUR · Euro</option>
+                    {activeOperatingCurrencies.map((cur) => (
+                      <option key={cur.code} value={cur.code}>
+                        {cur.code} · {cur.name}
+                      </option>
+                    ))}
                   </select>
                 </label>
                 <label className="form-field">

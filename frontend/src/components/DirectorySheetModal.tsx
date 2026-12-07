@@ -43,7 +43,7 @@ export interface DirectoryProfile {
   color: string
   rfc?: string
   entityType?: 'company' | 'individual'
-  currency?: 'MXN' | 'USD'
+  currency?: string
   paymentTerms?: string
   city?: string
   state?: string
@@ -58,12 +58,17 @@ export interface DirectoryProfile {
   bankAccounts?: SupplierBankAccount[]
 }
 
-const formatMoney = (value: number, currency: 'MXN' | 'USD' = 'MXN') =>
-  new Intl.NumberFormat('es-MX', {
-    style: 'currency',
-    currency,
-    maximumFractionDigits: 0,
-  }).format(value)
+const formatMoney = (value: number, currency: string = 'MXN') => {
+  try {
+    return new Intl.NumberFormat('es-MX', {
+      style: 'currency',
+      currency,
+      maximumFractionDigits: 0,
+    }).format(value)
+  } catch {
+    return `${currency} ${Math.round(value).toLocaleString('es-MX')}`
+  }
+}
 
 interface DirectorySheetModalProps {
   kind: 'client' | 'supplier'
@@ -531,7 +536,7 @@ export function DirectoryEditModal({
   onSave,
   onDelete,
 }: DirectoryEditModalProps) {
-  const { countryProfile } = useI18n()
+  const { countryProfile, reportingCurrency, activeOperatingCurrencies } = useI18n()
   const isSupplier = kind === 'supplier'
   const defaultCountryFallback = countryProfile.code === 'GLOBAL' ? 'US' : countryProfile.code
   const [confirmingDelete, setConfirmingDelete] = useState(false)
@@ -546,8 +551,8 @@ export function DirectoryEditModal({
     record.entityType || 'company'
   )
   const [status, setStatus] = useState(record.status || 'Activo')
-  const [currency, setCurrency] = useState<'MXN' | 'USD'>(
-    record.currency || 'MXN'
+  const [currency, setCurrency] = useState<string>(
+    record.currency || reportingCurrency || activeOperatingCurrencies[0]?.code || 'MXN'
   )
   const [paymentTerms, setPaymentTerms] = useState(
     record.paymentTerms || 'Contado'
@@ -563,7 +568,7 @@ export function DirectoryEditModal({
     isSupplier
       ? normalizeSupplierBankAccounts({
           company: record.company,
-          currency: record.currency || 'MXN',
+          currency: record.currency || reportingCurrency || activeOperatingCurrencies[0]?.code || 'MXN',
           bankName: record.bankName,
           clabe: record.clabe,
           accountNumber: record.accountNumber,
@@ -755,11 +760,18 @@ export function DirectoryEditModal({
             <label className="form-field">
               <span>Moneda</span>
               <select
-                value={currency}
-                onChange={(e) => setCurrency(e.target.value as 'MXN' | 'USD')}
+                value={
+                  activeOperatingCurrencies.some((c) => c.code === currency)
+                    ? currency
+                    : activeOperatingCurrencies[0]?.code || reportingCurrency
+                }
+                onChange={(e) => setCurrency(e.target.value)}
               >
-                <option value="MXN">MXN</option>
-                <option value="USD">USD</option>
+                {activeOperatingCurrencies.map((cur) => (
+                  <option key={cur.code} value={cur.code}>
+                    {cur.code} · {cur.name}
+                  </option>
+                ))}
               </select>
             </label>
           </div>

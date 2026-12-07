@@ -8,13 +8,17 @@ import type { Quote, QuoteStatus, SalesLineItem } from '../data/sales'
 import type { ProductServiceItem } from '../data/products'
 import { useToast } from './Toast'
 
-const formatMoney = (amount: number, currency: 'MXN' | 'USD' = 'MXN') => {
-  return new Intl.NumberFormat('es-MX', {
-    style: 'currency',
-    currency,
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(amount)
+const formatMoney = (amount: number, currency: string = 'MXN') => {
+  try {
+    return new Intl.NumberFormat('es-MX', {
+      style: 'currency',
+      currency,
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(amount)
+  } catch {
+    return `${currency} ${amount.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+  }
 }
 
 interface QuotesSectionProps {

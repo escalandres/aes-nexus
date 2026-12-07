@@ -13,6 +13,12 @@ export const externalReferenceInputSchema = z.object({
     .optional(),
 })
 
+export const isoCurrencyCodeSchema = z
+  .string()
+  .trim()
+  .toUpperCase()
+  .regex(/^[A-Z]{3}$/, 'El código de moneda debe seguir el formato ISO-4217 de 3 letras (ej. MXN, USD, EUR).')
+
 export function normalizeExternalPayload<T extends Record<string, unknown>>(body: T): Record<string, unknown> {
   if (!body || typeof body !== 'object') return {}
   const { external_id, external_source, ...rest } = body

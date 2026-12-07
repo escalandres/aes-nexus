@@ -10,6 +10,12 @@ const externalSourceSlugSchema = z
   .max(80)
   .regex(/^[a-z0-9][a-z0-9_.-]*$/, 'Solo minúsculas, números, guion, punto o guion bajo.')
 
+const subsidiaryAssignmentInputSchema = z.object({
+  subsidiaryId: z.string().uuid(),
+  isPrimary: z.boolean().optional(),
+  assignmentReason: z.string().trim().max(120).nullable().optional(),
+})
+
 const createEmpleadoSchema = externalReferenceInputSchema.extend({
   employeeCode: z.string().trim().min(1).max(30),
   fullName: z.string().trim().min(2).max(160),
@@ -19,6 +25,8 @@ const createEmpleadoSchema = externalReferenceInputSchema.extend({
   departmentId: z.string().uuid().nullable().optional(),
   locationId: z.string().uuid().nullable().optional(),
   subsidiaryId: z.string().uuid().nullable().optional(),
+  additionalSubsidiaryIds: z.array(z.string().uuid()).max(50).optional(),
+  subsidiaryAssignments: z.array(subsidiaryAssignmentInputSchema).max(50).optional(),
   status: z.enum(['Activo', 'Inactivo', 'Vacaciones']).optional(),
   contractType: z.string().trim().min(1).max(40).optional(),
   paymentFrequency: z.string().trim().min(1).max(24).optional(),
@@ -56,7 +64,11 @@ export class EmpleadoController {
 
   list = async (req: Request, res: Response): Promise<void> => {
     const query = parsePaginationQuery(req.query as Record<string, unknown>)
-    res.json(await this.empleadoService.listEmpleados(req.tenantContext!, query))
+    const rawSub =
+      typeof req.query.subsidiaryId === 'string' && req.query.subsidiaryId.trim()
+        ? z.string().uuid().parse(req.query.subsidiaryId.trim())
+        : undefined
+    res.json(await this.empleadoService.listEmpleados(req.tenantContext!, query, rawSub))
   }
 
   getById = async (req: Request, res: Response): Promise<void> => {

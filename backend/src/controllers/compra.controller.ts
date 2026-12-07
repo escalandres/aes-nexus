@@ -1,9 +1,9 @@
 import type { Request, Response } from 'express'
 import { z } from 'zod'
 import { CompraService } from '../services/compra.service.ts'
-import { externalReferenceInputSchema, parsePaginationQuery } from '../validators/common.validator.ts'
+import { externalReferenceInputSchema, isoCurrencyCodeSchema, parsePaginationQuery } from '../validators/common.validator.ts'
 
-const currencyEnum = z.enum(['MXN', 'USD', 'EUR', 'VES', 'COP', 'BRL'])
+const currencyEnum = isoCurrencyCodeSchema
 
 const externalSourceSlugSchema = z
   .string()

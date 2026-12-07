@@ -86,22 +86,52 @@ export class ConfiguracionService {
     let normalizedPatch = { ...patch }
     if (section === 'generalSettings') {
       const existing = await this.repo.getOrCreateSettings(ctx.organizationId)
+      const isConstituted = existing.generalSettings?.setupCompleted === true
+      const currentMainCountry =
+        typeof existing.generalSettings?.mainCountry === 'string'
+          ? existing.generalSettings.mainCountry.trim()
+          : undefined
+      const currentReportingCurrency =
+        typeof existing.generalSettings?.reportingCurrency === 'string' &&
+        /^[A-Z]{3}$/.test(existing.generalSettings.reportingCurrency.trim().toUpperCase())
+          ? existing.generalSettings.reportingCurrency.trim().toUpperCase()
+          : await this.repo.getOrganizationReportingCurrency(ctx.organizationId)
+
+      const incomingCountry =
+        typeof patch.mainCountry === 'string' ? patch.mainCountry.trim() : undefined
+      if (
+        isConstituted &&
+        incomingCountry &&
+        currentMainCountry &&
+        incomingCountry.toLowerCase() !== currentMainCountry.toLowerCase()
+      ) {
+        throw new AppError(
+          409,
+          'INVALID_STATE_TRANSITION',
+          'El país principal de operación no puede modificarse una vez constituida la empresa.'
+        )
+      }
+
       const rawRep =
         typeof patch.reportingCurrency === 'string'
           ? patch.reportingCurrency.trim().toUpperCase()
           : undefined
-      if (rawRep) {
+      if (isConstituted && rawRep && rawRep !== currentReportingCurrency) {
+        throw new AppError(
+          409,
+          'INVALID_STATE_TRANSITION',
+          'La moneda de reporte consolidado no puede modificarse una vez constituida la empresa.'
+        )
+      }
+
+      if (rawRep && !isConstituted) {
         if (!/^[A-Z]{3}$/.test(rawRep)) {
           throw new AppError(400, 'VALIDATION_ERROR', 'La moneda principal debe ser un código ISO-4217 de 3 letras.')
         }
         normalizedPatch.reportingCurrency = rawRep
         await this.repo.syncOrganizationReportingCurrency(ctx.organizationId, rawRep)
       }
-      const effectiveRep =
-        rawRep ||
-        (typeof existing.generalSettings?.reportingCurrency === 'string'
-          ? existing.generalSettings.reportingCurrency.trim().toUpperCase()
-          : await this.repo.getOrganizationReportingCurrency(ctx.organizationId))
+      const effectiveRep = isConstituted ? currentReportingCurrency : rawRep || currentReportingCurrency
       const rawCurrenciesCfg =
         patch.currenciesConfig !== undefined
           ? patch.currenciesConfig
@@ -150,8 +180,42 @@ export class ConfiguracionService {
     { code: 'PEN', name: 'Sol peruano', symbol: 'S/', rateToMxn: 4.65, decimals: 2, defaultEnabled: false },
     { code: 'GTQ', name: 'Quetzal guatemalteco', symbol: 'Q', rateToMxn: 2.26, decimals: 2, defaultEnabled: false },
     { code: 'CRC', name: 'Colón costarricense', symbol: '₡', rateToMxn: 0.034, decimals: 2, defaultEnabled: false },
+    { code: 'DOP', name: 'Peso dominicano', symbol: 'RD$', rateToMxn: 0.29, decimals: 2, defaultEnabled: false },
+    { code: 'PAB', name: 'Balboa panameño', symbol: 'B/.', rateToMxn: 17.5, decimals: 2, defaultEnabled: false },
+    { code: 'UYU', name: 'Peso uruguayo', symbol: '$U', rateToMxn: 0.41, decimals: 2, defaultEnabled: false },
+    { code: 'PYG', name: 'Guaraní paraguayo', symbol: '₲', rateToMxn: 0.0023, decimals: 0, defaultEnabled: false },
+    { code: 'BOB', name: 'Boliviano', symbol: 'Bs', rateToMxn: 2.53, decimals: 2, defaultEnabled: false },
+    { code: 'HNL', name: 'Lempira hondureño', symbol: 'L', rateToMxn: 0.7, decimals: 2, defaultEnabled: false },
+    { code: 'NIO', name: 'Córdoba nicaragüense', symbol: 'C$', rateToMxn: 0.47, decimals: 2, defaultEnabled: false },
+    { code: 'JMD', name: 'Dólar jamaiquino', symbol: 'J$', rateToMxn: 0.11, decimals: 2, defaultEnabled: false },
+    { code: 'TTD', name: 'Dólar de Trinidad y Tobago', symbol: 'TT$', rateToMxn: 2.58, decimals: 2, defaultEnabled: false },
     { code: 'CHF', name: 'Franco suizo', symbol: 'CHF', rateToMxn: 19.9, decimals: 2, defaultEnabled: false },
+    { code: 'SEK', name: 'Corona sueca', symbol: 'kr', rateToMxn: 1.66, decimals: 2, defaultEnabled: false },
+    { code: 'NOK', name: 'Corona noruega', symbol: 'kr', rateToMxn: 1.61, decimals: 2, defaultEnabled: false },
+    { code: 'DKK', name: 'Corona danesa', symbol: 'kr', rateToMxn: 2.56, decimals: 2, defaultEnabled: false },
+    { code: 'PLN', name: 'Złoty polaco', symbol: 'zł', rateToMxn: 4.42, decimals: 2, defaultEnabled: false },
+    { code: 'CZK', name: 'Corona checa', symbol: 'Kč', rateToMxn: 0.75, decimals: 2, defaultEnabled: false },
+    { code: 'HUF', name: 'Forinto húngaro', symbol: 'Ft', rateToMxn: 0.047, decimals: 2, defaultEnabled: false },
+    { code: 'RON', name: 'Leu rumano', symbol: 'lei', rateToMxn: 3.84, decimals: 2, defaultEnabled: false },
+    { code: 'TRY', name: 'Lira turca', symbol: '₺', rateToMxn: 0.5, decimals: 2, defaultEnabled: false },
     { code: 'JPY', name: 'Yen japonés', symbol: '¥', rateToMxn: 0.115, decimals: 0, defaultEnabled: false },
+    { code: 'CNY', name: 'Yuan chino', symbol: '¥', rateToMxn: 2.42, decimals: 2, defaultEnabled: false },
+    { code: 'HKD', name: 'Dólar de Hong Kong', symbol: 'HK$', rateToMxn: 2.25, decimals: 2, defaultEnabled: false },
+    { code: 'SGD', name: 'Dólar de Singapur', symbol: 'S$', rateToMxn: 13.05, decimals: 2, defaultEnabled: false },
+    { code: 'KRW', name: 'Won surcoreano', symbol: '₩', rateToMxn: 0.0126, decimals: 0, defaultEnabled: false },
+    { code: 'TWD', name: 'Nuevo dólar taiwanés', symbol: 'NT$', rateToMxn: 0.54, decimals: 2, defaultEnabled: false },
+    { code: 'INR', name: 'Rupia india', symbol: '₹', rateToMxn: 0.207, decimals: 2, defaultEnabled: false },
+    { code: 'IDR', name: 'Rupia indonesia', symbol: 'Rp', rateToMxn: 0.0011, decimals: 0, defaultEnabled: false },
+    { code: 'THB', name: 'Baht tailandés', symbol: '฿', rateToMxn: 0.51, decimals: 2, defaultEnabled: false },
+    { code: 'PHP', name: 'Peso filipino', symbol: '₱', rateToMxn: 0.3, decimals: 2, defaultEnabled: false },
+    { code: 'MYR', name: 'Ringgit malayo', symbol: 'RM', rateToMxn: 3.95, decimals: 2, defaultEnabled: false },
+    { code: 'VND', name: 'Dong vietnamita', symbol: '₫', rateToMxn: 0.0007, decimals: 0, defaultEnabled: false },
+    { code: 'AUD', name: 'Dólar australiano', symbol: 'A$', rateToMxn: 11.45, decimals: 2, defaultEnabled: false },
+    { code: 'NZD', name: 'Dólar neozelandés', symbol: 'NZ$', rateToMxn: 10.35, decimals: 2, defaultEnabled: false },
+    { code: 'AED', name: 'Dírham de Emiratos Árabes', symbol: 'AED', rateToMxn: 4.76, decimals: 2, defaultEnabled: false },
+    { code: 'SAR', name: 'Riyal saudí', symbol: 'SAR', rateToMxn: 4.66, decimals: 2, defaultEnabled: false },
+    { code: 'ILS', name: 'Nuevo séquel israelí', symbol: '₪', rateToMxn: 4.78, decimals: 2, defaultEnabled: false },
+    { code: 'ZAR', name: 'Rand sudafricano', symbol: 'R', rateToMxn: 0.97, decimals: 2, defaultEnabled: false },
   ]
 
   private normalizeCurrenciesConfig(

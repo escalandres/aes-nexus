@@ -112,7 +112,7 @@ export function FinanceEbp({
   onUpdateSupplierBankAccounts,
 }: FinanceEbpProps) {
   const toast = useToast()
-  const { countryProfile } = useI18n()
+  const { countryProfile, reportingCurrency, activeOperatingCurrencies } = useI18n()
   const jsonInputRef = useRef<HTMLInputElement>(null)
 
   const [activeTab, setActiveTab] = useState<'batches' | 'marketplace' | 'studio'>('batches')
@@ -1125,8 +1125,9 @@ export function FinanceEbp({
                     </label>
                     <label className="form-field">
                       <span>Monedas soportadas</span>
-                      <div style={{ display: 'flex', gap: 10, paddingTop: 6 }}>
-                        {(['MXN', 'USD', 'EUR'] as EbpCurrency[]).map((cur) => {
+                      <div style={{ display: 'flex', gap: 10, paddingTop: 6, flexWrap: 'wrap' }}>
+                        {activeOperatingCurrencies.map((item) => {
+                          const cur = item.code as EbpCurrency
                           const checked = studioDraft.supportedCurrencies.includes(cur)
                           return (
                             <label key={cur} className="checkbox-field" style={{ fontSize: 10 }}>
@@ -1139,7 +1140,10 @@ export function FinanceEbp({
                                     : studioDraft.supportedCurrencies.filter((c) => c !== cur)
                                   setStudioDraft({
                                     ...studioDraft,
-                                    supportedCurrencies: nextCurs.length > 0 ? nextCurs : ['MXN'],
+                                    supportedCurrencies:
+                                      nextCurs.length > 0
+                                        ? nextCurs
+                                        : [activeOperatingCurrencies[0]?.code || reportingCurrency || 'MXN'],
                                   })
                                 }}
                               />

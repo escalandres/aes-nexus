@@ -1038,11 +1038,11 @@ export function CrmEmployees({
                   />
                 </label>
                 <label className="form-field">
-                  <span>{countryProfile.code === 'MX' ? 'CURP' : countryProfile.code === 'ES' ? 'DNI / NIE' : countryProfile.code === 'VE' ? 'Cédula de identidad' : 'Documento nacional ID'}</span>
+                  <span>{countryProfile.hr.nationalIdLabel}</span>
                   <input
                     value={curp}
                     onChange={(e) => setCurp(e.target.value)}
-                    placeholder={countryProfile.code === 'MX' ? '18 caracteres' : countryProfile.code === 'VE' ? 'V-12345678' : 'Documento oficial'}
+                    placeholder={countryProfile.hr.nationalIdPlaceholder}
                   />
                 </label>
                 <label className="form-field">
@@ -1050,7 +1050,7 @@ export function CrmEmployees({
                   <input
                     value={nss}
                     onChange={(e) => setNss(e.target.value)}
-                    placeholder={countryProfile.code === 'MX' ? '11 dígitos' : countryProfile.hr.socialSecurityLabel}
+                    placeholder={countryProfile.hr.socialSecurityPlaceholder}
                   />
                 </label>
               </div>
@@ -1403,7 +1403,7 @@ export function CrmEmployees({
                     </strong>
                   </div>
                   <div className="emp-sheet-field">
-                    <span className="emp-field-label">{countryProfile.code === 'MX' ? 'CURP' : countryProfile.code === 'ES' ? 'DNI / NIE' : countryProfile.code === 'VE' ? 'Cédula' : 'ID Nacional'}</span>
+                    <span className="emp-field-label">{countryProfile.hr.nationalIdShortLabel}</span>
                     <strong className="emp-field-val mono wrap-anywhere">
                       {detailEmployee.curp || 'No registrado'}
                     </strong>

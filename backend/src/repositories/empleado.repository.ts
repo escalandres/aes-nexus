@@ -1,7 +1,13 @@
 import crypto from 'node:crypto'
-import type { Employee, Prisma } from '@prisma/client'
+import type { Employee, EmployeeSubsidiaryAssignment, Prisma } from '@prisma/client'
 import { getPrismaClientReady } from '../db/prisma.ts'
-import { paginateArray, persistDb, readDb, type EmployeeEntity } from '../db/storage.ts'
+import {
+  paginateArray,
+  persistDb,
+  readDb,
+  type EmployeeEntity,
+  type EmployeeSubsidiaryAssignmentEntity,
+} from '../db/storage.ts'
 import type { PaginationQuery } from '../types/common.ts'
 
 const SORT_FIELD_MAP: Record<string, keyof Prisma.EmployeeOrderByWithRelationInput> = {
@@ -19,7 +25,84 @@ const SORT_FIELD_MAP: Record<string, keyof Prisma.EmployeeOrderByWithRelationInp
   updatedAt: 'updatedAt',
 }
 
-function mapPrismaEmployee(row: Employee): EmployeeEntity {
+type PrismaEmployeeWithSubsidiaries = Employee & {
+  subsidiaryAssignments?: EmployeeSubsidiaryAssignment[]
+}
+
+export function normalizeEmployeeSubsidiaryAssignments(
+  primarySubsidiaryId: string | null | undefined,
+  additionalIds?: string[],
+  rawAssignments?: EmployeeSubsidiaryAssignmentEntity[]
+): {
+  primarySubsidiaryId: string | null
+  additionalSubsidiaryIds: string[]
+  subsidiaryAssignments: EmployeeSubsidiaryAssignmentEntity[]
+} {
+  let effectivePrimary = primarySubsidiaryId || null
+  if (!effectivePrimary && Array.isArray(rawAssignments)) {
+    const primaryRow = rawAssignments.find((a) => a.isPrimary && a.subsidiaryId)
+    if (primaryRow) effectivePrimary = primaryRow.subsidiaryId
+  }
+
+  const secondaryMap = new Map<string, string | null>()
+  let primaryReason: string | null = null
+
+  if (Array.isArray(rawAssignments)) {
+    for (const row of rawAssignments) {
+      if (!row?.subsidiaryId) continue
+      const reason = typeof row.assignmentReason === 'string' && row.assignmentReason.trim()
+        ? row.assignmentReason.trim().slice(0, 120)
+        : null
+      if (row.subsidiaryId === effectivePrimary) {
+        if (reason) primaryReason = reason
+        continue
+      }
+      if (!secondaryMap.has(row.subsidiaryId)) {
+        secondaryMap.set(row.subsidiaryId, reason)
+      }
+    }
+  }
+
+  if (Array.isArray(additionalIds)) {
+    for (const subId of additionalIds) {
+      if (!subId || subId === effectivePrimary) continue
+      if (!secondaryMap.has(subId)) {
+        secondaryMap.set(subId, null)
+      }
+    }
+  }
+
+  const subsidiaryAssignments: EmployeeSubsidiaryAssignmentEntity[] = []
+  if (effectivePrimary) {
+    subsidiaryAssignments.push({
+      subsidiaryId: effectivePrimary,
+      isPrimary: true,
+      assignmentReason: primaryReason,
+    })
+  }
+  for (const [subsidiaryId, assignmentReason] of secondaryMap.entries()) {
+    subsidiaryAssignments.push({
+      subsidiaryId,
+      isPrimary: false,
+      assignmentReason,
+    })
+  }
+
+  return {
+    primarySubsidiaryId: effectivePrimary,
+    additionalSubsidiaryIds: Array.from(secondaryMap.keys()),
+    subsidiaryAssignments,
+  }
+}
+
+function mapPrismaEmployee(row: PrismaEmployeeWithSubsidiaries): EmployeeEntity {
+  const rawRows = (row.subsidiaryAssignments || []).map((a) => ({
+    subsidiaryId: a.subsidiaryId,
+    isPrimary: Boolean(a.isPrimary),
+    assignmentReason: a.assignmentReason ?? null,
+  }))
+  const normalized = normalizeEmployeeSubsidiaryAssignments(row.subsidiaryId, undefined, rawRows)
+
   return {
     id: row.id,
     organizationId: row.organizationId,
@@ -30,7 +113,9 @@ function mapPrismaEmployee(row: Employee): EmployeeEntity {
     position: row.position,
     departmentId: row.departmentId,
     locationId: row.locationId,
-    subsidiaryId: row.subsidiaryId,
+    subsidiaryId: normalized.primarySubsidiaryId,
+    additionalSubsidiaryIds: normalized.additionalSubsidiaryIds,
+    subsidiaryAssignments: normalized.subsidiaryAssignments,
     status: row.status === 'Inactivo' ? 'Inactivo' : row.status === 'Vacaciones' ? 'Vacaciones' : 'Activo',
     contractType: row.contractType,
     paymentFrequency: row.paymentFrequency,
@@ -48,7 +133,12 @@ function mapPrismaEmployee(row: Employee): EmployeeEntity {
 }
 
 export class EmpleadoRepository {
-  async list(organizationId: string, query: PaginationQuery, requestId: string) {
+  async list(
+    organizationId: string,
+    query: PaginationQuery,
+    requestId: string,
+    subsidiaryIdFilter?: string
+  ) {
     const prisma = await getPrismaClientReady()
     if (prisma) {
       const search = query.search.trim()
@@ -57,14 +147,26 @@ export class EmpleadoRepository {
         ...(query.includeDeleted ? {} : { deletedAt: null }),
         ...(query.externalSource ? { externalSource: query.externalSource.trim().toLowerCase() } : {}),
         ...(query.externalId ? { externalId: query.externalId.trim() } : {}),
-        ...(search
+        ...(subsidiaryIdFilter
           ? {
               OR: [
-                { employeeCode: { contains: search, mode: 'insensitive' } },
-                { fullName: { contains: search, mode: 'insensitive' } },
-                { email: { contains: search, mode: 'insensitive' } },
-                { position: { contains: search, mode: 'insensitive' } },
-                { externalId: { contains: search, mode: 'insensitive' } },
+                { subsidiaryId: subsidiaryIdFilter },
+                { subsidiaryAssignments: { some: { subsidiaryId: subsidiaryIdFilter } } },
+              ],
+            }
+          : {}),
+        ...(search
+          ? {
+              AND: [
+                {
+                  OR: [
+                    { employeeCode: { contains: search, mode: 'insensitive' } },
+                    { fullName: { contains: search, mode: 'insensitive' } },
+                    { email: { contains: search, mode: 'insensitive' } },
+                    { position: { contains: search, mode: 'insensitive' } },
+                    { externalId: { contains: search, mode: 'insensitive' } },
+                  ],
+                },
               ],
             }
           : {}),
@@ -79,6 +181,11 @@ export class EmpleadoRepository {
 
       const rows = await prisma.employee.findMany({
         where,
+        include: {
+          subsidiaryAssignments: {
+            orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
+          },
+        },
         orderBy: [{ [sortField]: sortDir }, { id: 'desc' }],
         skip,
         take: query.pageSize,
@@ -99,7 +206,28 @@ export class EmpleadoRepository {
     }
 
     const db = readDb()
-    const rows = (db.employees || []).filter((e) => e.organizationId === organizationId)
+    const rows = (db.employees || [])
+      .filter((e) => {
+        if (e.organizationId !== organizationId) return false
+        if (!subsidiaryIdFilter) return true
+        if (e.subsidiaryId === subsidiaryIdFilter) return true
+        if ((e.additionalSubsidiaryIds || []).includes(subsidiaryIdFilter)) return true
+        return (e.subsidiaryAssignments || []).some((a) => a.subsidiaryId === subsidiaryIdFilter)
+      })
+      .map((e) => {
+        const normalized = normalizeEmployeeSubsidiaryAssignments(
+          e.subsidiaryId,
+          e.additionalSubsidiaryIds,
+          e.subsidiaryAssignments
+        )
+        return {
+          ...e,
+          subsidiaryId: normalized.primarySubsidiaryId,
+          additionalSubsidiaryIds: normalized.additionalSubsidiaryIds,
+          subsidiaryAssignments: normalized.subsidiaryAssignments,
+        }
+      })
+
     return paginateArray(
       rows as unknown as Array<Record<string, unknown>>,
       query,
@@ -113,14 +241,31 @@ export class EmpleadoRepository {
     if (prisma) {
       const row = await prisma.employee.findFirst({
         where: { id, organizationId, deletedAt: null },
+        include: {
+          subsidiaryAssignments: {
+            orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
+          },
+        },
       })
       return row ? mapPrismaEmployee(row) : undefined
     }
 
     const db = readDb()
-    return (db.employees || []).find(
+    const found = (db.employees || []).find(
       (e) => e.organizationId === organizationId && e.id === id && !e.deletedAt
     )
+    if (!found) return undefined
+    const normalized = normalizeEmployeeSubsidiaryAssignments(
+      found.subsidiaryId,
+      found.additionalSubsidiaryIds,
+      found.subsidiaryAssignments
+    )
+    return {
+      ...found,
+      subsidiaryId: normalized.primarySubsidiaryId,
+      additionalSubsidiaryIds: normalized.additionalSubsidiaryIds,
+      subsidiaryAssignments: normalized.subsidiaryAssignments,
+    }
   }
 
   async findByCode(organizationId: string, employeeCode: string): Promise<EmployeeEntity | undefined> {
@@ -132,6 +277,11 @@ export class EmpleadoRepository {
           organizationId,
           employeeCode: { equals: normCode, mode: 'insensitive' },
           deletedAt: null,
+        },
+        include: {
+          subsidiaryAssignments: {
+            orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
+          },
         },
       })
       return row ? mapPrismaEmployee(row) : undefined
@@ -162,6 +312,11 @@ export class EmpleadoRepository {
           externalId: extId,
           deletedAt: null,
         },
+        include: {
+          subsidiaryAssignments: {
+            orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
+          },
+        },
       })
       return row ? mapPrismaEmployee(row) : undefined
     }
@@ -180,6 +335,12 @@ export class EmpleadoRepository {
     organizationId: string,
     input: Omit<EmployeeEntity, 'id' | 'organizationId' | 'createdAt' | 'updatedAt' | 'deletedAt'>
   ): Promise<EmployeeEntity> {
+    const normalized = normalizeEmployeeSubsidiaryAssignments(
+      input.subsidiaryId,
+      input.additionalSubsidiaryIds,
+      input.subsidiaryAssignments
+    )
+
     const prisma = await getPrismaClientReady()
     if (prisma) {
       const created = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
@@ -193,7 +354,7 @@ export class EmpleadoRepository {
             position: input.position,
             departmentId: input.departmentId,
             locationId: input.locationId,
-            subsidiaryId: input.subsidiaryId,
+            subsidiaryId: normalized.primarySubsidiaryId,
             status: input.status,
             contractType: input.contractType,
             paymentFrequency: input.paymentFrequency,
@@ -206,6 +367,18 @@ export class EmpleadoRepository {
             externalSyncedAt: input.externalSyncedAt ? new Date(input.externalSyncedAt) : null,
           },
         })
+
+        if (normalized.subsidiaryAssignments.length > 0) {
+          await tx.employeeSubsidiaryAssignment.createMany({
+            data: normalized.subsidiaryAssignments.map((item) => ({
+              organizationId,
+              employeeId: record.id,
+              subsidiaryId: item.subsidiaryId,
+              isPrimary: item.isPrimary,
+              assignmentReason: item.assignmentReason,
+            })),
+          })
+        }
 
         if (record.externalId && record.externalSource) {
           await tx.externalIdMapping.upsert({
@@ -229,7 +402,14 @@ export class EmpleadoRepository {
           })
         }
 
-        return record
+        return tx.employee.findFirstOrThrow({
+          where: { id: record.id },
+          include: {
+            subsidiaryAssignments: {
+              orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
+            },
+          },
+        })
       })
 
       return mapPrismaEmployee(created)
@@ -239,6 +419,9 @@ export class EmpleadoRepository {
     const now = new Date().toISOString()
     const entity: EmployeeEntity = {
       ...input,
+      subsidiaryId: normalized.primarySubsidiaryId,
+      additionalSubsidiaryIds: normalized.additionalSubsidiaryIds,
+      subsidiaryAssignments: normalized.subsidiaryAssignments,
       id: crypto.randomUUID(),
       organizationId,
       createdAt: now,
@@ -255,12 +438,41 @@ export class EmpleadoRepository {
     id: string,
     patch: Partial<EmployeeEntity>
   ): Promise<EmployeeEntity | undefined> {
+    const hasSubsidiaryPatch =
+      patch.subsidiaryId !== undefined ||
+      patch.additionalSubsidiaryIds !== undefined ||
+      patch.subsidiaryAssignments !== undefined
+
     const prisma = await getPrismaClientReady()
     if (prisma) {
       const existing = await prisma.employee.findFirst({
         where: { id, organizationId, deletedAt: null },
+        include: {
+          subsidiaryAssignments: {
+            orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
+          },
+        },
       })
       if (!existing) return undefined
+
+      const existingAssignments: EmployeeSubsidiaryAssignmentEntity[] =
+        existing.subsidiaryAssignments.map((a) => ({
+          subsidiaryId: a.subsidiaryId,
+          isPrimary: a.isPrimary,
+          assignmentReason: a.assignmentReason ?? null,
+        }))
+
+      const normalized = hasSubsidiaryPatch
+        ? normalizeEmployeeSubsidiaryAssignments(
+            patch.subsidiaryId !== undefined ? patch.subsidiaryId : existing.subsidiaryId,
+            patch.additionalSubsidiaryIds !== undefined
+              ? patch.additionalSubsidiaryIds
+              : existingAssignments.filter((a) => !a.isPrimary).map((a) => a.subsidiaryId),
+            patch.subsidiaryAssignments !== undefined
+              ? patch.subsidiaryAssignments
+              : existingAssignments
+          )
+        : null
 
       const nextExternalId = patch.externalId !== undefined ? patch.externalId : existing.externalId
       const nextExternalSource =
@@ -283,7 +495,7 @@ export class EmpleadoRepository {
             ...(patch.position !== undefined ? { position: patch.position } : {}),
             ...(patch.departmentId !== undefined ? { departmentId: patch.departmentId } : {}),
             ...(patch.locationId !== undefined ? { locationId: patch.locationId } : {}),
-            ...(patch.subsidiaryId !== undefined ? { subsidiaryId: patch.subsidiaryId } : {}),
+            ...(normalized ? { subsidiaryId: normalized.primarySubsidiaryId } : {}),
             ...(patch.status !== undefined ? { status: patch.status } : {}),
             ...(patch.contractType !== undefined ? { contractType: patch.contractType } : {}),
             ...(patch.paymentFrequency !== undefined ? { paymentFrequency: patch.paymentFrequency } : {}),
@@ -296,6 +508,23 @@ export class EmpleadoRepository {
             externalSyncedAt: nextExternalSyncedAt,
           },
         })
+
+        if (normalized) {
+          await tx.employeeSubsidiaryAssignment.deleteMany({
+            where: { employeeId: id, organizationId },
+          })
+          if (normalized.subsidiaryAssignments.length > 0) {
+            await tx.employeeSubsidiaryAssignment.createMany({
+              data: normalized.subsidiaryAssignments.map((item) => ({
+                organizationId,
+                employeeId: id,
+                subsidiaryId: item.subsidiaryId,
+                isPrimary: item.isPrimary,
+                assignmentReason: item.assignmentReason,
+              })),
+            })
+          }
+        }
 
         if (record.externalId && record.externalSource) {
           await tx.externalIdMapping.upsert({
@@ -319,7 +548,14 @@ export class EmpleadoRepository {
           })
         }
 
-        return record
+        return tx.employee.findFirstOrThrow({
+          where: { id: record.id },
+          include: {
+            subsidiaryAssignments: {
+              orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
+            },
+          },
+        })
       })
 
       return mapPrismaEmployee(updated)
@@ -329,9 +565,29 @@ export class EmpleadoRepository {
     const list = db.employees || []
     const idx = list.findIndex((e) => e.organizationId === organizationId && e.id === id && !e.deletedAt)
     if (idx < 0) return undefined
+    const prev = list[idx]
+    const normalized = hasSubsidiaryPatch
+      ? normalizeEmployeeSubsidiaryAssignments(
+          patch.subsidiaryId !== undefined ? patch.subsidiaryId : prev.subsidiaryId,
+          patch.additionalSubsidiaryIds !== undefined
+            ? patch.additionalSubsidiaryIds
+            : prev.additionalSubsidiaryIds,
+          patch.subsidiaryAssignments !== undefined
+            ? patch.subsidiaryAssignments
+            : prev.subsidiaryAssignments
+        )
+      : normalizeEmployeeSubsidiaryAssignments(
+          prev.subsidiaryId,
+          prev.additionalSubsidiaryIds,
+          prev.subsidiaryAssignments
+        )
+
     const updated: EmployeeEntity = {
-      ...list[idx],
+      ...prev,
       ...patch,
+      subsidiaryId: normalized.primarySubsidiaryId,
+      additionalSubsidiaryIds: normalized.additionalSubsidiaryIds,
+      subsidiaryAssignments: normalized.subsidiaryAssignments,
       organizationId,
       id,
       updatedAt: new Date().toISOString(),

@@ -90,7 +90,7 @@ export interface DirectoryApiRecord {
   color: string
   rfc?: string
   entityType?: 'company' | 'individual'
-  currency?: 'MXN' | 'USD'
+  currency?: string
   paymentTerms?: string
   city?: string
   state?: string
@@ -107,6 +107,11 @@ export interface DirectoryApiRecord {
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const SHORT_MONTHS_ES = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic']
+
+function parseIsoCurrency(raw: unknown, fallback = 'MXN'): string {
+  const code = typeof raw === 'string' ? raw.trim().toUpperCase() : ''
+  return /^[A-Z]{3}$/.test(code) ? code : fallback
+}
 
 export function isApiAuthenticated(): boolean {
   return Boolean(getInMemoryAuthToken())
@@ -530,7 +535,7 @@ export async function hydrateErpWorkspaceFromApi(
         color,
         rfc: typeof c.rfc === 'string' ? c.rfc : undefined,
         entityType: c.entityType === 'individual' ? 'individual' : 'company',
-        currency: c.currency === 'USD' ? 'USD' : 'MXN',
+        currency: parseIsoCurrency(c.currency),
         paymentTerms: typeof c.paymentTerms === 'string' ? c.paymentTerms : 'Contado',
         city: (typeof c.city === 'string' ? c.city : addresses[0]?.city) || undefined,
         state: (typeof c.state === 'string' ? c.state : addresses[0]?.state) || undefined,
@@ -555,7 +560,7 @@ export async function hydrateErpWorkspaceFromApi(
       bankName: String(b.bankName || ''),
       clabe: String(b.clabe || ''),
       accountNumber: typeof b.accountNumber === 'string' ? b.accountNumber : undefined,
-      currency: (b.currency === 'USD' || b.currency === 'EUR' ? b.currency : 'MXN') as EbpCurrency,
+      currency: parseIsoCurrency(b.currency) as EbpCurrency,
       defaultReference: typeof b.defaultReference === 'string' ? b.defaultReference : undefined,
       isDefault: Boolean(b.isDefault),
       active: true,
@@ -594,7 +599,7 @@ export async function hydrateErpWorkspaceFromApi(
         color: prev?.color || color,
         rfc: typeof v.rfc === 'string' ? v.rfc : undefined,
         entityType: v.entityType === 'individual' ? 'individual' : 'company',
-        currency: v.currency === 'USD' ? 'USD' : 'MXN',
+        currency: parseIsoCurrency(v.currency),
         paymentTerms: typeof v.paymentTerms === 'string' ? v.paymentTerms : 'Contado',
         city: addresses[0]?.city,
         state: addresses[0]?.state,
@@ -753,7 +758,7 @@ export async function hydrateErpWorkspaceFromApi(
         category: normalizeItemCategory(c.category as string),
         description: String(c.description || ''),
         unitPrice: Number(c.unitPrice) || 0,
-        currency: c.currency === 'USD' ? 'USD' : 'MXN',
+        currency: parseIsoCurrency(c.currency),
         taxRate: formatFullTaxRateStr(c.taxRate as number),
         unitOfMeasure: normalizeUnit(c.unit as string),
         status: c.status === 'Inactivo' ? 'Inactivo' : 'Activo',
@@ -785,7 +790,7 @@ export async function hydrateErpWorkspaceFromApi(
         subtotal: Number(q.subtotal) || 0,
         taxTotal: Number(q.taxAmount) || 0,
         total: Number(q.total) || 0,
-        currency: q.currency === 'USD' ? 'USD' : 'MXN',
+        currency: parseIsoCurrency(q.currency),
         status,
         notes: typeof q.notes === 'string' ? q.notes : undefined,
       }
@@ -813,7 +818,7 @@ export async function hydrateErpWorkspaceFromApi(
         subtotal: Number(o.subtotal) || 0,
         taxTotal: Number(o.taxAmount) || 0,
         total: Number(o.total) || 0,
-        currency: o.currency === 'USD' ? 'USD' : 'MXN',
+        currency: parseIsoCurrency(o.currency),
         status,
         notes: typeof o.notes === 'string' ? o.notes : undefined,
       }
@@ -866,7 +871,7 @@ export async function hydrateErpWorkspaceFromApi(
       subtotal: Number(r.subtotal) || 0,
       taxTotal: Number(r.taxTotal) || 0,
       total: Number(r.totalRefund) || 0,
-      currency: r.currency === 'USD' ? 'USD' : 'MXN',
+      currency: parseIsoCurrency(r.currency),
       creditNoteFolio: typeof r.creditNoteFolio === 'string' ? r.creditNoteFolio : undefined,
       notes: typeof r.notes === 'string' ? r.notes : undefined,
       createdBy: String(r.createdBy || 'Sistema'),
@@ -958,7 +963,7 @@ export async function hydrateErpWorkspaceFromApi(
       subtotal: Number(po.subtotal) || 0,
       taxTotal: Number(po.taxAmount) || 0,
       total: Number(po.total) || 0,
-      currency: po.currency === 'USD' ? 'USD' : 'MXN',
+      currency: parseIsoCurrency(po.currency),
       status: mapPoStatusFromBackend(po.status as string),
       notes: typeof po.notes === 'string' ? po.notes : undefined,
     }))
@@ -986,7 +991,7 @@ export async function hydrateErpWorkspaceFromApi(
       subtotal: Number(r.subtotal) || 0,
       taxTotal: Number(r.taxTotal) || 0,
       total: Number(r.totalCredit) || 0,
-      currency: r.currency === 'USD' ? 'USD' : 'MXN',
+      currency: parseIsoCurrency(r.currency),
       creditNoteFolio: typeof r.creditNoteFolio === 'string' ? r.creditNoteFolio : undefined,
       rmaSupplierCode: typeof r.rmaSupplierCode === 'string' ? r.rmaSupplierCode : undefined,
       notes: typeof r.notes === 'string' ? r.notes : undefined,
@@ -1114,7 +1119,7 @@ export async function hydrateErpWorkspaceFromApi(
       accountNumber: String(b.accountNumber || ''),
       clabe: String(b.clabe || ''),
       balance: Number(b.balance) || 0,
-      currency: b.currency === 'USD' ? 'USD' : 'MXN',
+      currency: parseIsoCurrency(b.currency),
       type: (b.type as BankAccount['type']) || 'Cheques / Operativa',
       bankPackValues:
         b.bankPackValues && typeof b.bankPackValues === 'object'
@@ -1142,7 +1147,7 @@ export async function hydrateErpWorkspaceFromApi(
       paidAmount: Number(r.paidAmount) || 0,
       balance: Number(r.balance) || 0,
       status: (r.status === 'Cancelada' ? 'Pendiente' : r.status || 'Pendiente') as InvoiceReceivable['status'],
-      currency: r.currency === 'USD' ? 'USD' : 'MXN',
+      currency: parseIsoCurrency(r.currency),
       paymentMethod: typeof r.paymentMethod === 'string' ? r.paymentMethod : undefined,
       paymentTerms: typeof r.paymentTerms === 'string' ? r.paymentTerms : undefined,
       cfdiUse: typeof r.cfdiUse === 'string' ? r.cfdiUse : undefined,
@@ -1169,7 +1174,7 @@ export async function hydrateErpWorkspaceFromApi(
       paidAmount: Number(p.paidAmount) || 0,
       balance: Number(p.balance) || 0,
       status: (p.status === 'Cancelada' ? 'Pendiente' : p.status || 'Pendiente') as BillPayable['status'],
-      currency: p.currency === 'USD' ? 'USD' : 'MXN',
+      currency: parseIsoCurrency(p.currency),
       paymentMethod: typeof p.paymentMethod === 'string' ? p.paymentMethod : undefined,
     }))
   }
@@ -3888,4 +3893,14 @@ export async function updateGeneralSettingsApi(
     body: JSON.stringify(patch),
   })
 }
+
+export async function updateOrganizationSettingsApi(
+  patch: Record<string, unknown>
+): Promise<{ organizationId: string; section: string; data: Record<string, unknown>; updatedAt: string }> {
+  return apiRequest('/configuracion/organizacion', {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  })
+}
+
 

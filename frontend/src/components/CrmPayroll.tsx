@@ -70,14 +70,7 @@ export function CrmPayroll({
 }: CrmPayrollProps) {
   const toast = useToast()
   const { countryProfile } = useI18n()
-  const payrollTaxLabel =
-    countryProfile.code === 'MX'
-      ? 'ISR / IMSS'
-      : countryProfile.code === 'ES'
-      ? 'IRPF / Seg. Social'
-      : countryProfile.code === 'VE'
-      ? 'ISLR / IVSS'
-      : 'Retenciones / Seg. Soc.'
+  const payrollTaxLabel = countryProfile.hr.payrollTaxSummaryLabel
 
   // Filters
   const [searchQuery, setSearchQuery] = useState('')
@@ -487,7 +480,7 @@ export function CrmPayroll({
       'DIAS',
       'SUELDO BRUTO',
       'BONOS',
-      countryProfile.code === 'MX' ? 'ISR' : countryProfile.code === 'ES' ? 'IRPF' : countryProfile.code === 'VE' ? 'ISLR' : 'IMP. RENTA',
+      countryProfile.hr.incomeTaxShortLabel,
       countryProfile.hr.socialSecurityLabel.toUpperCase(),
       'OTRAS DEDUCCIONES',
       'NETO A PAGAR',

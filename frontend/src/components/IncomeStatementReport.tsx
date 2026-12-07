@@ -377,7 +377,7 @@ function buildSixMonthMarginTrend(params: {
   scopedExpenses: ExpenseRecord[]
   scopedOrders: SalesOrder[]
   skuCostMap: Map<string, number>
-  currencyFilter: 'Todas' | 'MXN' | 'USD'
+  currencyFilter: string
   displayCurrency: string
   sourceMode: PnlSourceMode
   taxRate: number
@@ -478,7 +478,7 @@ function buildSixMonthMarginTrend(params: {
 
   scopedExpenses.forEach((exp) => {
     if (exp.status === 'Cancelado') return
-    if (currencyFilter === 'USD') return
+    if (currencyFilter !== 'Todas' && currencyFilter !== 'MXN') return
     const key = parsePnlDateToMonthKey(exp.date)
     if (!key) return
     const b = ensureBucket(key)
@@ -635,7 +635,7 @@ export function computeIncomeStatementData(params: {
   allPayrollRuns: PayrollRunRecord[]
   sourceMode: PnlSourceMode
   taxRate: number
-  currencyFilter: 'Todas' | 'MXN' | 'USD'
+  currencyFilter: string
   displayCurrency?: string
   hasScopedDateOrOrgFilter: boolean
   searchQuery?: string
@@ -697,7 +697,7 @@ export function computeIncomeStatementData(params: {
   )
 
   const revenueScopeRatio =
-    currencyFilter === 'USD'
+    currencyFilter !== 'Todas'
       ? allReceivablesTotal > 0
         ? scopedReceivablesTotal / allReceivablesTotal
         : 0
@@ -716,7 +716,7 @@ export function computeIncomeStatementData(params: {
   )
   const scopedExpensesTotal = scopedExpensesMatchingCurrency.reduce((s, e) => s + cvt(e.total, 'MXN'), 0)
   const expenseScopeRatio =
-    currencyFilter === 'USD'
+    currencyFilter !== 'Todas' && currencyFilter !== 'MXN'
       ? 0
       : hasScopedDateOrOrgFilter
         ? allExpensesTotal > 0

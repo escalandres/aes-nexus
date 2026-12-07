@@ -233,7 +233,7 @@ export function FinanceReceivables({
       paidAmount: 0,
       balance: total,
       status: 'Pendiente',
-      currency: reportingCurrency === 'USD' ? 'USD' : 'MXN',
+      currency: reportingCurrency || 'MXN',
       paymentMethod: countryProfile.bank.defaultTransferMethod,
     }
 

@@ -365,7 +365,7 @@ type DirectoryRecord = {
   color: string
   rfc?: string
   entityType?: 'company' | 'individual'
-  currency?: 'MXN' | 'USD'
+  currency?: string
   paymentTerms?: string
   city?: string
   state?: string
@@ -902,6 +902,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
     t,
     countryProfile,
     reportingCurrency,
+    activeOperatingCurrencies,
     updateGeneralLocalization,
     updateRegional,
   } = useI18n()
@@ -2110,7 +2111,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
           paidAmount: 0,
           balance: taxRetentionTotal,
           status: 'Pendiente',
-          currency: activeCurrency === 'USD' ? 'USD' : 'MXN',
+          currency: activeCurrency || 'MXN',
           paymentMethod: countryProfile.fiscalDoc.taxAuthorityPaymentMethod,
         },
         ...prev,
@@ -4820,7 +4821,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
       subtotal,
       taxTotal,
       total,
-      currency: activeCurrency === 'USD' ? 'USD' : 'MXN',
+      currency: activeCurrency || 'MXN',
     }
 
     setPurchaseOrders((prev) => [newPO, ...prev])
@@ -5460,7 +5461,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
     rfc: '',
     entityType: 'company' as 'company' | 'individual',
     status: 'Activo' as 'Activo' | 'Prospecto' | 'Inactivo',
-    currency: 'MXN' as 'MXN' | 'USD',
+    currency: activeCurrency || 'MXN',
     paymentTerms: 'Contado',
     city: '',
     state: '',
@@ -6020,7 +6021,10 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
       rfc: '',
       entityType: 'company',
       status: 'Activo',
-      currency: defaultEntityCountry === 'MX' ? 'MXN' : 'USD',
+      currency:
+        activeOperatingCurrencies.some((c) => c.code === activeCurrency)
+          ? activeCurrency
+          : activeOperatingCurrencies[0]?.code || 'MXN',
       paymentTerms: 'Contado',
       city: '',
       state: '',
@@ -10683,11 +10687,18 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                   <label className="form-field">
                     <span>Moneda preferida</span>
                     <select
-                      value={clientForm.currency}
-                      onChange={(event) => setClientForm({ ...clientForm, currency: event.target.value as any })}
+                      value={
+                        activeOperatingCurrencies.some((c) => c.code === clientForm.currency)
+                          ? clientForm.currency
+                          : activeOperatingCurrencies[0]?.code || activeCurrency
+                      }
+                      onChange={(event) => setClientForm({ ...clientForm, currency: event.target.value })}
                     >
-                      <option value="MXN">MXN · Peso mexicano</option>
-                      <option value="USD">USD · Dólar estadounidense</option>
+                      {activeOperatingCurrencies.map((cur) => (
+                        <option key={cur.code} value={cur.code}>
+                          {cur.code} · {cur.name}
+                        </option>
+                      ))}
                     </select>
                   </label>
                 </div>
@@ -11331,16 +11342,25 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                   <label className="form-field">
                     <span>Moneda comercial principal</span>
                     <select
-                      value={editingSupplierBank.currency || 'MXN'}
+                      value={
+                        activeOperatingCurrencies.some(
+                          (c) => c.code === (editingSupplierBank.currency || activeCurrency)
+                        )
+                          ? editingSupplierBank.currency || activeCurrency
+                          : activeOperatingCurrencies[0]?.code || activeCurrency
+                      }
                       onChange={(e) =>
                         setEditingSupplierBank({
                           ...editingSupplierBank,
-                          currency: e.target.value as 'MXN' | 'USD',
+                          currency: e.target.value,
                         })
                       }
                     >
-                      <option value="MXN">MXN · Peso Mexicano</option>
-                      <option value="USD">USD · Dólar Americano</option>
+                      {activeOperatingCurrencies.map((cur) => (
+                        <option key={cur.code} value={cur.code}>
+                          {cur.code} · {cur.name}
+                        </option>
+                      ))}
                     </select>
                   </label>
                 </div>

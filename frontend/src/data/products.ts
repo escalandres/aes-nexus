@@ -35,7 +35,7 @@ export interface ProductServiceItem {
   category: ItemCategory
   description: string
   unitPrice: number
-  currency: 'MXN' | 'USD'
+  currency: string
   taxRate: TaxRate
   unitOfMeasure: UnitOfMeasure
   status: 'Activo' | 'Inactivo'

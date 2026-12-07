@@ -475,6 +475,7 @@ h1, h2, p { margin-top: 0; }
 .d2-dropdown-wrapper { position: relative; width: 100%; }
 .d2-dropdown-trigger { width: 100%; height: 35px; display: flex; align-items: center; justify-content: space-between; padding: 0 10px; border: 1px solid #e3e8e2; border-radius: 7px; background: #fff; color: #344239; font-size: 10px; text-align: left; cursor: pointer; transition: border-color .15s, box-shadow .15s; }
 .d2-dropdown-trigger:focus-visible, .d2-dropdown-trigger.is-active { border-color: var(--accent); outline: 0; box-shadow: 0 0 0 3px var(--accent-soft); }
+.d2-dropdown-trigger:disabled { background: #f3f5f2; border-color: #e3e8e2; color: #6c7770; cursor: not-allowed; opacity: .88; }
 .d2-dropdown-trigger.has-error { border-color: #d9534f; }
 .d2-dropdown-selected { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .d2-flag-icon { width: 18px; height: 12px; object-fit: cover; border-radius: 2px; box-shadow: 0 0 1px rgba(0,0,0,.25); flex-shrink: 0; }
@@ -499,6 +500,7 @@ h1, h2, p { margin-top: 0; }
 
 .app-frame[data-theme="dark"] .d2-form-label { color: #e3e9e4; }
 .app-frame[data-theme="dark"] .d2-dropdown-trigger { border-color: #3a4556; color: #e3e9e4; background: #191E28; }
+.app-frame[data-theme="dark"] .d2-dropdown-trigger:disabled { border-color: #2b3444; background: #141922; color: #8c99a6; opacity: .88; }
 .app-frame[data-theme="dark"] .d2-dropdown-trigger.is-active, .app-frame[data-theme="dark"] .d2-dropdown-trigger:focus-visible { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 28%, #191E28); }
 .app-frame[data-theme="dark"] .d2-dropdown-placeholder { color: #728078; }
 .app-frame[data-theme="dark"] .d2-dropdown-panel { border-color: #3a4556; background: #232B38; box-shadow: 0 16px 36px rgba(0,0,0,.45); }
@@ -7141,6 +7143,18 @@ h1, h2, p { margin-top: 0; }
   font-size: 8.5px;
   font-weight: 700;
 }
+.org-tax-validation-hint {
+  display: inline-flex !important;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+}
+.org-tax-validation-hint.is-valid {
+  color: #2e694e;
+}
+.org-tax-validation-hint.is-invalid {
+  color: #b45309;
+}
 .branches-list-wrap {
   display: flex;
   flex-direction: column;
@@ -7346,6 +7360,44 @@ h1, h2, p { margin-top: 0; }
 }
 .timezone-change-country-btn:hover {
   color: var(--accent-strong);
+}
+.settings-general-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid #eef1ec;
+  font-size: 9.5px;
+  color: #6b7670;
+}
+.form-field select:disabled {
+  background: #f3f5f2;
+  border-color: #e3e8e2;
+  color: #6c7770;
+  cursor: not-allowed;
+  opacity: 0.88;
+}
+.app-frame[data-theme="dark"] .form-field select:disabled {
+  border-color: #2b3444;
+  background: #141922;
+  color: #8c99a6;
+  opacity: 0.88;
+}
+.settings-locked-field-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #7c8780;
+}
+.app-frame[data-theme="dark"] .settings-locked-field-hint {
+  color: #8c99a6;
+}
+.app-frame[data-theme="dark"] .settings-general-card-footer {
+  border-top-color: #27322c;
+  color: #93a59b;
 }
 .checkbox-row-inline {
   display: inline-flex;
@@ -7997,6 +8049,12 @@ h1, h2, p { margin-top: 0; }
   background: #302517;
   border-color: #5c4524;
   color: #e8be7d;
+}
+.app-frame[data-theme="dark"] .org-tax-validation-hint.is-valid {
+  color: #8ad6b1;
+}
+.app-frame[data-theme="dark"] .org-tax-validation-hint.is-invalid {
+  color: #f4b76b;
 }
 .app-frame[data-theme="dark"] .branch-type-pill {
   background: #223040;
@@ -18693,6 +18751,305 @@ h1, h2, p { margin-top: 0; }
 @media (max-width: 640px) {
   .settings-cat-thr-kpis {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* ==========================================================================
+   Configuración > Monedas (Divisas de Operación)
+   ========================================================================== */
+.settings-currency-primary-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 13px 16px;
+  margin-top: 10px;
+  border-radius: 10px;
+  border: 1px solid #d7e4dc;
+  background: #f5faf7;
+}
+.settings-currency-primary-info {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.settings-currency-primary-info strong {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #19261f;
+}
+.settings-currency-primary-info p {
+  margin: 2px 0 0;
+  font-size: 10.5px;
+  color: #5b6d63;
+  line-height: 1.4;
+}
+.settings-currency-code-tag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  border: 1px solid #d5ded4;
+  background: #f3f6f2;
+  color: #2c3e34;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  flex-shrink: 0;
+}
+.settings-currency-code-tag.is-primary {
+  border-color: #b7dccb;
+  background: #e1f3ea;
+  color: #15624f;
+}
+.settings-currency-catalog-picker {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 10px 0 12px;
+  flex-wrap: wrap;
+}
+.settings-currency-catalog-picker label {
+  font-size: 11px;
+  font-weight: 600;
+  color: #415249;
+  white-space: nowrap;
+}
+.settings-currency-catalog-select {
+  min-width: 280px;
+  max-width: 440px;
+  flex: 1 1 280px;
+  padding: 7px 10px;
+  font-size: 11px;
+  font-weight: 500;
+}
+.settings-currency-catalog-empty {
+  margin-top: 10px;
+  padding: 12px 14px;
+  border-radius: 9px;
+  border: 1px dashed #d5ded4;
+  background: #f8faf7;
+  font-size: 11px;
+  color: #5b6d63;
+}
+.settings-currency-cell-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.settings-currency-rate-fixed {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.settings-currency-rate-fixed strong {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #15624f;
+  font-variant-numeric: tabular-nums;
+}
+.settings-currency-rate-fixed small {
+  font-size: 10px;
+  color: #6c7c73;
+}
+.settings-currency-rate-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.settings-currency-rate-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #3a4c42;
+  font-variant-numeric: tabular-nums;
+}
+.settings-currency-rate-input {
+  width: 96px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  border: 1px solid #d5ded4;
+  background: #ffffff;
+  color: #19261f;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.settings-currency-rate-input:focus {
+  outline: none;
+  border-color: #1d7a65;
+  box-shadow: 0 0 0 2px rgba(29, 122, 101, 0.14);
+}
+.settings-currency-rate-input:disabled {
+  background: #f3f6f2;
+  color: #7c8c83;
+  cursor: not-allowed;
+}
+
+.app-frame[data-theme="dark"] .settings-currency-primary-banner {
+  border-color: #294538;
+  background: #13211b;
+}
+.app-frame[data-theme="dark"] .settings-currency-primary-info strong {
+  color: #e4ede8;
+}
+.app-frame[data-theme="dark"] .settings-currency-primary-info p,
+.app-frame[data-theme="dark"] .settings-currency-rate-fixed small {
+  color: #93a59b;
+}
+.app-frame[data-theme="dark"] .settings-currency-code-tag {
+  border-color: #2d3b33;
+  background: #19221d;
+  color: #c8d7cf;
+}
+.app-frame[data-theme="dark"] .settings-currency-code-tag.is-primary {
+  border-color: #295b48;
+  background: #143328;
+  color: #74d4aa;
+}
+.app-frame[data-theme="dark"] .settings-currency-rate-fixed strong {
+  color: #6bc497;
+}
+.app-frame[data-theme="dark"] .settings-currency-rate-row {
+  color: #c2d2c9;
+}
+.app-frame[data-theme="dark"] .settings-currency-rate-input {
+  border-color: #2d3b33;
+  background: #141c18;
+  color: #e4ede8;
+}
+.app-frame[data-theme="dark"] .settings-currency-rate-input:focus {
+  border-color: #4aa886;
+  box-shadow: 0 0 0 2px rgba(74, 168, 134, 0.2);
+}
+.app-frame[data-theme="dark"] .settings-currency-rate-input:disabled {
+  background: #19221d;
+  color: #788980;
+}
+.app-frame[data-theme="dark"] .settings-currency-catalog-picker label {
+  color: #c2d2c9;
+}
+.app-frame[data-theme="dark"] .settings-currency-catalog-empty {
+  border-color: #2d3b33;
+  background: #141c18;
+  color: #93a59b;
+}
+
+.settings-currency-save-alert {
+  position: sticky;
+  top: 14px;
+  z-index: 35;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 13px 16px;
+  border-radius: 12px;
+  border: 1.5px solid #d5ab70;
+  background: #fdf6ea;
+  box-shadow: 0 12px 28px rgba(74, 52, 16, 0.14);
+  flex-wrap: wrap;
+  animation: currencyAlertSlideDown 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+@keyframes currencyAlertSlideDown {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.settings-currency-save-alert-copy {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  min-width: 0;
+  flex: 1 1 320px;
+}
+.settings-currency-save-alert-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  background: #f5e6cf;
+  color: #965b12;
+  border: 1px solid #e7cd9f;
+}
+.settings-currency-save-alert-copy strong {
+  display: block;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #4f340d;
+  margin-bottom: 2px;
+}
+.settings-currency-save-alert-copy p {
+  margin: 0;
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: #6b4b1c;
+}
+.settings-currency-save-alert-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+.settings-currency-leave-body {
+  padding: 6px 0 14px;
+}
+.settings-currency-leave-actions {
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.app-frame[data-theme="dark"] .settings-currency-save-alert {
+  border-color: #6e5329;
+  background: #251e13;
+  box-shadow: 0 16px 34px rgba(0, 0, 0, 0.45);
+}
+.app-frame[data-theme="dark"] .settings-currency-save-alert-icon {
+  background: #362916;
+  border-color: #634922;
+  color: #f3c16c;
+}
+.app-frame[data-theme="dark"] .settings-currency-save-alert-copy strong {
+  color: #f5dab0;
+}
+.app-frame[data-theme="dark"] .settings-currency-save-alert-copy p {
+  color: #d6ba8e;
+}
+
+@media (max-width: 640px) {
+  .settings-currency-primary-banner {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .settings-currency-catalog-select {
+    min-width: 100%;
+    max-width: 100%;
+  }
+  .settings-currency-save-alert {
+    top: 10px;
+    padding: 12px 13px;
+  }
+  .settings-currency-save-alert-actions {
+    width: 100%;
+    justify-content: flex-end;
   }
 }
 

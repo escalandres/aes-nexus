@@ -36,7 +36,7 @@ export interface Quote {
   subtotal: number
   taxTotal: number
   total: number
-  currency: 'MXN' | 'USD'
+  currency: string
   status: QuoteStatus
   notes?: string
   terms?: string
@@ -59,7 +59,7 @@ export interface SalesOrder {
   subtotal: number
   taxTotal: number
   total: number
-  currency: 'MXN' | 'USD'
+  currency: string
   status: OrderStatus
   shippingAddress?: string
   notes?: string

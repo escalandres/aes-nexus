@@ -118,7 +118,7 @@ export interface CustomerReturn {
   subtotal: number
   taxTotal: number
   total: number
-  currency: 'MXN' | 'USD'
+  currency: string
   inventoryApplied?: boolean
   financeApplied?: boolean
   creditNoteFolio?: string
@@ -154,7 +154,7 @@ export interface SupplierReturn {
   subtotal: number
   taxTotal: number
   total: number
-  currency: 'MXN' | 'USD'
+  currency: string
   inventoryApplied?: boolean
   financeApplied?: boolean
   creditNoteFolio?: string

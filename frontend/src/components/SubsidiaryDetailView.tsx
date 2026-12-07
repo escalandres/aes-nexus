@@ -46,8 +46,6 @@ const LOCATION_TYPES: LocationType[] = [
   'Punto de venta',
 ]
 
-const CURRENCY_OPTIONS = ['MXN', 'USD', 'EUR', 'VES', 'COP', 'CLP', 'PEN'] as const
-
 interface SubsidiaryDetailViewProps {
   subsidiaryId: string
   subsidiaries: SubsidiaryRecord[]
@@ -163,7 +161,7 @@ export function SubsidiaryDetailView({
   onUpdateLocations,
 }: SubsidiaryDetailViewProps) {
   const toast = useToast()
-  const { countryProfile } = useI18n()
+  const { countryProfile, reportingCurrency, activeOperatingCurrencies } = useI18n()
   const isNewMode = subsidiaryId === '__new__'
 
   const subsidiary = useMemo(
@@ -177,7 +175,7 @@ export function SubsidiaryDetailView({
   const [legalName, setLegalName] = useState('')
   const [taxId, setTaxId] = useState('')
   const [country, setCountry] = useState('México')
-  const [currency, setCurrency] = useState('MXN')
+  const [currency, setCurrency] = useState(() => reportingCurrency || activeOperatingCurrencies[0]?.code || 'MXN')
   const [legalRep, setLegalRep] = useState('')
   const [fiscalAddress, setFiscalAddress] = useState('')
   const [isHolding, setIsHolding] = useState(false)
@@ -237,7 +235,7 @@ export function SubsidiaryDetailView({
       setLegalName('')
       setTaxId('')
       setCountry('México')
-      setCurrency('MXN')
+      setCurrency(reportingCurrency || activeOperatingCurrencies[0]?.code || 'MXN')
       setLegalRep('')
       setFiscalAddress('')
       setIsHolding(subsidiaries.length === 0)
@@ -1717,12 +1715,16 @@ export function SubsidiaryDetailView({
                 <span>Divisa base</span>
                 <select
                   disabled={!canEditSub && !isNewMode}
-                  value={currency}
+                  value={
+                    activeOperatingCurrencies.some((c) => c.code === currency)
+                      ? currency
+                      : activeOperatingCurrencies[0]?.code || reportingCurrency
+                  }
                   onChange={(e) => setCurrency(e.target.value)}
                 >
-                  {CURRENCY_OPTIONS.map((cur) => (
-                    <option key={cur} value={cur}>
-                      {cur}
+                  {activeOperatingCurrencies.map((cur) => (
+                    <option key={cur.code} value={cur.code}>
+                      {cur.code} · {cur.name}
                     </option>
                   ))}
                 </select>

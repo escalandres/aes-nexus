@@ -341,6 +341,12 @@ export interface ReturnWorkflowEntity extends TenantScopedEntity {
   steps: ReturnWorkflowStepRuleEntity[]
 }
 
+export interface EmployeeSubsidiaryAssignmentEntity {
+  subsidiaryId: string
+  isPrimary: boolean
+  assignmentReason: string | null
+}
+
 export interface EmployeeEntity extends TenantScopedEntity {
   employeeCode: string
   fullName: string
@@ -350,6 +356,8 @@ export interface EmployeeEntity extends TenantScopedEntity {
   departmentId: string | null
   locationId: string | null
   subsidiaryId: string | null
+  additionalSubsidiaryIds?: string[]
+  subsidiaryAssignments?: EmployeeSubsidiaryAssignmentEntity[]
   status: 'Activo' | 'Inactivo' | 'Vacaciones'
   contractType: string
   paymentFrequency: string

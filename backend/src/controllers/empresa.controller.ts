@@ -1,7 +1,7 @@
 import type { Request, Response } from 'express'
 import { z } from 'zod'
 import { EmpresaService } from '../services/empresa.service.ts'
-import { externalReferenceInputSchema, parsePaginationQuery } from '../validators/common.validator.ts'
+import { externalReferenceInputSchema, isoCurrencyCodeSchema, parsePaginationQuery } from '../validators/common.validator.ts'
 
 const externalSourceSlugSchema = z
   .string()
@@ -16,7 +16,7 @@ const createEmpresaSchema = externalReferenceInputSchema.extend({
   tradeName: z.string().trim().min(1).max(160),
   taxId: z.string().trim().min(1).max(24),
   country: z.string().trim().min(2).max(80),
-  currency: z.enum(['MXN', 'USD', 'EUR', 'VES', 'COP', 'BRL']).optional(),
+  currency: isoCurrencyCodeSchema.optional(),
   status: z.enum(['Activa', 'Inactiva']).optional(),
   isHeadquarters: z.boolean().optional(),
   linkedDepartmentIds: z.array(z.string().uuid()).optional(),

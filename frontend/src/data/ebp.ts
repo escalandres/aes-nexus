@@ -3,7 +3,7 @@ export type EbpChannel = 'same_bank' | 'interbank_spei' | 'mixed'
 export type EbpEncoding = 'UTF-8' | 'UTF-8-BOM' | 'ISO-8859-1' | 'ASCII'
 export type EbpLicenseTier = 'included' | 'promo' | 'paid'
 export type EbpFieldType = 'text' | 'number' | 'select_catalog'
-export type EbpCurrency = 'MXN' | 'USD' | 'EUR'
+export type EbpCurrency = string
 
 export interface EbpFieldValidator {
   required?: boolean
@@ -86,7 +86,7 @@ export interface SupplierBankProfile {
   company: string
   email: string
   rfc?: string
-  currency?: 'MXN' | 'USD'
+  currency?: string
   bankName?: string
   clabe?: string
   accountNumber?: string
