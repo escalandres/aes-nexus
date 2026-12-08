@@ -2594,11 +2594,13 @@ export function ReportsSection({
 
   return (
     <section className="crm-page reports-page" aria-labelledby="reports-page-title">
-      <div className="finance-header">
+      <div className="crm-heading reports-heading">
         <div>
-          <span className="eyebrow">INTELIGENCIA OPERATIVA Y FINANCIERA · ERP CONSOLIDADO</span>
+          <div className="eyebrow">
+            <span className="eyebrow-line" /> AES NEXUS · INTELIGENCIA OPERATIVA Y FINANCIERA
+          </div>
           <h1 id="reports-page-title">Reportes y Analítica</h1>
-          <p className="module-subtitle">
+          <p>
             Filtra y consulta indicadores cruzados en tiempo real por rango de fechas, sucursal y departamento, con exportación CSV e impresión.
           </p>
         </div>

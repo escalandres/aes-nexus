@@ -11,6 +11,12 @@ export type ContractType =
 
 export type PaymentFrequency = 'Quincenal' | 'Semanal' | 'Mensual'
 
+export interface EmployeeSubsidiaryAssignment {
+  subsidiaryId: string
+  isPrimary: boolean
+  assignmentReason?: string | null
+}
+
 export interface EmployeeRecord {
   id: string
   employeeCode: string
@@ -26,6 +32,10 @@ export interface EmployeeRecord {
   departmentName: string
   locationId: string
   locationName: string
+  subsidiaryId?: string
+  subsidiaryName?: string
+  additionalSubsidiaryIds?: string[]
+  subsidiaryAssignments?: EmployeeSubsidiaryAssignment[]
   contractType: ContractType
   hireDate: string
   status: EmployeeStatus
@@ -70,6 +80,14 @@ export const initialEmployees: EmployeeRecord[] = [
     departmentName: 'Dirección General',
     locationId: 'loc_1',
     locationName: 'Sede Corporativa Reforma',
+    subsidiaryId: 'sub_1',
+    subsidiaryName: 'AES Nexus México (Matriz)',
+    additionalSubsidiaryIds: ['sub_2', 'sub_3'],
+    subsidiaryAssignments: [
+      { subsidiaryId: 'sub_1', isPrimary: true, assignmentReason: 'Nómina corporativa / Dirección' },
+      { subsidiaryId: 'sub_2', isPrimary: false, assignmentReason: 'Apoderada legal y firma de contratos Norte' },
+      { subsidiaryId: 'sub_3', isPrimary: false, assignmentReason: 'Comité ejecutivo regional Occidente' },
+    ],
     contractType: 'Tiempo completo',
     hireDate: '2023-03-15',
     status: 'Activo',
@@ -103,6 +121,13 @@ export const initialEmployees: EmployeeRecord[] = [
     departmentName: 'Operaciones y Logística',
     locationId: 'loc_2',
     locationName: 'Almacén Central Vallejo',
+    subsidiaryId: 'sub_1',
+    subsidiaryName: 'AES Nexus México (Matriz)',
+    additionalSubsidiaryIds: ['sub_2'],
+    subsidiaryAssignments: [
+      { subsidiaryId: 'sub_1', isPrimary: true, assignmentReason: 'Adscripción principal CDMX' },
+      { subsidiaryId: 'sub_2', isPrimary: false, assignmentReason: 'Coordinación de bodega e inventarios Monterrey' },
+    ],
     contractType: 'Tiempo completo',
     hireDate: '2023-06-01',
     status: 'Activo',
@@ -136,6 +161,14 @@ export const initialEmployees: EmployeeRecord[] = [
     departmentName: 'Finanzas y Tesorería',
     locationId: 'loc_1',
     locationName: 'Sede Corporativa Reforma',
+    subsidiaryId: 'sub_1',
+    subsidiaryName: 'AES Nexus México (Matriz)',
+    additionalSubsidiaryIds: ['sub_2', 'sub_3'],
+    subsidiaryAssignments: [
+      { subsidiaryId: 'sub_1', isPrimary: true, assignmentReason: 'Nómina y tesorería central' },
+      { subsidiaryId: 'sub_2', isPrimary: false, assignmentReason: 'Cierre contable y auditoría fiscal Norte' },
+      { subsidiaryId: 'sub_3', isPrimary: false, assignmentReason: 'Conciliación bancaria Occidente' },
+    ],
     contractType: 'Tiempo completo',
     hireDate: '2023-08-20',
     status: 'Activo',
@@ -168,6 +201,13 @@ export const initialEmployees: EmployeeRecord[] = [
     departmentName: 'Ventas y Comercial',
     locationId: 'loc_1',
     locationName: 'Sede Corporativa Reforma',
+    subsidiaryId: 'sub_1',
+    subsidiaryName: 'AES Nexus México (Matriz)',
+    additionalSubsidiaryIds: ['sub_3'],
+    subsidiaryAssignments: [
+      { subsidiaryId: 'sub_1', isPrimary: true, assignmentReason: 'Nómina corporativa' },
+      { subsidiaryId: 'sub_3', isPrimary: false, assignmentReason: 'Cobertura de cuentas clave Occidente' },
+    ],
     contractType: 'Tiempo completo',
     hireDate: '2024-01-10',
     status: 'Activo',
@@ -199,6 +239,12 @@ export const initialEmployees: EmployeeRecord[] = [
     departmentName: 'Tecnología y Sistemas',
     locationId: 'loc_1',
     locationName: 'Sede Corporativa Reforma',
+    subsidiaryId: 'sub_1',
+    subsidiaryName: 'AES Nexus México (Matriz)',
+    additionalSubsidiaryIds: [],
+    subsidiaryAssignments: [
+      { subsidiaryId: 'sub_1', isPrimary: true, assignmentReason: 'Sede Corporativa Matriz' },
+    ],
     contractType: 'Tiempo completo',
     hireDate: '2024-04-02',
     status: 'Activo',
@@ -229,6 +275,13 @@ export const initialEmployees: EmployeeRecord[] = [
     departmentName: 'Operaciones y Logística',
     locationId: 'loc_3',
     locationName: 'Sucursal y Bodega Monterrey',
+    subsidiaryId: 'sub_2',
+    subsidiaryName: 'AES Nexus Norte Operaciones',
+    additionalSubsidiaryIds: ['sub_1'],
+    subsidiaryAssignments: [
+      { subsidiaryId: 'sub_2', isPrimary: true, assignmentReason: 'Nómina sucursal Monterrey' },
+      { subsidiaryId: 'sub_1', isPrimary: false, assignmentReason: 'Guardia operativa mensual en Matriz' },
+    ],
     contractType: 'Tiempo completo',
     hireDate: '2024-07-15',
     status: 'En licencia',
@@ -260,6 +313,12 @@ export const initialEmployees: EmployeeRecord[] = [
     departmentName: 'Ventas y Comercial',
     locationId: 'loc_4',
     locationName: 'Punto de Operación Guadalajara',
+    subsidiaryId: 'sub_3',
+    subsidiaryName: 'AES Nexus Occidente Comercial',
+    additionalSubsidiaryIds: [],
+    subsidiaryAssignments: [
+      { subsidiaryId: 'sub_3', isPrimary: true, assignmentReason: 'Adscripción directa Guadalajara' },
+    ],
     contractType: 'Medio tiempo',
     hireDate: '2025-02-01',
     status: 'Activo',

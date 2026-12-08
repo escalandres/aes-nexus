@@ -96,6 +96,21 @@ configuracionRouter.patch(
   requireSectionAccess('Configuración', 'Seguridad', 'edit'),
   controller.updateSectionHandler('securitySettings', 'Seguridad')
 )
+configuracionRouter.get(
+  '/account-refresh/preview',
+  requireSectionAccess('Configuración', 'Seguridad', 'view'),
+  controller.getAccountRefreshPreview
+)
+configuracionRouter.post(
+  '/account-refresh/fido2-options',
+  requireSectionAccess('Configuración', 'Seguridad', 'full'),
+  controller.requestAccountRefreshFido2Options
+)
+configuracionRouter.post(
+  '/account-refresh/execute',
+  requireSectionAccess('Configuración', 'Seguridad', 'full'),
+  controller.executeAccountRefresh
+)
 
 // Apariencia
 configuracionRouter.get(

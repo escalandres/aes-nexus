@@ -41,6 +41,18 @@ const createClientSchema = externalReferenceInputSchema.extend({
 
 const updateClientSchema = createClientSchema.partial()
 
+const supplierSubsidiaryAssignmentSchema = z.object({
+  subsidiaryId: z.string().uuid(),
+  isPrimary: z.boolean().optional(),
+  localTaxId: z.string().trim().max(32).nullable().optional(),
+  currency: isoCurrencyField.nullable().optional(),
+  paymentTerms: z
+    .enum(['Contado', 'Crédito 15 días', 'Crédito 30 días', 'Crédito 60 días'])
+    .nullable()
+    .optional(),
+  notes: z.string().trim().max(200).nullable().optional(),
+})
+
 const createVendorSchema = externalReferenceInputSchema.extend({
   vendorCode: z.string().max(40).nullable().optional(),
   entityType: z.enum(['company', 'individual']).optional(),
@@ -55,6 +67,9 @@ const createVendorSchema = externalReferenceInputSchema.extend({
   currency: isoCurrencyField.optional(),
   paymentTerms: z.enum(['Contado', 'Crédito 15 días', 'Crédito 30 días', 'Crédito 60 días']).optional(),
   notes: z.string().max(2000).nullable().optional(),
+  subsidiaryId: z.string().uuid().nullable().optional(),
+  additionalSubsidiaryIds: z.array(z.string().uuid()).max(50).optional(),
+  subsidiaryAssignments: z.array(supplierSubsidiaryAssignmentSchema).max(50).optional(),
   addresses: z.array(addressSchema).optional(),
 })
 
@@ -81,6 +96,8 @@ const payrollReceiptSchema = z.object({
   employeeName: z.string().trim().min(1).max(150),
   roleTitle: z.string().max(120).optional(),
   departmentName: z.string().max(120).optional(),
+  primarySubsidiaryId: z.string().uuid().nullable().optional(),
+  primarySubsidiaryName: z.string().max(180).nullable().optional(),
   bankName: z.string().max(100).optional(),
   clabe: z.string().max(32).optional(),
   daysWorked: z.number().min(0).max(366).optional(),
@@ -101,6 +118,8 @@ const createPayrollSchema = externalReferenceInputSchema.extend({
   paymentDate: z.string().min(4).max(32),
   status: z.enum(['Borrador', 'Aprobada', 'Pagada']).optional(),
   paymentMethod: z.string().max(80).optional(),
+  subsidiaryId: z.string().uuid().nullable().optional(),
+  subsidiaryName: z.string().max(180).nullable().optional(),
   employeesCount: z.number().int().min(0).optional(),
   totalGross: z.number().min(0).optional(),
   totalBonuses: z.number().min(0).optional(),
@@ -185,7 +204,12 @@ export class CrmController {
   // --- Vendors ---
   listVendors = async (req: Request, res: Response): Promise<void> => {
     const query = parsePaginationQuery(req.query as Record<string, unknown>)
-    res.json(await this.crmService.listVendors(req.tenantContext!, query))
+    const rawSubId =
+      typeof req.query.subsidiaryId === 'string' && req.query.subsidiaryId.trim()
+        ? req.query.subsidiaryId.trim()
+        : undefined
+    const subsidiaryId = rawSubId ? z.string().uuid().parse(rawSubId) : undefined
+    res.json(await this.crmService.listVendors(req.tenantContext!, query, subsidiaryId))
   }
 
   getVendor = async (req: Request, res: Response): Promise<void> => {
@@ -252,7 +276,12 @@ export class CrmController {
   // --- Payroll Runs ---
   listPayrollRuns = async (req: Request, res: Response): Promise<void> => {
     const query = parsePaginationQuery(req.query as Record<string, unknown>)
-    res.json(await this.crmService.listPayrollRuns(req.tenantContext!, query))
+    const rawSubId =
+      typeof req.query.subsidiaryId === 'string' && req.query.subsidiaryId.trim()
+        ? req.query.subsidiaryId.trim()
+        : undefined
+    const subsidiaryId = rawSubId ? z.string().uuid().parse(rawSubId) : undefined
+    res.json(await this.crmService.listPayrollRuns(req.tenantContext!, query, subsidiaryId))
   }
 
   getPayrollRun = async (req: Request, res: Response): Promise<void> => {

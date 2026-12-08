@@ -36,11 +36,13 @@ model Organization {
   departments          Department[]
   locations            Location[]
   returnWorkflows      ReturnWorkflow[]
-  clients              Client[]
-  suppliers            Supplier[]
-  supplierBankAccounts SupplierBankAccount[]
-  employees            Employee[]
-  payrollRuns          PayrollRun[]
+  clients                  Client[]
+  suppliers                Supplier[]
+  supplierSubsidiaryLinks  SupplierSubsidiaryAssignment[]
+  supplierBankAccounts     SupplierBankAccount[]
+  employees                Employee[]
+  employeeSubsidiaryLinks  EmployeeSubsidiaryAssignment[]
+  payrollRuns             PayrollRun[]
   opportunities        Opportunity[]
   crmActivities        CrmActivity[]
   catalogItems         CatalogItem[]
@@ -99,10 +101,14 @@ model Subsidiary {
   updatedAt           DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
   deletedAt           DateTime? @map("deleted_at") @db.Timestamptz(6)
 
-  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
-  departments  Department[]
-  locations    Location[]
-  employees    Employee[]
+  organization        Organization                   @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  departments         Department[]
+  locations           Location[]
+  employees           Employee[]
+  employeeAssignments EmployeeSubsidiaryAssignment[]
+  primarySuppliers    Supplier[]
+  supplierAssignments SupplierSubsidiaryAssignment[]
+  payrollRuns         PayrollRun[]
 
   @@unique([organizationId, code])
   @@index([organizationId, externalSource, externalId])
@@ -292,12 +298,33 @@ model Employee {
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   department   Department?  @relation(fields: [departmentId], references: [id], onDelete: SetNull)
   location     Location?    @relation(fields: [locationId], references: [id], onDelete: SetNull)
-  subsidiary   Subsidiary?  @relation(fields: [subsidiaryId], references: [id], onDelete: SetNull)
-  user         User?        @relation(fields: [userId], references: [id], onDelete: SetNull)
+  subsidiary            Subsidiary?                    @relation(fields: [subsidiaryId], references: [id], onDelete: SetNull)
+  user                  User?                          @relation(fields: [userId], references: [id], onDelete: SetNull)
+  subsidiaryAssignments EmployeeSubsidiaryAssignment[]
 
   @@unique([organizationId, employeeCode])
   @@index([organizationId, externalSource, externalId])
   @@map("crm_employees")
+}
+
+model EmployeeSubsidiaryAssignment {
+  id               String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId   String   @map("organization_id") @db.Uuid
+  employeeId       String   @map("employee_id") @db.Uuid
+  subsidiaryId     String   @map("subsidiary_id") @db.Uuid
+  isPrimary        Boolean  @default(false) @map("is_primary")
+  assignmentReason String?  @map("assignment_reason") @db.VarChar(120)
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  employee     Employee     @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  subsidiary   Subsidiary   @relation(fields: [subsidiaryId], references: [id], onDelete: Cascade)
+
+  @@unique([employeeId, subsidiaryId])
+  @@index([organizationId, subsidiaryId])
+  @@index([organizationId, employeeId])
+  @@map("crm_employee_subsidiaries")
 }
 
 model PayrollRun {
@@ -318,6 +345,7 @@ model PayrollRun {
   totalNet         Decimal   @map("total_net") @db.Decimal(18, 2)
   notes            String?
   receipts         Json      @default("[]")
+  subsidiaryId     String?   @map("subsidiary_id") @db.Uuid
   bankAccountId    String?   @map("bank_account_id") @db.Uuid
   expensePolicyId  String?   @map("expense_policy_id") @db.Uuid
   externalId       String?   @map("external_id") @db.VarChar(120)
@@ -328,9 +356,11 @@ model PayrollRun {
   deletedAt        DateTime? @map("deleted_at") @db.Timestamptz(6)
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  subsidiary   Subsidiary?  @relation(fields: [subsidiaryId], references: [id], onDelete: SetNull)
   bankAccount  BankAccount? @relation(fields: [bankAccountId], references: [id], onDelete: SetNull)
 
   @@unique([organizationId, folio])
+  @@index([organizationId, subsidiaryId])
   @@index([organizationId, externalSource, externalId])
   @@map("crm_payroll_runs")
 }
@@ -649,25 +679,51 @@ model Supplier {
   country          String?   @default("MX") @db.VarChar(8)
   currency         String    @default("MXN") @db.VarChar(8)
   paymentTerms     String    @default("Crédito 30 días") @map("payment_terms") @db.VarChar(40)
-  addresses        Json      @default("[]")
-  notes            String?
-  externalId       String?   @map("external_id") @db.VarChar(120)
-  externalSource   String?   @map("external_source") @db.VarChar(80)
-  externalSyncedAt DateTime? @map("external_synced_at") @db.Timestamptz(6)
-  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt        DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
-  deletedAt        DateTime? @map("deleted_at") @db.Timestamptz(6)
+  addresses           Json      @default("[]")
+  notes               String?
+  primarySubsidiaryId String?   @map("primary_subsidiary_id") @db.Uuid
+  externalId          String?   @map("external_id") @db.VarChar(120)
+  externalSource      String?   @map("external_source") @db.VarChar(80)
+  externalSyncedAt    DateTime? @map("external_synced_at") @db.Timestamptz(6)
+  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt           DateTime? @map("deleted_at") @db.Timestamptz(6)
 
-  organization       Organization          @relation(fields: [organizationId], references: [id], onDelete: Restrict)
-  bankAccounts       SupplierBankAccount[]
-  purchaseOrders     PurchaseOrder[]
-  purchaseReceptions PurchaseReception[]
-  supplierBills      SupplierBill[]
-  supplierReturns    SupplierReturn[]
-  payables           Payable[]
+  organization          Organization                   @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  primarySubsidiary     Subsidiary?                    @relation(fields: [primarySubsidiaryId], references: [id], onDelete: SetNull)
+  subsidiaryAssignments SupplierSubsidiaryAssignment[]
+  bankAccounts          SupplierBankAccount[]
+  purchaseOrders        PurchaseOrder[]
+  purchaseReceptions    PurchaseReception[]
+  supplierBills         SupplierBill[]
+  supplierReturns       SupplierReturn[]
+  payables              Payable[]
 
   @@index([organizationId, externalSource, externalId])
   @@map("crm_suppliers")
+}
+
+model SupplierSubsidiaryAssignment {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  supplierId     String   @map("supplier_id") @db.Uuid
+  subsidiaryId   String   @map("subsidiary_id") @db.Uuid
+  isPrimary      Boolean  @default(false) @map("is_primary")
+  localTaxId     String?  @map("local_tax_id") @db.VarChar(32)
+  currency       String?  @db.VarChar(8)
+  paymentTerms   String?  @map("payment_terms") @db.VarChar(40)
+  notes          String?  @db.VarChar(200)
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  supplier     Supplier     @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  subsidiary   Subsidiary   @relation(fields: [subsidiaryId], references: [id], onDelete: Cascade)
+
+  @@unique([supplierId, subsidiaryId])
+  @@index([organizationId, subsidiaryId])
+  @@index([organizationId, supplierId])
+  @@map("crm_supplier_subsidiaries")
 }
 
 model SupplierBankAccount {

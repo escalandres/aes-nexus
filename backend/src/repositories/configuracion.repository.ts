@@ -2049,4 +2049,619 @@ export class ConfiguracionRepository {
     persistDb(db)
     return true
   }
+
+  // --------------------------------------------------------------------------
+  // Account Refresh / Formateo de Cuenta (Preserva Datos Maestros)
+  // --------------------------------------------------------------------------
+  static readonly TRANSACTIONAL_ENTITY_TYPES: readonly string[] = [
+    'payroll_run',
+    'opportunity',
+    'activity',
+    'quote',
+    'sales_order',
+    'sales_invoice',
+    'customer_return',
+    'purchase_requisition',
+    'purchase_order',
+    'reception',
+    'supplier_bill',
+    'supplier_return',
+    'inventory_item',
+    'stock_movement',
+    'inventory_transfer',
+    'shipment',
+    'receivable',
+    'payable',
+    'payment_transaction',
+    'ebp_batch',
+    'expense',
+    'expense_budget',
+    'recurring_expense',
+    'support_ticket',
+  ]
+
+  static readonly TRANSACTIONAL_FOLIO_PREFIXES: readonly string[] = [
+    'COT',
+    'PED',
+    'FAC',
+    'DCL',
+    'REQ',
+    'OC',
+    'REC',
+    'FPR',
+    'DPR',
+    'MOV',
+    'TRS',
+    'ENV',
+    'CXC',
+    'CXP',
+    'PAG',
+    'COB',
+    'EBP',
+    'GAS',
+    'NOM',
+    'SOP',
+    'OPP',
+    'ACT',
+  ]
+
+  async getAccountRefreshSnapshot(organizationId: string): Promise<{
+    wipedSections: Array<{
+      key: string
+      label: string
+      description: string
+      totalCount: number
+      recordTypes: Array<{ id: string; label: string; count: number }>
+    }>
+    preservedMasterSections: Array<{
+      key: string
+      label: string
+      description: string
+      totalCount: number
+      recordTypes: Array<{ id: string; label: string; count: number }>
+    }>
+    totalTransactionalRecords: number
+    totalMasterRecords: number
+  }> {
+    let counts: Record<string, number> = {}
+
+    if (isPostgresEnabled()) {
+      const res = await queryPg<{
+        crm_opportunities: number
+        crm_activities: number
+        sal_quotes: number
+        sal_orders: number
+        sal_invoices: number
+        sal_customer_returns: number
+        pur_requisitions: number
+        pur_orders: number
+        pur_receptions: number
+        pur_supplier_bills: number
+        pur_supplier_returns: number
+        ops_inventory: number
+        ops_stock_movements: number
+        ops_transfers: number
+        ops_shipments: number
+        crm_payroll_runs: number
+        fin_receivables: number
+        fin_payables: number
+        fin_ebp_batches: number
+        fin_payment_transactions: number
+        exp_expenses: number
+        exp_budgets: number
+        exp_recurring_templates: number
+        sup_tickets: number
+        ntf_delivery_logs: number
+        obj_attachments_tx: number
+        int_external_mappings_tx: number
+        audit_logs: number
+        sys_idempotency_keys: number
+        sys_folio_sequences_tx: number
+        core_users: number
+        cfg_roles: number
+        admin_subsidiaries: number
+        admin_departments: number
+        admin_locations: number
+        ops_warehouses: number
+        crm_clients: number
+        crm_suppliers: number
+        crm_employees: number
+        sal_catalog_items: number
+        fin_chart_accounts: number
+        fin_bank_accounts: number
+        fin_bank_format_packs: number
+        cfg_commercial_integrations: number
+        cfg_external_integrations: number
+      }>(
+        `
+          SELECT
+            (SELECT COUNT(*)::int FROM crm_opportunities WHERE organization_id = $1 AND deleted_at IS NULL) AS crm_opportunities,
+            (SELECT COUNT(*)::int FROM crm_activities WHERE organization_id = $1 AND deleted_at IS NULL) AS crm_activities,
+            (SELECT COUNT(*)::int FROM sal_quotes WHERE organization_id = $1 AND deleted_at IS NULL) AS sal_quotes,
+            (SELECT COUNT(*)::int FROM sal_orders WHERE organization_id = $1 AND deleted_at IS NULL) AS sal_orders,
+            (SELECT COUNT(*)::int FROM sal_invoices WHERE organization_id = $1 AND deleted_at IS NULL) AS sal_invoices,
+            (SELECT COUNT(*)::int FROM sal_customer_returns WHERE organization_id = $1 AND deleted_at IS NULL) AS sal_customer_returns,
+            (SELECT COUNT(*)::int FROM pur_requisitions WHERE organization_id = $1 AND deleted_at IS NULL) AS pur_requisitions,
+            (SELECT COUNT(*)::int FROM pur_orders WHERE organization_id = $1 AND deleted_at IS NULL) AS pur_orders,
+            (SELECT COUNT(*)::int FROM pur_receptions WHERE organization_id = $1) AS pur_receptions,
+            (SELECT COUNT(*)::int FROM pur_supplier_bills WHERE organization_id = $1 AND deleted_at IS NULL) AS pur_supplier_bills,
+            (SELECT COUNT(*)::int FROM pur_supplier_returns WHERE organization_id = $1 AND deleted_at IS NULL) AS pur_supplier_returns,
+            (SELECT COUNT(*)::int FROM ops_inventory WHERE organization_id = $1 AND deleted_at IS NULL) AS ops_inventory,
+            (SELECT COUNT(*)::int FROM ops_stock_movements WHERE organization_id = $1) AS ops_stock_movements,
+            (SELECT COUNT(*)::int FROM ops_transfers WHERE organization_id = $1 AND deleted_at IS NULL) AS ops_transfers,
+            (SELECT COUNT(*)::int FROM ops_shipments WHERE organization_id = $1 AND deleted_at IS NULL) AS ops_shipments,
+            (SELECT COUNT(*)::int FROM crm_payroll_runs WHERE organization_id = $1 AND deleted_at IS NULL) AS crm_payroll_runs,
+            (SELECT COUNT(*)::int FROM fin_receivables WHERE organization_id = $1 AND deleted_at IS NULL) AS fin_receivables,
+            (SELECT COUNT(*)::int FROM fin_payables WHERE organization_id = $1 AND deleted_at IS NULL) AS fin_payables,
+            (SELECT COUNT(*)::int FROM fin_ebp_batches WHERE organization_id = $1 AND deleted_at IS NULL) AS fin_ebp_batches,
+            (SELECT COUNT(*)::int FROM fin_payment_transactions WHERE organization_id = $1 AND deleted_at IS NULL) AS fin_payment_transactions,
+            (SELECT COUNT(*)::int FROM exp_expenses WHERE organization_id = $1 AND deleted_at IS NULL) AS exp_expenses,
+            (SELECT COUNT(*)::int FROM exp_budgets WHERE organization_id = $1 AND deleted_at IS NULL) AS exp_budgets,
+            (SELECT COUNT(*)::int FROM exp_recurring_templates WHERE organization_id = $1 AND deleted_at IS NULL) AS exp_recurring_templates,
+            (SELECT COUNT(*)::int FROM sup_tickets WHERE organization_id = $1 AND deleted_at IS NULL) AS sup_tickets,
+            (SELECT COUNT(*)::int FROM ntf_delivery_logs WHERE organization_id = $1) AS ntf_delivery_logs,
+            (SELECT COUNT(*)::int FROM obj_attachments WHERE organization_id = $1 AND entity_type = ANY($2::text[])) AS obj_attachments_tx,
+            (SELECT COUNT(*)::int FROM int_external_id_mappings WHERE organization_id = $1 AND entity_type = ANY($2::text[])) AS int_external_mappings_tx,
+            (SELECT COUNT(*)::int FROM audit_logs WHERE organization_id = $1) AS audit_logs,
+            (SELECT COUNT(*)::int FROM sys_idempotency_keys WHERE organization_id = $1) AS sys_idempotency_keys,
+            (SELECT COUNT(*)::int FROM sys_folio_sequences WHERE organization_id = $1 AND prefix = ANY($3::text[])) AS sys_folio_sequences_tx,
+            (SELECT COUNT(*)::int FROM core_organization_memberships WHERE organization_id = $1 AND deleted_at IS NULL) AS core_users,
+            (SELECT COUNT(*)::int FROM cfg_roles WHERE organization_id = $1 AND deleted_at IS NULL) AS cfg_roles,
+            (SELECT COUNT(*)::int FROM admin_subsidiaries WHERE organization_id = $1 AND deleted_at IS NULL) AS admin_subsidiaries,
+            (SELECT COUNT(*)::int FROM admin_departments WHERE organization_id = $1 AND deleted_at IS NULL) AS admin_departments,
+            (SELECT COUNT(*)::int FROM admin_locations WHERE organization_id = $1 AND deleted_at IS NULL) AS admin_locations,
+            (SELECT COUNT(*)::int FROM ops_warehouses WHERE organization_id = $1 AND deleted_at IS NULL) AS ops_warehouses,
+            (SELECT COUNT(*)::int FROM crm_clients WHERE organization_id = $1 AND deleted_at IS NULL) AS crm_clients,
+            (SELECT COUNT(*)::int FROM crm_suppliers WHERE organization_id = $1 AND deleted_at IS NULL) AS crm_suppliers,
+            (SELECT COUNT(*)::int FROM crm_employees WHERE organization_id = $1 AND deleted_at IS NULL) AS crm_employees,
+            (SELECT COUNT(*)::int FROM sal_catalog_items WHERE organization_id = $1 AND deleted_at IS NULL) AS sal_catalog_items,
+            (SELECT COUNT(*)::int FROM fin_chart_accounts WHERE organization_id = $1 AND deleted_at IS NULL) AS fin_chart_accounts,
+            (SELECT COUNT(*)::int FROM fin_bank_accounts WHERE organization_id = $1 AND deleted_at IS NULL) AS fin_bank_accounts,
+            (SELECT COUNT(*)::int FROM fin_bank_format_packs WHERE organization_id = $1 AND deleted_at IS NULL) AS fin_bank_format_packs,
+            (SELECT COUNT(*)::int FROM cfg_commercial_integrations WHERE organization_id = $1 AND deleted_at IS NULL) AS cfg_commercial_integrations,
+            (SELECT COUNT(*)::int FROM cfg_external_integrations WHERE organization_id = $1) AS cfg_external_integrations
+        `,
+        [
+          organizationId,
+          ConfiguracionRepository.TRANSACTIONAL_ENTITY_TYPES,
+          ConfiguracionRepository.TRANSACTIONAL_FOLIO_PREFIXES,
+        ]
+      )
+      counts = (res.rows[0] || {}) as unknown as Record<string, number>
+    } else {
+      const db = readDb()
+      const txEntitySet = new Set(ConfiguracionRepository.TRANSACTIONAL_ENTITY_TYPES)
+      const txPrefixSet = new Set(ConfiguracionRepository.TRANSACTIONAL_FOLIO_PREFIXES)
+      const countActive = <T extends { organizationId: string; deletedAt?: string | null }>(list: T[]) =>
+        list.filter((r) => r.organizationId === organizationId && !r.deletedAt).length
+      const countOrg = <T extends { organizationId: string }>(list: T[]) =>
+        list.filter((r) => r.organizationId === organizationId).length
+
+      counts = {
+        crm_opportunities: countActive(db.opportunities),
+        crm_activities: countActive(db.crmActivities),
+        sal_quotes: countActive(db.quotes),
+        sal_orders: countActive(db.orders),
+        sal_invoices: countActive(db.salesInvoices),
+        sal_customer_returns: countActive(db.customerReturns),
+        pur_requisitions: countActive(db.purchaseRequisitions),
+        pur_orders: countActive(db.purchaseOrders),
+        pur_receptions: countOrg(db.purchaseReceptions),
+        pur_supplier_bills: countActive(db.supplierBills),
+        pur_supplier_returns: countActive(db.supplierReturns),
+        ops_inventory: countActive(db.inventoryItems),
+        ops_stock_movements: countOrg(db.stockMovements),
+        ops_transfers: countActive(db.transfers),
+        ops_shipments: countActive(db.shipments),
+        crm_payroll_runs: countActive(db.payrollRuns),
+        fin_receivables: countActive(db.receivables),
+        fin_payables: countActive(db.payables),
+        fin_ebp_batches: countActive(db.ebpBatches),
+        fin_payment_transactions: countActive(db.paymentTransactions),
+        exp_expenses: countActive(db.expenses),
+        exp_budgets: countActive(db.expenseBudgets),
+        exp_recurring_templates: countActive(db.recurringExpenses),
+        sup_tickets: countActive(db.supportTickets),
+        ntf_delivery_logs: countOrg(db.notificationDeliveryLogs),
+        obj_attachments_tx: db.attachments.filter(
+          (a) => a.organizationId === organizationId && txEntitySet.has(a.entityType)
+        ).length,
+        int_external_mappings_tx: db.externalMappings.filter(
+          (m) => m.organizationId === organizationId && txEntitySet.has(m.entityType)
+        ).length,
+        audit_logs: countOrg(db.auditLogs),
+        sys_idempotency_keys: countOrg(db.idempotencyKeys),
+        sys_folio_sequences_tx: Object.keys(db.folioSequences).filter((k) => {
+          const [orgPart, prefixPart] = k.split(':')
+          return orgPart === organizationId && Boolean(prefixPart && txPrefixSet.has(prefixPart))
+        }).length,
+        core_users: db.users.filter((u) => u.organizationIds.includes(organizationId)).length,
+        cfg_roles: countActive(db.roles),
+        admin_subsidiaries: countActive(db.subsidiaries),
+        admin_departments: countActive(db.departments),
+        admin_locations: countActive(db.locations),
+        ops_warehouses: countActive(db.warehouses),
+        crm_clients: countActive(db.clients),
+        crm_suppliers: countActive(db.vendors),
+        crm_employees: countActive(db.employees),
+        sal_catalog_items: countActive(db.catalogItems),
+        fin_chart_accounts: countActive(db.chartAccounts),
+        fin_bank_accounts: countActive(db.bankAccounts),
+        fin_bank_format_packs: countActive(db.ebpFormatPacks),
+        cfg_commercial_integrations: countActive(db.commercialIntegrations),
+        cfg_external_integrations: countOrg(db.apiKeys),
+      }
+    }
+
+    const n = (k: string) => Number(counts[k] || 0)
+    const buildSection = (
+      key: string,
+      label: string,
+      description: string,
+      recordTypes: Array<{ id: string; label: string; count: number }>
+    ) => ({
+      key,
+      label,
+      description,
+      recordTypes,
+      totalCount: recordTypes.reduce((sum, item) => sum + item.count, 0),
+    })
+
+    const wipedSections = [
+      buildSection(
+        'crm_pipeline',
+        'CRM Comercial y Seguimiento',
+        'Embudo comercial, tratos en negociación y tareas de seguimiento.',
+        [
+          { id: 'crm_opportunities', label: 'Oportunidades CRM', count: n('crm_opportunities') },
+          { id: 'crm_activities', label: 'Actividades y seguimientos', count: n('crm_activities') },
+        ]
+      ),
+      buildSection(
+        'sales',
+        'Ventas y Facturación',
+        'Todo el ciclo comercial de cotizaciones, pedidos, facturas emitidas y devoluciones.',
+        [
+          { id: 'sal_quotes', label: 'Cotizaciones', count: n('sal_quotes') },
+          { id: 'sal_orders', label: 'Pedidos de venta', count: n('sal_orders') },
+          { id: 'sal_invoices', label: 'Facturas de venta', count: n('sal_invoices') },
+          { id: 'sal_customer_returns', label: 'Devoluciones de clientes', count: n('sal_customer_returns') },
+        ]
+      ),
+      buildSection(
+        'purchases',
+        'Compras y Abastecimiento',
+        'Requisiciones internas, órdenes de compra, recepciones, facturas y devoluciones a proveedor.',
+        [
+          { id: 'pur_requisitions', label: 'Requisiciones', count: n('pur_requisitions') },
+          { id: 'pur_orders', label: 'Órdenes de compra', count: n('pur_orders') },
+          { id: 'pur_receptions', label: 'Recepciones de mercancía', count: n('pur_receptions') },
+          { id: 'pur_supplier_bills', label: 'Facturas de proveedores', count: n('pur_supplier_bills') },
+          { id: 'pur_supplier_returns', label: 'Devoluciones a proveedores', count: n('pur_supplier_returns') },
+        ]
+      ),
+      buildSection(
+        'operations',
+        'Operaciones e Inventario',
+        'Existencias actuales por almacén, kardex de movimientos, traslados y embarques.',
+        [
+          { id: 'ops_inventory', label: 'Existencias de inventario por almacén', count: n('ops_inventory') },
+          { id: 'ops_stock_movements', label: 'Movimientos / Kardex de inventario', count: n('ops_stock_movements') },
+          { id: 'ops_transfers', label: 'Traslados entre almacenes', count: n('ops_transfers') },
+          { id: 'ops_shipments', label: 'Entregas y embarques', count: n('ops_shipments') },
+        ]
+      ),
+      buildSection(
+        'payroll',
+        'Nómina',
+        'Corridas de nómina, cálculos y recibos emitidos (conservando empleados).',
+        [{ id: 'crm_payroll_runs', label: 'Corridas y recibos de nómina', count: n('crm_payroll_runs') }]
+      ),
+      buildSection(
+        'finance',
+        'Finanzas y Tesorería Transaccional',
+        'Cuentas por cobrar/pagar, movimientos bancarios y lotes EBP; reinicia saldos contables y bancarios a $0.00.',
+        [
+          { id: 'fin_receivables', label: 'Cuentas por cobrar (CxC)', count: n('fin_receivables') },
+          { id: 'fin_payables', label: 'Cuentas por pagar (CxP)', count: n('fin_payables') },
+          { id: 'fin_ebp_batches', label: 'Lotes de dispersión bancaria (EBP)', count: n('fin_ebp_batches') },
+          { id: 'fin_payment_transactions', label: 'Cobros, pagos y movimientos bancarios', count: n('fin_payment_transactions') },
+        ]
+      ),
+      buildSection(
+        'expenses',
+        'Gastos y Presupuestos',
+        'Pólizas de gastos, límites presupuestales y plantillas de gastos recurrentes.',
+        [
+          { id: 'exp_expenses', label: 'Pólizas de gastos', count: n('exp_expenses') },
+          { id: 'exp_budgets', label: 'Presupuestos mensuales', count: n('exp_budgets') },
+          { id: 'exp_recurring_templates', label: 'Plantillas de gastos recurrentes', count: n('exp_recurring_templates') },
+        ]
+      ),
+      buildSection(
+        'support_and_logs',
+        'Soporte, Bitácoras y Secuencias Operativas',
+        'Tickets de soporte, historial de envíos, adjuntos operativos, auditoría previa y contadores de folios.',
+        [
+          { id: 'sup_tickets', label: 'Tickets de soporte', count: n('sup_tickets') },
+          { id: 'ntf_delivery_logs', label: 'Historial de envíos (Email / Push)', count: n('ntf_delivery_logs') },
+          { id: 'obj_attachments_tx', label: 'Adjuntos de documentos operativos', count: n('obj_attachments_tx') },
+          { id: 'int_external_mappings_tx', label: 'Mapeos externos de transacciones', count: n('int_external_mappings_tx') },
+          { id: 'audit_logs', label: 'Bitácora de auditoría previa', count: n('audit_logs') },
+          { id: 'sys_folio_sequences_tx', label: 'Contadores de folios operativos', count: n('sys_folio_sequences_tx') },
+          { id: 'sys_idempotency_keys', label: 'Llaves de idempotencia HTTP', count: n('sys_idempotency_keys') },
+        ]
+      ),
+    ]
+
+    const preservedMasterSections = [
+      buildSection(
+        'identity_and_settings',
+        'Empresa, Usuarios, Seguridad y Roles',
+        'Organización, credenciales 2FA/FIDO2, usuarios, perfiles RBAC e integraciones configuradas.',
+        [
+          { id: 'core_users', label: 'Usuarios y membresías', count: n('core_users') },
+          { id: 'cfg_roles', label: 'Roles y permisos RBAC', count: n('cfg_roles') },
+          {
+            id: 'cfg_integrations',
+            label: 'Integraciones y API keys',
+            count: n('cfg_commercial_integrations') + n('cfg_external_integrations'),
+          },
+        ]
+      ),
+      buildSection(
+        'org_structure',
+        'Estructura Administrativa y Almacenes',
+        'Subsidiarias, departamentos, ubicaciones físicas y almacenes.',
+        [
+          { id: 'admin_subsidiaries', label: 'Subsidiarias', count: n('admin_subsidiaries') },
+          { id: 'admin_departments', label: 'Departamentos', count: n('admin_departments') },
+          { id: 'admin_locations', label: 'Ubicaciones físicas', count: n('admin_locations') },
+          { id: 'ops_warehouses', label: 'Almacenes', count: n('ops_warehouses') },
+        ]
+      ),
+      buildSection(
+        'master_catalogs',
+        'Directorios y Catálogos Maestros',
+        'Clientes, proveedores (con asignaciones multi-subsidiaria y cuentas), empleados, productos y catálogo base.',
+        [
+          { id: 'crm_clients', label: 'Clientes', count: n('crm_clients') },
+          { id: 'crm_suppliers', label: 'Proveedores y cuentas bancarias', count: n('crm_suppliers') },
+          { id: 'crm_employees', label: 'Empleados', count: n('crm_employees') },
+          { id: 'sal_catalog_items', label: 'Productos y servicios', count: n('sal_catalog_items') },
+          { id: 'fin_chart_accounts', label: 'Cuentas contables (saldo reiniciado a 0)', count: n('fin_chart_accounts') },
+          { id: 'fin_bank_accounts', label: 'Cuentas bancarias (saldo reiniciado a 0)', count: n('fin_bank_accounts') },
+          { id: 'fin_bank_format_packs', label: 'Formatos bancarios EBP', count: n('fin_bank_format_packs') },
+        ]
+      ),
+    ]
+
+    const totalTransactionalRecords = wipedSections.reduce((sum, s) => sum + s.totalCount, 0)
+    const totalMasterRecords = preservedMasterSections.reduce((sum, s) => sum + s.totalCount, 0)
+
+    return {
+      wipedSections,
+      preservedMasterSections,
+      totalTransactionalRecords,
+      totalMasterRecords,
+    }
+  }
+
+  async executeAccountRefreshWipe(
+    organizationId: string,
+    params: {
+      actorUserId: string
+      actorName: string
+      actorEmail: string
+    }
+  ): Promise<{
+    wipedAt: string
+    totalDeletedRecords: number
+    deletedByTable: Record<string, number>
+    resetMasterBalances: { bankAccounts: number; chartAccounts: number }
+  }> {
+    const wipedAt = new Date().toISOString()
+    const deletedByTable: Record<string, number> = {}
+    let bankAccountsReset = 0
+    let chartAccountsReset = 0
+
+    if (isPostgresEnabled()) {
+      await withPgTransaction(organizationId, async (client) => {
+        const del = async (key: string, sql: string, values: unknown[] = [organizationId]) => {
+          const r = await client.query(sql, values)
+          deletedByTable[key] = r.rowCount ?? 0
+        }
+
+        // Strict FK-safe transactional wipe order
+        await del('fin_payment_transactions', `DELETE FROM fin_payment_transactions WHERE organization_id = $1`)
+        await del('fin_ebp_batches', `DELETE FROM fin_ebp_batches WHERE organization_id = $1`)
+        await del('fin_receivables', `DELETE FROM fin_receivables WHERE organization_id = $1`)
+        await del('fin_payables', `DELETE FROM fin_payables WHERE organization_id = $1`)
+        await del('sal_customer_returns', `DELETE FROM sal_customer_returns WHERE organization_id = $1`)
+        await del('sal_invoices', `DELETE FROM sal_invoices WHERE organization_id = $1`)
+        await del('ops_shipments', `DELETE FROM ops_shipments WHERE organization_id = $1`)
+        await del('sal_orders', `DELETE FROM sal_orders WHERE organization_id = $1`)
+        await del('sal_quotes', `DELETE FROM sal_quotes WHERE organization_id = $1`)
+        await del('pur_supplier_returns', `DELETE FROM pur_supplier_returns WHERE organization_id = $1`)
+        // pur_receptions has ON DELETE RESTRICT on purchase_order_id -> pur_orders(id)
+        await del('pur_receptions', `DELETE FROM pur_receptions WHERE organization_id = $1`)
+        await del('pur_supplier_bills', `DELETE FROM pur_supplier_bills WHERE organization_id = $1`)
+        await del('pur_orders', `DELETE FROM pur_orders WHERE organization_id = $1`)
+        await del('pur_requisitions', `DELETE FROM pur_requisitions WHERE organization_id = $1`)
+        await del('ops_stock_movements', `DELETE FROM ops_stock_movements WHERE organization_id = $1`)
+        await del('ops_transfers', `DELETE FROM ops_transfers WHERE organization_id = $1`)
+        await del('ops_inventory', `DELETE FROM ops_inventory WHERE organization_id = $1`)
+        await del('crm_payroll_runs', `DELETE FROM crm_payroll_runs WHERE organization_id = $1`)
+        await del('exp_expenses', `DELETE FROM exp_expenses WHERE organization_id = $1`)
+        await del('exp_budgets', `DELETE FROM exp_budgets WHERE organization_id = $1`)
+        await del('exp_recurring_templates', `DELETE FROM exp_recurring_templates WHERE organization_id = $1`)
+        await del('crm_activities', `DELETE FROM crm_activities WHERE organization_id = $1`)
+        await del('crm_opportunities', `DELETE FROM crm_opportunities WHERE organization_id = $1`)
+        await del('sup_tickets', `DELETE FROM sup_tickets WHERE organization_id = $1`)
+        await del('ntf_delivery_logs', `DELETE FROM ntf_delivery_logs WHERE organization_id = $1`)
+        await del(
+          'obj_attachments_tx',
+          `DELETE FROM obj_attachments WHERE organization_id = $1 AND entity_type = ANY($2::text[])`,
+          [organizationId, ConfiguracionRepository.TRANSACTIONAL_ENTITY_TYPES]
+        )
+        await del(
+          'int_external_mappings_tx',
+          `DELETE FROM int_external_id_mappings WHERE organization_id = $1 AND entity_type = ANY($2::text[])`,
+          [organizationId, ConfiguracionRepository.TRANSACTIONAL_ENTITY_TYPES]
+        )
+        await del('sys_idempotency_keys', `DELETE FROM sys_idempotency_keys WHERE organization_id = $1`)
+        await del(
+          'sys_folio_sequences_tx',
+          `DELETE FROM sys_folio_sequences WHERE organization_id = $1 AND prefix = ANY($2::text[])`,
+          [organizationId, ConfiguracionRepository.TRANSACTIONAL_FOLIO_PREFIXES]
+        )
+        await del('audit_logs', `DELETE FROM audit_logs WHERE organization_id = $1`)
+
+        const bankRes = await client.query(
+          `UPDATE fin_bank_accounts SET balance = 0, updated_at = NOW() WHERE organization_id = $1 AND deleted_at IS NULL`,
+          [organizationId]
+        )
+        bankAccountsReset = bankRes.rowCount ?? 0
+
+        const chartRes = await client.query(
+          `UPDATE fin_chart_accounts SET balance = 0, updated_at = NOW() WHERE organization_id = $1 AND deleted_at IS NULL`,
+          [organizationId]
+        )
+        chartAccountsReset = chartRes.rowCount ?? 0
+
+        const totalDeletedInTx = Object.values(deletedByTable).reduce((acc, v) => acc + v, 0)
+        await client.query(
+          `
+            INSERT INTO audit_logs (
+              id, organization_id, category, operation, actor_name, entity_type, entity_id, summary
+            )
+            VALUES ($1, $2, 'security', 'delete', $3, 'Formateo de Cuenta (Refresh)', $4, $5)
+          `,
+          [
+            crypto.randomUUID(),
+            organizationId,
+            params.actorName,
+            params.actorUserId,
+            `Formateo de cuenta ejecutado por ${params.actorEmail}. Se eliminaron ${totalDeletedInTx} registros transaccionales preservando datos maestros y configuraciones.`,
+          ]
+        )
+      })
+    } else {
+      const db = readDb()
+      const txEntitySet = new Set(ConfiguracionRepository.TRANSACTIONAL_ENTITY_TYPES)
+      const txPrefixSet = new Set(ConfiguracionRepository.TRANSACTIONAL_FOLIO_PREFIXES)
+      const prune = <T extends { organizationId: string }>(key: string, items: T[]): T[] => {
+        const kept: T[] = []
+        let removed = 0
+        for (const item of items) {
+          if (item.organizationId === organizationId) {
+            removed += 1
+          } else {
+            kept.push(item)
+          }
+        }
+        deletedByTable[key] = removed
+        return kept
+      }
+
+      db.paymentTransactions = prune('fin_payment_transactions', db.paymentTransactions)
+      db.ebpBatches = prune('fin_ebp_batches', db.ebpBatches)
+      db.receivables = prune('fin_receivables', db.receivables)
+      db.payables = prune('fin_payables', db.payables)
+      db.customerReturns = prune('sal_customer_returns', db.customerReturns)
+      db.salesInvoices = prune('sal_invoices', db.salesInvoices)
+      db.shipments = prune('ops_shipments', db.shipments)
+      db.orders = prune('sal_orders', db.orders)
+      db.quotes = prune('sal_quotes', db.quotes)
+      db.supplierReturns = prune('pur_supplier_returns', db.supplierReturns)
+      db.purchaseReceptions = prune('pur_receptions', db.purchaseReceptions)
+      db.supplierBills = prune('pur_supplier_bills', db.supplierBills)
+      db.purchaseOrders = prune('pur_orders', db.purchaseOrders)
+      db.purchaseRequisitions = prune('pur_requisitions', db.purchaseRequisitions)
+      db.stockMovements = prune('ops_stock_movements', db.stockMovements)
+      db.transfers = prune('ops_transfers', db.transfers)
+      db.inventoryItems = prune('ops_inventory', db.inventoryItems)
+      db.payrollRuns = prune('crm_payroll_runs', db.payrollRuns)
+      db.expenses = prune('exp_expenses', db.expenses)
+      db.expenseBudgets = prune('exp_budgets', db.expenseBudgets)
+      db.recurringExpenses = prune('exp_recurring_templates', db.recurringExpenses)
+      db.crmActivities = prune('crm_activities', db.crmActivities)
+      db.opportunities = prune('crm_opportunities', db.opportunities)
+      db.supportTickets = prune('sup_tickets', db.supportTickets)
+      db.notificationDeliveryLogs = prune('ntf_delivery_logs', db.notificationDeliveryLogs)
+      db.idempotencyKeys = prune('sys_idempotency_keys', db.idempotencyKeys)
+      db.auditLogs = prune('audit_logs', db.auditLogs)
+
+      let attRemoved = 0
+      db.attachments = db.attachments.filter((a) => {
+        if (a.organizationId === organizationId && txEntitySet.has(a.entityType)) {
+          attRemoved += 1
+          return false
+        }
+        return true
+      })
+      deletedByTable.obj_attachments_tx = attRemoved
+
+      let mapRemoved = 0
+      db.externalMappings = db.externalMappings.filter((m) => {
+        if (m.organizationId === organizationId && txEntitySet.has(m.entityType)) {
+          mapRemoved += 1
+          return false
+        }
+        return true
+      })
+      deletedByTable.int_external_mappings_tx = mapRemoved
+
+      let seqRemoved = 0
+      for (const k of Object.keys(db.folioSequences)) {
+        const [orgPart, prefixPart] = k.split(':')
+        if (orgPart === organizationId && prefixPart && txPrefixSet.has(prefixPart)) {
+          delete db.folioSequences[k]
+          seqRemoved += 1
+        }
+      }
+      deletedByTable.sys_folio_sequences_tx = seqRemoved
+
+      db.bankAccounts = db.bankAccounts.map((b) => {
+        if (b.organizationId === organizationId && !b.deletedAt) {
+          bankAccountsReset += 1
+          return { ...b, balance: 0, updatedAt: wipedAt }
+        }
+        return b
+      })
+      db.chartAccounts = db.chartAccounts.map((c) => {
+        if (c.organizationId === organizationId && !c.deletedAt) {
+          chartAccountsReset += 1
+          return { ...c, balance: 0, updatedAt: wipedAt }
+        }
+        return c
+      })
+
+      const totalDeletedInMem = Object.values(deletedByTable).reduce((acc, v) => acc + v, 0)
+      db.auditLogs.unshift({
+        id: crypto.randomUUID(),
+        organizationId,
+        category: 'security',
+        operation: 'delete',
+        actorName: params.actorName,
+        entityType: 'Formateo de Cuenta (Refresh)',
+        entityId: params.actorUserId,
+        summary: `Formateo de cuenta ejecutado por ${params.actorEmail}. Se eliminaron ${totalDeletedInMem} registros transaccionales preservando datos maestros y configuraciones.`,
+        timestampIso: wipedAt,
+      })
+
+      persistDb(db)
+    }
+
+    const totalDeletedRecords = Object.values(deletedByTable).reduce((acc, v) => acc + v, 0)
+    return {
+      wipedAt,
+      totalDeletedRecords,
+      deletedByTable,
+      resetMasterBalances: {
+        bankAccounts: bankAccountsReset,
+        chartAccounts: chartAccountsReset,
+      },
+    }
+  }
 }

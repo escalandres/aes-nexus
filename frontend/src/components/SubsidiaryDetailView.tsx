@@ -37,6 +37,7 @@ import type {
   PhysicalLocationRecord,
   SubsidiaryRecord,
 } from './AdministrationSection'
+import type { DirectoryProfile } from './DirectorySheetModal'
 
 const LOCATION_TYPES: LocationType[] = [
   'Oficina corporativa',
@@ -52,6 +53,7 @@ interface SubsidiaryDetailViewProps {
   departments: DepartmentRecord[]
   locations: PhysicalLocationRecord[]
   employees?: EmployeeRecord[]
+  suppliers?: DirectoryProfile[]
   warehouses?: Warehouse[]
   purchaseOrders?: PurchaseOrder[]
   requisitions?: PurchaseRequisition[]
@@ -141,6 +143,7 @@ export function SubsidiaryDetailView({
   departments,
   locations,
   employees = [],
+  suppliers = [],
   warehouses = [],
   purchaseOrders = [],
   requisitions = [],
@@ -190,9 +193,9 @@ export function SubsidiaryDetailView({
 
   // KPI operational breakdown drawer state
   const [showKpiBreakdown, setShowKpiBreakdown] = useState(false)
-  const [kpiBreakdownTab, setKpiBreakdownTab] = useState<'employees' | 'purchaseOrders' | 'invoices'>(
-    'employees'
-  )
+  const [kpiBreakdownTab, setKpiBreakdownTab] = useState<
+    'employees' | 'purchaseOrders' | 'invoices' | 'suppliers'
+  >('employees')
 
   // Structure workspace mode: consolidated overview vs interactive N:M manager
   const [structureViewMode, setStructureViewMode] = useState<'consolidated' | 'manage'>(
@@ -360,9 +363,14 @@ export function SubsidiaryDetailView({
 
   const coveredEmployees = useMemo(() => {
     return employees.filter(
-      (emp) => linkedDeptIdSet.has(emp.departmentId) || linkedLocIdSet.has(emp.locationId)
+      (emp) =>
+        emp.subsidiaryId === subsidiaryId ||
+        (emp.additionalSubsidiaryIds || []).includes(subsidiaryId) ||
+        (emp.subsidiaryAssignments || []).some((a) => a.subsidiaryId === subsidiaryId) ||
+        linkedDeptIdSet.has(emp.departmentId) ||
+        linkedLocIdSet.has(emp.locationId)
     )
-  }, [employees, linkedDeptIdSet, linkedLocIdSet])
+  }, [employees, subsidiaryId, linkedDeptIdSet, linkedLocIdSet])
 
   const sharedDeptCount = useMemo(
     () =>
@@ -473,14 +481,28 @@ export function SubsidiaryDetailView({
 
   const employeeKpi = useMemo(() => {
     const entries = coveredEmployees.map((emp) => {
+      const isPrimaryDirect = emp.subsidiaryId === subsidiaryId
+      const secondaryRow = (emp.subsidiaryAssignments || []).find(
+        (a) => !a.isPrimary && a.subsidiaryId === subsidiaryId
+      )
+      const isSecondaryDirect =
+        Boolean(secondaryRow) ||
+        (!isPrimaryDirect && (emp.additionalSubsidiaryIds || []).includes(subsidiaryId))
       const viaDept = linkedDeptIdSet.has(emp.departmentId)
       const viaLoc = linkedLocIdSet.has(emp.locationId)
-      const matchOrigin =
-        viaDept && viaLoc
-          ? `${emp.departmentName} · ${emp.locationName}`
-          : viaDept
-          ? `Depto: ${emp.departmentName}`
-          : `Ubicación: ${emp.locationName}`
+
+      const matchOrigin = isPrimaryDirect
+        ? `Principal · Nómina (${emp.departmentName})`
+        : isSecondaryDirect
+        ? secondaryRow?.assignmentReason
+          ? `Caso específico · ${secondaryRow.assignmentReason}`
+          : 'Caso específico · Adscripción adicional'
+        : viaDept && viaLoc
+        ? `${emp.departmentName} · ${emp.locationName}`
+        : viaDept
+        ? `Depto: ${emp.departmentName}`
+        : `Ubicación: ${emp.locationName}`
+
       return {
         employee: emp,
         viaDept,
@@ -511,7 +533,7 @@ export function SubsidiaryDetailView({
       byLocCount,
       momTrend,
     }
-  }, [coveredEmployees, linkedDeptIdSet, linkedLocIdSet, monthBounds.prevYm])
+  }, [coveredEmployees, subsidiaryId, linkedDeptIdSet, linkedLocIdSet, monthBounds.prevYm])
 
   const linkedRequisitionByPoFolio = useMemo(() => {
     const map = new Map<
@@ -661,6 +683,52 @@ export function SubsidiaryDetailView({
       momTrend,
     }
   }, [payables, purchaseOrderKpi.allLinkedEntries, linkedRequisitionByPoFolio, monthBounds.prevYm])
+
+  const supplierKpi = useMemo(() => {
+    const entries = suppliers
+      .map((sup) => {
+        const isPrimary = sup.subsidiaryId === subsidiaryId
+        const matchedAssignment = (sup.subsidiaryAssignments || []).find(
+          (a) => a.subsidiaryId === subsidiaryId
+        )
+        const isAdditional =
+          !isPrimary &&
+          (Boolean(matchedAssignment) ||
+            (sup.additionalSubsidiaryIds || []).includes(subsidiaryId))
+        if (!isPrimary && !isAdditional) return null
+
+        const totalLinkedSubs = Array.from(
+          new Set([
+            ...(sup.subsidiaryId ? [sup.subsidiaryId] : []),
+            ...(sup.additionalSubsidiaryIds || []),
+            ...(sup.subsidiaryAssignments || []).map((a) => a.subsidiaryId),
+          ])
+        ).length
+
+        return {
+          supplier: sup,
+          isPrimary,
+          effectiveCurrency: matchedAssignment?.currency || sup.currency || 'MXN',
+          effectivePaymentTerms: matchedAssignment?.paymentTerms || sup.paymentTerms || 'Contado',
+          localTaxId: matchedAssignment?.localTaxId || sup.rfc,
+          notes: matchedAssignment?.notes,
+          totalLinkedSubs,
+        }
+      })
+      .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry))
+
+    const primaryCount = entries.filter((e) => e.isPrimary).length
+    const additionalCount = entries.length - primaryCount
+    const activeCount = entries.filter((e) => e.supplier.status === 'Activo').length
+
+    return {
+      entries,
+      total: entries.length,
+      primaryCount,
+      additionalCount,
+      activeCount,
+    }
+  }, [suppliers, subsidiaryId])
 
   type ConsolidatedRelationRow = {
     kind: 'department' | 'location'
@@ -1398,6 +1466,37 @@ export function SubsidiaryDetailView({
                     .join(' · ')}
             </span>
           </button>
+
+          <button
+            type="button"
+            className={`sub-ops-kpi-cell ${showKpiBreakdown && kpiBreakdownTab === 'suppliers' ? 'is-selected' : ''}`}
+            onClick={() => {
+              if (showKpiBreakdown && kpiBreakdownTab === 'suppliers') {
+                setShowKpiBreakdown(false)
+              } else {
+                setKpiBreakdownTab('suppliers')
+                setShowKpiBreakdown(true)
+              }
+            }}
+          >
+            <div className="sub-ops-kpi-cell-top">
+              <span className="sub-ops-kpi-label">Proveedores habilitados</span>
+              <span className="sub-ops-mom-trend is-neutral">
+                <span>{supplierKpi.primaryCount} princ.</span>
+              </span>
+            </div>
+            <div className="sub-ops-kpi-primary-row">
+              <strong className="sub-ops-kpi-number">{supplierKpi.total}</strong>
+              <span className="sub-ops-kpi-subamount is-nominal">
+                {supplierKpi.activeCount} activos
+              </span>
+            </div>
+            <span className="sub-ops-kpi-meta">
+              {supplierKpi.total === 0
+                ? 'Sin proveedores habilitados'
+                : `${supplierKpi.primaryCount} principal(es) · ${supplierKpi.additionalCount} adicional(es)`}
+            </span>
+          </button>
         </div>
 
         {showKpiBreakdown && (
@@ -1431,12 +1530,23 @@ export function SubsidiaryDetailView({
                 >
                   Facturas pendientes ({pendingInvoiceKpi.pendingCount})
                 </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={kpiBreakdownTab === 'suppliers'}
+                  className={kpiBreakdownTab === 'suppliers' ? 'active' : ''}
+                  onClick={() => setKpiBreakdownTab('suppliers')}
+                >
+                  Proveedores habilitados ({supplierKpi.total})
+                </button>
               </div>
               <span className="sub-ops-breakdown-caption">
                 {kpiBreakdownTab === 'employees'
-                  ? 'Personal asignado a departamentos o ubicaciones de esta entidad'
+                  ? 'Personal asignado como subsidiaria principal, caso específico o vía áreas/sedes vinculadas'
                   : kpiBreakdownTab === 'purchaseOrders'
                   ? 'Órdenes abiertas en almacenes o requisiciones de áreas vinculadas'
+                  : kpiBreakdownTab === 'suppliers'
+                  ? 'Proveedores del catálogo con entidad principal o adscripción adicional habilitada para esta subsidiaria'
                   : 'Cuentas por pagar con saldo pendiente ligadas a órdenes de estas sedes'}
               </span>
             </div>
@@ -1574,6 +1684,86 @@ export function SubsidiaryDetailView({
                           </td>
                           <td style={{ textAlign: 'right' }} className="sub-detail-mono">
                             {formatKpiMoney(bill.balance, bill.currency)}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              )}
+              {kpiBreakdownTab === 'suppliers' && (
+                <table className="data-table ops-data-table">
+                  <thead>
+                    <tr>
+                      <th style={{ width: '95px' }}>CÓDIGO</th>
+                      <th>PROVEEDOR</th>
+                      <th>ROL EN SUBSIDIARIA</th>
+                      <th>CONDICIONES EFECTIVAS</th>
+                      <th style={{ width: '110px' }}>ESTADO</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {supplierKpi.entries.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="empty-cell">
+                          No hay proveedores habilitados para esta subsidiaria.
+                        </td>
+                      </tr>
+                    ) : (
+                      supplierKpi.entries.map((entry) => (
+                        <tr key={`${entry.supplier.id || entry.supplier.email}`}>
+                          <td>
+                            <span className="accounting-code-badge">
+                              {entry.supplier.supplierCode || 'PRV'}
+                            </span>
+                          </td>
+                          <td>
+                            <div className="prod-cell">
+                              <strong>{entry.supplier.company}</strong>
+                              <small>
+                                {entry.supplier.name} · {entry.supplier.email}
+                              </small>
+                            </div>
+                          </td>
+                          <td>
+                            <div className="emp-sub-badges">
+                              <span
+                                className={`emp-sub-badge ${
+                                  entry.isPrimary ? 'is-primary' : 'is-extra'
+                                }`}
+                              >
+                                {entry.isPrimary ? 'Principal' : 'Adicional'}
+                              </span>
+                              {entry.totalLinkedSubs > 1 && (
+                                <span className="emp-sub-badge is-muted">
+                                  {entry.totalLinkedSubs} subsidiarias
+                                </span>
+                              )}
+                            </div>
+                            {entry.notes && (
+                              <small style={{ display: 'block', marginTop: 2, color: '#6b7b72' }}>
+                                {entry.notes}
+                              </small>
+                            )}
+                          </td>
+                          <td>
+                            <span>
+                              {entry.effectiveCurrency} · {entry.effectivePaymentTerms}
+                            </span>
+                            {entry.localTaxId && (
+                              <small style={{ display: 'block', color: '#6b7b72' }} className="mono">
+                                ID fiscal: {entry.localTaxId}
+                              </small>
+                            )}
+                          </td>
+                          <td>
+                            <span
+                              className={`sub-detail-status-inline ${
+                                entry.supplier.status === 'Activo' ? 'is-active' : 'is-inactive'
+                              }`}
+                            >
+                              {entry.supplier.status}
+                            </span>
                           </td>
                         </tr>
                       ))

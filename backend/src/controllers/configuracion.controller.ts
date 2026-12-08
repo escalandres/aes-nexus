@@ -7,6 +7,7 @@ import {
   normalizeExternalPayload,
   parsePaginationQuery,
 } from '../validators/common.validator.ts'
+import { resolveWebAuthnContext } from '../utils/webauthn.ts'
 
 const SECTION_ACCESS_ENUM = z.enum(['none', 'view', 'create', 'edit', 'full'])
 
@@ -166,6 +167,25 @@ const updateOperatingCurrenciesSchema = z.object({
   autoConvertReports: z.boolean().optional(),
   currencies: z.array(operatingCurrencyItemSchema).min(1).max(120),
 })
+
+const executeAccountRefreshSchema = z
+  .object({
+    password: z.string().min(1).max(128),
+    confirmPhrase: z.string().trim().min(1).max(40),
+    totpCode: z.string().trim().max(24).optional(),
+    fido2Credential: z.record(z.string(), z.unknown()).optional(),
+  })
+  .refine(
+    (d) => {
+      const code = d.totpCode?.trim() || ''
+      if (code.length > 0 && code.length < 6) return false
+      return Boolean(code.length >= 6 || d.fido2Credential)
+    },
+    {
+      message:
+        'Debes proporcionar un código TOTP válido (mínimo 6 caracteres) y/o completar la verificación FIDO2.',
+    }
+  )
 
 export class ConfiguracionController {
   private readonly service = new ConfiguracionService()
@@ -456,5 +476,20 @@ export class ConfiguracionController {
   deleteTicket = async (req: Request, res: Response): Promise<void> => {
     await this.service.deleteTicket(req.tenantContext!, String(req.params.id))
     res.status(204).send()
+  }
+
+  // --- Account Refresh / Formateo de Cuenta ---
+  getAccountRefreshPreview = async (req: Request, res: Response): Promise<void> => {
+    res.json(await this.service.getAccountRefreshPreview(req.tenantContext!))
+  }
+
+  requestAccountRefreshFido2Options = async (req: Request, res: Response): Promise<void> => {
+    const webauthnCtx = resolveWebAuthnContext(req)
+    res.json(await this.service.requestAccountRefreshFido2Options(req.tenantContext!, webauthnCtx))
+  }
+
+  executeAccountRefresh = async (req: Request, res: Response): Promise<void> => {
+    const body = executeAccountRefreshSchema.parse(req.body)
+    res.json(await this.service.executeAccountRefresh(req.tenantContext!, body))
   }
 }

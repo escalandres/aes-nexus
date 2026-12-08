@@ -27,6 +27,7 @@ import {
   type ContractType,
   type EmployeeRecord,
   type EmployeeStatus,
+  type EmployeeSubsidiaryAssignment,
   type PaymentFrequency,
 } from '../data/employees'
 import {
@@ -45,6 +46,7 @@ import {
 import type {
   DepartmentRecord,
   PhysicalLocationRecord,
+  SubsidiaryRecord,
 } from './AdministrationSection'
 import { useToast } from './Toast'
 
@@ -52,6 +54,7 @@ interface CrmEmployeesProps {
   employees: EmployeeRecord[]
   departments: DepartmentRecord[]
   locations: PhysicalLocationRecord[]
+  subsidiaries?: SubsidiaryRecord[]
   installedPacks?: BankFormatPack[]
   onAddEmployee: (employee: EmployeeRecord) => void
   onUpdateEmployee: (employee: EmployeeRecord) => void
@@ -78,6 +81,7 @@ export function CrmEmployees({
   employees,
   departments,
   locations,
+  subsidiaries = [],
   installedPacks = [],
   onAddEmployee,
   onUpdateEmployee,
@@ -124,6 +128,7 @@ export function CrmEmployees({
 
   // Filters
   const [searchQuery, setSearchQuery] = useState('')
+  const [subsidiaryFilter, setSubsidiaryFilter] = useState('Todos')
   const [departmentFilter, setDepartmentFilter] = useState('Todos')
   const [locationFilter, setLocationFilter] = useState('Todos')
   const [roleFilter, setRoleFilter] = useState('Todos')
@@ -148,6 +153,9 @@ export function CrmEmployees({
   const [selectedRoles, setSelectedRoles] = useState<RoleKey[]>([])
   const [departmentId, setDepartmentId] = useState('')
   const [locationId, setLocationId] = useState('')
+  const [primarySubsidiaryId, setPrimarySubsidiaryId] = useState('')
+  const [additionalSubsidiaryIds, setAdditionalSubsidiaryIds] = useState<string[]>([])
+  const [assignmentReasons, setAssignmentReasons] = useState<Record<string, string>>({})
   const [contractType, setContractType] = useState<ContractType>('Tiempo completo')
   const [hireDate, setHireDate] = useState(() => new Date().toISOString().split('T')[0])
   const [status, setStatus] = useState<EmployeeStatus>('Activo')
@@ -161,6 +169,34 @@ export function CrmEmployees({
   const [bankPackValues, setBankPackValues] = useState<Record<string, Record<string, string>>>({})
   const [emergencyContact, setEmergencyContact] = useState('')
   const [notes, setNotes] = useState('')
+
+  const subsidiaryById = useMemo(
+    () => new Map(subsidiaries.map((sub) => [sub.id, sub])),
+    [subsidiaries]
+  )
+
+  const getEmpSubsidiarySummary = (emp: EmployeeRecord) => {
+    const primarySub = emp.subsidiaryId ? subsidiaryById.get(emp.subsidiaryId) : undefined
+    const primaryCode = primarySub?.code || emp.subsidiaryName || ''
+    const primaryName = primarySub?.name || emp.subsidiaryName || ''
+    const extraMap = new Map<string, string | null>()
+    ;(emp.subsidiaryAssignments || []).forEach((a) => {
+      if (!a.isPrimary && a.subsidiaryId && a.subsidiaryId !== emp.subsidiaryId) {
+        extraMap.set(a.subsidiaryId, a.assignmentReason || null)
+      }
+    })
+    ;(emp.additionalSubsidiaryIds || []).forEach((id) => {
+      if (id && id !== emp.subsidiaryId && !extraMap.has(id)) {
+        extraMap.set(id, null)
+      }
+    })
+    const extras = Array.from(extraMap.entries()).map(([id, reason]) => ({
+      id,
+      sub: subsidiaryById.get(id),
+      reason,
+    }))
+    return { primarySub, primaryCode, primaryName, extras }
+  }
 
   const payrollPacks = useMemo(
     () =>
@@ -206,6 +242,14 @@ export function CrmEmployees({
     return employees.filter((emp) => {
       const empRoles = (emp.roles || []).filter((id) => validRoleIds.has(id))
       const isUser = isEmployeeSystemUser(emp, validRoleIds)
+      const subSummary = getEmpSubsidiarySummary(emp)
+      const matchesSubsidiary =
+        subsidiaryFilter === 'Todos'
+          ? true
+          : subsidiaryFilter === '__unassigned__'
+          ? !emp.subsidiaryId && subSummary.extras.length === 0
+          : emp.subsidiaryId === subsidiaryFilter ||
+            subSummary.extras.some((x) => x.id === subsidiaryFilter)
       const matchesDept = departmentFilter === 'Todos' || emp.departmentId === departmentFilter
       const matchesLoc = locationFilter === 'Todos' || emp.locationId === locationFilter
       const matchesRole =
@@ -226,10 +270,29 @@ export function CrmEmployees({
         emp.email.toLowerCase().includes(q) ||
         emp.departmentName.toLowerCase().includes(q) ||
         emp.locationName.toLowerCase().includes(q) ||
+        subSummary.primaryName.toLowerCase().includes(q) ||
+        subSummary.primaryCode.toLowerCase().includes(q) ||
+        subSummary.extras.some(
+          (x) =>
+            (x.sub?.name || '').toLowerCase().includes(q) ||
+            (x.sub?.code || '').toLowerCase().includes(q) ||
+            (x.reason || '').toLowerCase().includes(q)
+        ) ||
         (emp.rfc && emp.rfc.toLowerCase().includes(q))
-      return matchesDept && matchesLoc && matchesRole && matchesStatus && matchesQuery
+      return matchesSubsidiary && matchesDept && matchesLoc && matchesRole && matchesStatus && matchesQuery
     })
-  }, [employees, searchQuery, departmentFilter, locationFilter, roleFilter, statusFilter, roleDefinitions, validRoleIds])
+  }, [
+    employees,
+    searchQuery,
+    subsidiaryFilter,
+    departmentFilter,
+    locationFilter,
+    roleFilter,
+    statusFilter,
+    roleDefinitions,
+    validRoleIds,
+    subsidiaryById,
+  ])
 
   const openCreateModal = () => {
     setEditingId(null)
@@ -244,6 +307,13 @@ export function CrmEmployees({
     setSelectedRoles([])
     setDepartmentId(departments[0]?.id || '')
     setLocationId(locations[0]?.id || '')
+    const defaultSub =
+      subsidiaries.find((s) => s.isHolding && s.active) ||
+      subsidiaries.find((s) => s.active) ||
+      subsidiaries[0]
+    setPrimarySubsidiaryId(defaultSub?.id || '')
+    setAdditionalSubsidiaryIds([])
+    setAssignmentReasons({})
     setContractType('Tiempo completo')
     setHireDate(new Date().toISOString().split('T')[0])
     setStatus('Activo')
@@ -263,6 +333,22 @@ export function CrmEmployees({
   const openEditModal = (emp: EmployeeRecord) => {
     const empValidRoles = (emp.roles || []).filter((id) => validRoleIds.has(id))
     const empIsUser = isEmployeeSystemUser(emp, validRoleIds)
+    const primarySubId = emp.subsidiaryId || ''
+    const extraIds = Array.from(
+      new Set([
+        ...(emp.additionalSubsidiaryIds || []),
+        ...(emp.subsidiaryAssignments || [])
+          .filter((a) => !a.isPrimary)
+          .map((a) => a.subsidiaryId),
+      ])
+    ).filter((id) => Boolean(id) && id !== primarySubId)
+    const reasonMap: Record<string, string> = {}
+    ;(emp.subsidiaryAssignments || []).forEach((a) => {
+      if (a.subsidiaryId && a.assignmentReason) {
+        reasonMap[a.subsidiaryId] = a.assignmentReason
+      }
+    })
+
     setEditingId(emp.id)
     setConfirmingDelete(false)
     setEmployeeCode(emp.employeeCode)
@@ -274,6 +360,9 @@ export function CrmEmployees({
     setSelectedRoles(empIsUser ? empValidRoles : [])
     setDepartmentId(emp.departmentId)
     setLocationId(emp.locationId)
+    setPrimarySubsidiaryId(primarySubId)
+    setAdditionalSubsidiaryIds(extraIds)
+    setAssignmentReasons(reasonMap)
     setContractType(emp.contractType)
     setHireDate(emp.hireDate)
     setStatus(emp.status)
@@ -288,6 +377,27 @@ export function CrmEmployees({
     setEmergencyContact(emp.emergencyContact || '')
     setNotes(emp.notes || '')
     setIsFormOpen(true)
+  }
+
+  const handlePrimarySubsidiaryChange = (nextSubId: string) => {
+    setPrimarySubsidiaryId(nextSubId)
+    if (nextSubId) {
+      setAdditionalSubsidiaryIds((prev) => prev.filter((id) => id !== nextSubId))
+    }
+  }
+
+  const toggleAdditionalSubsidiary = (subId: string) => {
+    if (!subId || subId === primarySubsidiaryId) return
+    setAdditionalSubsidiaryIds((prev) =>
+      prev.includes(subId) ? prev.filter((id) => id !== subId) : [...prev, subId]
+    )
+  }
+
+  const updateAssignmentReason = (subId: string, reason: string) => {
+    setAssignmentReasons((prev) => ({
+      ...prev,
+      [subId]: reason,
+    }))
   }
 
   const toggleFormRole = (roleId: RoleKey) => {
@@ -358,6 +468,26 @@ export function CrmEmployees({
     const salaryNum = Math.max(0, Number(baseSalaryMonthly) || 0)
     const deptObj = departments.find((d) => d.id === departmentId)
     const locObj = locations.find((l) => l.id === locationId)
+    const cleanPrimarySubId = primarySubsidiaryId || undefined
+    const primarySubObj = cleanPrimarySubId ? subsidiaryById.get(cleanPrimarySubId) : undefined
+    const cleanAdditionalSubIds = additionalSubsidiaryIds.filter(
+      (id) => Boolean(id) && id !== cleanPrimarySubId
+    )
+    const normalizedSubAssignments: EmployeeSubsidiaryAssignment[] = []
+    if (cleanPrimarySubId) {
+      normalizedSubAssignments.push({
+        subsidiaryId: cleanPrimarySubId,
+        isPrimary: true,
+        assignmentReason: assignmentReasons[cleanPrimarySubId]?.trim() || null,
+      })
+    }
+    cleanAdditionalSubIds.forEach((subId) => {
+      normalizedSubAssignments.push({
+        subsidiaryId: subId,
+        isPrimary: false,
+        assignmentReason: assignmentReasons[subId]?.trim() || null,
+      })
+    })
     const initials = cleanName
       .split(/\s+/)
       .filter(Boolean)
@@ -382,6 +512,10 @@ export function CrmEmployees({
         departmentName: deptObj?.name || existing.departmentName || 'Sin departamento',
         locationId,
         locationName: locObj?.name || existing.locationName || 'Sin ubicación',
+        subsidiaryId: cleanPrimarySubId,
+        subsidiaryName: primarySubObj?.name || undefined,
+        additionalSubsidiaryIds: cleanAdditionalSubIds,
+        subsidiaryAssignments: normalizedSubAssignments,
         contractType,
         hireDate,
         status,
@@ -416,6 +550,10 @@ export function CrmEmployees({
         departmentName: deptObj?.name || 'General',
         locationId,
         locationName: locObj?.name || 'Sede principal',
+        subsidiaryId: cleanPrimarySubId,
+        subsidiaryName: primarySubObj?.name || undefined,
+        additionalSubsidiaryIds: cleanAdditionalSubIds,
+        subsidiaryAssignments: normalizedSubAssignments,
         contractType,
         hireDate,
         status,
@@ -461,6 +599,8 @@ export function CrmEmployees({
       'PUESTO',
       'ACCESO SISTEMA',
       'ROLES ASIGNADOS',
+      'SUBSIDIARIA PRINCIPAL',
+      'SUBSIDIARIAS ADICIONALES',
       'DEPARTAMENTO',
       'UBICACIÓN',
       'CORREO',
@@ -475,12 +615,21 @@ export function CrmEmployees({
     ]
     const rows = filteredEmployees.map((emp) => {
       const empIsUser = isEmployeeSystemUser(emp, validRoleIds)
+      const subSummary = getEmpSubsidiarySummary(emp)
+      const extraLabels = subSummary.extras
+        .map((x) => {
+          const base = x.sub ? `${x.sub.code} (${x.sub.name})` : x.id
+          return x.reason ? `${base}: ${x.reason}` : base
+        })
+        .join(' | ')
       return [
         esc(emp.employeeCode),
         esc(emp.fullName),
         esc(emp.roleTitle),
         esc(empIsUser ? 'Usuario' : 'Solo empleado'),
         esc(empIsUser ? (emp.roles || []).map(getRoleDisplayName).join(' | ') : 'Sin acceso'),
+        esc(subSummary.primaryName || 'Sin asignar'),
+        esc(extraLabels || 'Ninguna'),
         esc(emp.departmentName),
         esc(emp.locationName),
         esc(emp.email),
@@ -585,6 +734,19 @@ export function CrmEmployees({
           />
         </label>
         <select
+          aria-label="Filtrar por subsidiaria"
+          value={subsidiaryFilter}
+          onChange={(e) => setSubsidiaryFilter(e.target.value)}
+        >
+          <option value="Todos">Todas las subsidiarias</option>
+          {subsidiaries.map((sub) => (
+            <option key={sub.id} value={sub.id}>
+              {sub.code} · {sub.name}
+            </option>
+          ))}
+          <option value="__unassigned__">Sin subsidiaria asignada</option>
+        </select>
+        <select
           aria-label="Filtrar por departamento"
           value={departmentFilter}
           onChange={(e) => setDepartmentFilter(e.target.value)}
@@ -653,7 +815,7 @@ export function CrmEmployees({
               <th>COLABORADOR</th>
               <th>PUESTO Y ÁREA</th>
               <th>ACCESO Y ROLES</th>
-              <th>SEDE / UBICACIÓN</th>
+              <th>SEDE Y SUBSIDIARIAS</th>
               <th>COMPENSACIÓN BASE</th>
               <th>ESTADO</th>
               <th style={{ textAlign: 'right' }}>ACCIONES</th>
@@ -663,6 +825,14 @@ export function CrmEmployees({
             {filteredEmployees.map((emp) => {
               const activeEmpRoles = (emp.roles || []).filter((id) => validRoleIds.has(id))
               const isSystemUser = isEmployeeSystemUser(emp, validRoleIds)
+              const subSummary = getEmpSubsidiarySummary(emp)
+              const extrasTooltip = subSummary.extras
+                .map((x) =>
+                  `${x.sub ? `${x.sub.code} · ${x.sub.name}` : x.id}${
+                    x.reason ? ` (${x.reason})` : ''
+                  }`
+                )
+                .join('\n')
               return (
               <tr key={emp.id}>
                 <td>
@@ -723,6 +893,27 @@ export function CrmEmployees({
                     <span className="warehouse-name-cell">
                       <MapPin size={12} /> {emp.locationName}
                     </span>
+                    <div className="emp-sub-badges">
+                      {subSummary.primaryCode ? (
+                        <span
+                          className="emp-sub-badge is-primary"
+                          title={`Subsidiaria principal (Nómina y fiscal): ${subSummary.primaryName}`}
+                        >
+                          Principal: {subSummary.primaryCode}
+                        </span>
+                      ) : (
+                        <span className="emp-sub-badge is-muted">Sin subsidiaria</span>
+                      )}
+                      {subSummary.extras.length > 0 && (
+                        <span
+                          className="emp-sub-badge is-extra tabular-nums"
+                          title={extrasTooltip}
+                        >
+                          +{subSummary.extras.length}{' '}
+                          {subSummary.extras.length === 1 ? 'específica' : 'específicas'}
+                        </span>
+                      )}
+                    </div>
                     <small>
                       <CalendarDays size={10} /> Ingreso: {emp.hireDate}
                     </small>
@@ -884,6 +1075,86 @@ export function CrmEmployees({
                   </select>
                 </label>
               </div>
+
+              {subsidiaries.length > 0 && (
+                <>
+                  <label className="form-field">
+                    <span>Subsidiaria principal (Nómina y registro patronal)</span>
+                    <select
+                      value={primarySubsidiaryId}
+                      onChange={(e) => handlePrimarySubsidiaryChange(e.target.value)}
+                    >
+                      <option value="">Sin subsidiaria principal asignada</option>
+                      {subsidiaries.map((sub) => (
+                        <option key={sub.id} value={sub.id}>
+                          {sub.code} · {sub.name}
+                          {sub.isHolding ? ' (Matriz)' : ''}
+                          {!sub.active ? ' · Inactiva' : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  {subsidiaries.filter((s) => s.id !== primarySubsidiaryId).length > 0 && (
+                    <div className="emp-sub-assignments-block">
+                      <div className="emp-roles-selector-header">
+                        <span>Subsidiarias adicionales (Casos específicos)</span>
+                        <div className="emp-roles-selector-meta">
+                          <small className="tabular-nums">
+                            {additionalSubsidiaryIds.length} adicional(es)
+                          </small>
+                        </div>
+                      </div>
+                      <p className="emp-sub-assignments-hint">
+                        La nómina y alta fiscal permanecen en la subsidiaria principal; selecciona otras entidades si opera en ellas de forma puntual.
+                      </p>
+                      <div className="emp-sub-grid">
+                        {subsidiaries
+                          .filter((sub) => sub.id !== primarySubsidiaryId)
+                          .map((sub) => {
+                            const checked = additionalSubsidiaryIds.includes(sub.id)
+                            return (
+                              <div
+                                key={sub.id}
+                                className={`emp-sub-card ${checked ? 'checked' : ''}`}
+                              >
+                                <label className="emp-sub-card-check">
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() => toggleAdditionalSubsidiary(sub.id)}
+                                  />
+                                  <div className="emp-role-check-copy">
+                                    <strong>
+                                      {sub.code} · {sub.name}
+                                    </strong>
+                                    <small>
+                                      {sub.country} · {sub.currency}
+                                      {!sub.active ? ' · Inactiva' : ''}
+                                    </small>
+                                  </div>
+                                </label>
+                                {checked && (
+                                  <input
+                                    type="text"
+                                    className="emp-sub-reason-input"
+                                    maxLength={120}
+                                    value={assignmentReasons[sub.id] || ''}
+                                    onChange={(e) =>
+                                      updateAssignmentReason(sub.id, e.target.value)
+                                    }
+                                    placeholder="Caso específico o motivo (ej. firma legal, cobertura regional)"
+                                    aria-label={`Motivo de asignación adicional para ${sub.name}`}
+                                  />
+                                )}
+                              </div>
+                            )
+                          })}
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
 
               <div className="form-grid-3">
                 <label className="form-field">
@@ -1317,6 +1588,67 @@ export function CrmEmployees({
                   </small>
                 </div>
               </div>
+
+              {/* Section: Adscripción por Subsidiarias */}
+              {(() => {
+                const subSummary = getEmpSubsidiarySummary(detailEmployee)
+                const primaryAssignment = (detailEmployee.subsidiaryAssignments || []).find(
+                  (a) => a.isPrimary && a.subsidiaryId === detailEmployee.subsidiaryId
+                )
+                return (
+                  <div className="emp-sheet-section">
+                    <div className="emp-sheet-section-title emp-sheet-section-title-row">
+                      <span>
+                        <Building2 size={13} /> Adscripción por subsidiarias (Principal + casos específicos)
+                      </span>
+                      <span className="emp-code-pill tabular-nums">
+                        {(subSummary.primaryName ? 1 : 0) + subSummary.extras.length}{' '}
+                        {(subSummary.primaryName ? 1 : 0) + subSummary.extras.length === 1
+                          ? 'entidad'
+                          : 'entidades'}
+                      </span>
+                    </div>
+                    {!subSummary.primaryName && subSummary.extras.length === 0 ? (
+                      <p className="emp-no-roles-text" style={{ margin: 0 }}>
+                        Sin subsidiaria principal ni asignaciones adicionales registradas.
+                      </p>
+                    ) : (
+                      <div className="emp-sheet-sub-list">
+                        {subSummary.primaryName && (
+                          <div className="emp-sheet-sub-row is-primary">
+                            <div>
+                              <strong>
+                                {subSummary.primarySub
+                                  ? `${subSummary.primarySub.code} · ${subSummary.primarySub.name}`
+                                  : subSummary.primaryName}
+                              </strong>
+                              <span>
+                                {primaryAssignment?.assignmentReason || 'Adscripción base de nómina y obligaciones fiscales'}
+                              </span>
+                            </div>
+                            <span className="emp-sheet-sub-badge is-primary">Principal · Nómina</span>
+                          </div>
+                        )}
+                        {subSummary.extras.map((extra) => (
+                          <div key={extra.id} className="emp-sheet-sub-row">
+                            <div>
+                              <strong>
+                                {extra.sub
+                                  ? `${extra.sub.code} · ${extra.sub.name}`
+                                  : `Subsidiaria (${extra.id})`}
+                              </strong>
+                              <span>
+                                {extra.reason || 'Operación inter-subsidiaria para caso específico'}
+                              </span>
+                            </div>
+                            <span className="emp-sheet-sub-badge is-extra">Caso específico</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )
+              })()}
 
               {/* Section: Acceso al Sistema y Roles */}
               <div className="emp-sheet-section">

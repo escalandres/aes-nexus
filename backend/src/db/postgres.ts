@@ -21,6 +21,10 @@ interface ResolvedPgTarget {
 
 let pgPool: Pool | null = null
 let schemaReadyPromise: Promise<Pool | null> | null = null
+let empSubTableCache: { value: boolean; checkedAt: number } | null = null
+let supSubTableCache: { value: boolean; checkedAt: number } | null = null
+let payrollSubColumnCache: { value: boolean; checkedAt: number } | null = null
+let warnedPendingDdl = false
 
 function isLocalOrDockerHost(hostname: string): boolean {
   const h = hostname.trim().toLowerCase()
@@ -354,6 +358,36 @@ async function runIdempotentSchemaEnhancements(client: PoolClient): Promise<void
 
     CREATE INDEX IF NOT EXISTS idx_crm_employee_subsidiaries_org_emp
       ON crm_employee_subsidiaries (organization_id, employee_id);
+
+    ALTER TABLE crm_suppliers
+      ADD COLUMN IF NOT EXISTS primary_subsidiary_id UUID NULL REFERENCES admin_subsidiaries(id) ON DELETE SET NULL;
+
+    CREATE TABLE IF NOT EXISTS crm_supplier_subsidiaries (
+      id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      organization_id   UUID NOT NULL REFERENCES core_organizations(id) ON DELETE RESTRICT,
+      supplier_id       UUID NOT NULL REFERENCES crm_suppliers(id) ON DELETE CASCADE,
+      subsidiary_id     UUID NOT NULL REFERENCES admin_subsidiaries(id) ON DELETE CASCADE,
+      is_primary        BOOLEAN NOT NULL DEFAULT FALSE,
+      local_tax_id      VARCHAR(32) NULL,
+      currency          VARCHAR(8) NULL,
+      payment_terms     VARCHAR(40) NULL,
+      notes             VARCHAR(200) NULL,
+      created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      CONSTRAINT uq_crm_supplier_subsidiaries_sup_sub UNIQUE (supplier_id, subsidiary_id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_crm_supplier_subsidiaries_org_sub
+      ON crm_supplier_subsidiaries (organization_id, subsidiary_id);
+
+    CREATE INDEX IF NOT EXISTS idx_crm_supplier_subsidiaries_org_sup
+      ON crm_supplier_subsidiaries (organization_id, supplier_id);
+
+    ALTER TABLE crm_payroll_runs
+      ADD COLUMN IF NOT EXISTS subsidiary_id UUID NULL REFERENCES admin_subsidiaries(id) ON DELETE SET NULL;
+
+    CREATE INDEX IF NOT EXISTS idx_crm_payroll_runs_org_sub
+      ON crm_payroll_runs (organization_id, subsidiary_id);
   `)
 
   // Seed default organization & built-in roles idempotently
@@ -637,52 +671,148 @@ export async function migratePostgresSchema(): Promise<void> {
   }
 }
 
+async function checkCoreTablesAndSeedsReady(pool: Pool): Promise<{
+  coreReady: boolean
+  pendingMigrations: string[]
+}> {
+  const tablesRes = await pool.query<{
+    migrations_tbl: string | null
+    orgs_tbl: string | null
+    push_tbl: string | null
+    attachments_tbl: string | null
+  }>(`
+    SELECT
+      to_regclass('public.sys_schema_migrations') AS migrations_tbl,
+      to_regclass('public.core_organizations') AS orgs_tbl,
+      to_regclass('public.ntf_push_subscriptions') AS push_tbl,
+      to_regclass('public.obj_attachments') AS attachments_tbl
+  `)
+
+  const row = tablesRes.rows[0]
+  if (!row?.migrations_tbl || !row.orgs_tbl || !row.push_tbl || !row.attachments_tbl) {
+    return { coreReady: false, pendingMigrations: [] }
+  }
+
+  const seedRes = await pool.query<{ org_ok: boolean; role_cnt: number }>(
+    `
+      SELECT
+        EXISTS(SELECT 1 FROM core_organizations WHERE id = $1) AS org_ok,
+        (SELECT COUNT(*)::int FROM cfg_roles WHERE organization_id = $1) AS role_cnt
+    `,
+    [DEFAULT_ORG_ID]
+  )
+
+  if (!seedRes.rows[0]?.org_ok || (seedRes.rows[0]?.role_cnt ?? 0) <= 0) {
+    return { coreReady: false, pendingMigrations: [] }
+  }
+
+  let pendingMigrations: string[] = []
+  const migrationsDir = path.resolve(import.meta.dirname, '../../migrations')
+  if (fs.existsSync(migrationsDir)) {
+    const expectedFiles = fs
+      .readdirSync(migrationsDir)
+      .filter((f) => f.endsWith('.sql'))
+
+    const appliedRes = await pool.query<{ filename: string }>(
+      `SELECT filename FROM sys_schema_migrations`
+    )
+    const applied = new Set(appliedRes.rows.map((r) => r.filename))
+    pendingMigrations = expectedFiles.filter((f) => !applied.has(f))
+  }
+
+  return { coreReady: true, pendingMigrations }
+}
+
 async function isSchemaReadyReadOnly(pool: Pool): Promise<boolean> {
   try {
-    const tablesRes = await pool.query<{
-      migrations_tbl: string | null
-      orgs_tbl: string | null
-      push_tbl: string | null
-      attachments_tbl: string | null
-    }>(`
-      SELECT
-        to_regclass('public.sys_schema_migrations') AS migrations_tbl,
-        to_regclass('public.core_organizations') AS orgs_tbl,
-        to_regclass('public.ntf_push_subscriptions') AS push_tbl,
-        to_regclass('public.obj_attachments') AS attachments_tbl
-    `)
+    const { coreReady, pendingMigrations } = await checkCoreTablesAndSeedsReady(pool)
+    if (!coreReady) return false
+    if (pendingMigrations.length === 0) return true
 
-    const row = tablesRes.rows[0]
-    if (!row?.migrations_tbl || !row.orgs_tbl || !row.push_tbl || !row.attachments_tbl) {
+    const ddlRes = await pool.query<{ can_create: boolean }>(
+      `SELECT has_schema_privilege(current_user, 'public', 'CREATE') AS can_create`
+    )
+    const canRunDdl = Boolean(ddlRes.rows[0]?.can_create)
+    if (canRunDdl) {
       return false
     }
 
-    const migrationsDir = path.resolve(import.meta.dirname, '../../migrations')
-    if (fs.existsSync(migrationsDir)) {
-      const expectedFiles = fs
-        .readdirSync(migrationsDir)
-        .filter((f) => f.endsWith('.sql'))
-
-      const appliedRes = await pool.query<{ filename: string }>(
-        `SELECT filename FROM sys_schema_migrations`
+    if (!warnedPendingDdl) {
+      warnedPendingDdl = true
+      console.warn(
+        `PostgreSQL runtime role lacks DDL privileges; continuing in CRUD-only mode with pending migrations (${pendingMigrations.join(', ')}). Run "npm run db:migrate" as database owner to apply them.`
       )
-      const applied = new Set(appliedRes.rows.map((r) => r.filename))
-      if (expectedFiles.some((f) => !applied.has(f))) {
-        return false
-      }
     }
-
-    const seedRes = await pool.query<{ org_ok: boolean; role_cnt: number }>(
-      `
-        SELECT
-          EXISTS(SELECT 1 FROM core_organizations WHERE id = $1) AS org_ok,
-          (SELECT COUNT(*)::int FROM cfg_roles WHERE organization_id = $1) AS role_cnt
-      `,
-      [DEFAULT_ORG_ID]
-    )
-
-    return Boolean(seedRes.rows[0]?.org_ok && (seedRes.rows[0]?.role_cnt ?? 0) > 0)
+    return true
   } catch {
+    return false
+  }
+}
+
+export async function hasEmployeeSubsidiariesTable(): Promise<boolean> {
+  if (empSubTableCache?.value) return true
+  if (empSubTableCache && Date.now() - empSubTableCache.checkedAt < 60_000) {
+    return false
+  }
+  const pool = await ensurePostgresReady().catch(() => getPgPool())
+  if (!pool) return false
+  try {
+    const res = await pool.query<{ tbl: string | null }>(
+      `SELECT to_regclass('public.crm_employee_subsidiaries') AS tbl`
+    )
+    const exists = Boolean(res.rows[0]?.tbl)
+    empSubTableCache = { value: exists, checkedAt: Date.now() }
+    return exists
+  } catch {
+    empSubTableCache = { value: false, checkedAt: Date.now() }
+    return false
+  }
+}
+
+export async function hasSupplierSubsidiariesTable(): Promise<boolean> {
+  if (supSubTableCache?.value) return true
+  if (supSubTableCache && Date.now() - supSubTableCache.checkedAt < 60_000) {
+    return false
+  }
+  const pool = await ensurePostgresReady().catch(() => getPgPool())
+  if (!pool) return false
+  try {
+    const res = await pool.query<{ tbl: string | null }>(
+      `SELECT to_regclass('public.crm_supplier_subsidiaries') AS tbl`
+    )
+    const exists = Boolean(res.rows[0]?.tbl)
+    supSubTableCache = { value: exists, checkedAt: Date.now() }
+    return exists
+  } catch {
+    supSubTableCache = { value: false, checkedAt: Date.now() }
+    return false
+  }
+}
+
+export async function hasPayrollSubsidiaryColumn(): Promise<boolean> {
+  if (payrollSubColumnCache?.value) return true
+  if (payrollSubColumnCache && Date.now() - payrollSubColumnCache.checkedAt < 60_000) {
+    return false
+  }
+  const pool = await ensurePostgresReady().catch(() => getPgPool())
+  if (!pool) return false
+  try {
+    const res = await pool.query<{ exists: boolean }>(
+      `
+        SELECT EXISTS (
+          SELECT 1
+          FROM information_schema.columns
+          WHERE table_schema = 'public'
+            AND table_name = 'crm_payroll_runs'
+            AND column_name = 'subsidiary_id'
+        ) AS exists
+      `
+    )
+    const exists = Boolean(res.rows[0]?.exists)
+    payrollSubColumnCache = { value: exists, checkedAt: Date.now() }
+    return exists
+  } catch {
+    payrollSubColumnCache = { value: false, checkedAt: Date.now() }
     return false
   }
 }
@@ -697,8 +827,29 @@ export async function ensurePostgresReady(): Promise<Pool | null> {
         if (await isSchemaReadyReadOnly(pool)) {
           return pool
         }
-        await migratePostgresSchema()
-        return pool
+        try {
+          await migratePostgresSchema()
+          empSubTableCache = null
+          supSubTableCache = null
+          payrollSubColumnCache = null
+          return pool
+        } catch (migrateErr) {
+          const fallback = await checkCoreTablesAndSeedsReady(pool).catch(() => ({
+            coreReady: false,
+            pendingMigrations: [],
+          }))
+          if (fallback.coreReady) {
+            if (!warnedPendingDdl) {
+              warnedPendingDdl = true
+              console.warn(
+                `Migration check skipped under restricted runtime role; core schema is operational:`,
+                migrateErr instanceof Error ? migrateErr.message : migrateErr
+              )
+            }
+            return pool
+          }
+          throw migrateErr
+        }
       } catch (err) {
         schemaReadyPromise = null
         throw err
@@ -776,6 +927,7 @@ export interface PgListOptions {
   sortColumnMap: Record<string, string>
   defaultSortColumn?: string
   hasDeletedAt?: boolean
+  extraWhere?: Array<{ buildSql: (paramIdx: number) => string; value: unknown }>
 }
 
 export async function executePaginatedPgQuery<Row extends QueryResultRow, Mapped>(
@@ -797,6 +949,13 @@ export async function executePaginatedPgQuery<Row extends QueryResultRow, Mapped
   if (opts.query.externalId) {
     params.push(opts.query.externalId.trim())
     whereClauses.push(`external_id = $${params.length}`)
+  }
+
+  if (opts.extraWhere && opts.extraWhere.length > 0) {
+    for (const clause of opts.extraWhere) {
+      params.push(clause.value)
+      whereClauses.push(clause.buildSql(params.length))
+    }
   }
 
   if (opts.query.search.trim() && opts.searchColumns.length > 0) {
@@ -894,6 +1053,9 @@ export async function checkDatabaseHealth(): Promise<{ mode: DbConnectionMode; o
 
 export async function closePgPool(): Promise<void> {
   schemaReadyPromise = null
+  empSubTableCache = null
+  supSubTableCache = null
+  payrollSubColumnCache = null
   if (pgPool) {
     const poolToClose = pgPool
     pgPool = null

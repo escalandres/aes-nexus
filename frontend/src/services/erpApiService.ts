@@ -76,6 +76,15 @@ import {
   type WorkspaceUserRecord,
 } from '../data/settings'
 
+export interface SupplierSubsidiaryAssignment {
+  subsidiaryId: string
+  isPrimary: boolean
+  localTaxId?: string | null
+  currency?: string | null
+  paymentTerms?: string | null
+  notes?: string | null
+}
+
 export interface DirectoryApiRecord {
   id?: string
   clientCode?: string
@@ -96,6 +105,10 @@ export interface DirectoryApiRecord {
   state?: string
   country?: string
   notes?: string
+  subsidiaryId?: string
+  subsidiaryName?: string
+  additionalSubsidiaryIds?: string[]
+  subsidiaryAssignments?: SupplierSubsidiaryAssignment[]
   addresses?: ClientAddress[]
   bankName?: string
   clabe?: string
@@ -426,14 +439,21 @@ export async function hydrateErpWorkspaceFromApi(
   // Subsidiaries, Departments, Locations (resolve names for cross-links first)
   const rawSubs = val<Record<string, unknown>>(29)
   const existingSubByCode = new Map((ctx.existingSubsidiaries || []).map((s) => [s.code, s]))
+  const subNameById = new Map<string, string>()
+  ;(ctx.existingSubsidiaries || []).forEach((s) => {
+    subNameById.set(s.id, s.name)
+  })
   if (rawSubs && rawSubs.length > 0) {
     out.subsidiaries = rawSubs.map((s) => {
+      const id = String(s.id)
       const code = String(s.code || '')
+      const name = String(s.tradeName || s.legalName || '')
+      subNameById.set(id, name)
       const prev = existingSubByCode.get(code)
       return {
-        id: String(s.id),
+        id,
         code,
-        name: String(s.tradeName || s.legalName || ''),
+        name,
         legalName: String(s.legalName || s.tradeName || ''),
         taxId: String(s.taxId || ''),
         country: String(s.country || 'México'),
@@ -586,6 +606,44 @@ export async function hydrateErpWorkspaceFromApi(
       const effectiveAccounts = bankAccounts && bankAccounts.length > 0 ? bankAccounts : prev?.bankAccounts
       const primary =
         effectiveAccounts?.find((a) => a.isDefault) || effectiveAccounts?.[0]
+      const subId =
+        typeof v.subsidiaryId === 'string' && v.subsidiaryId
+          ? v.subsidiaryId
+          : prev?.subsidiaryId || undefined
+      const rawAssignments: SupplierSubsidiaryAssignment[] | undefined = Array.isArray(
+        v.subsidiaryAssignments
+      )
+        ? (v.subsidiaryAssignments as Array<Record<string, unknown>>)
+            .filter((a) => typeof a?.subsidiaryId === 'string' && a.subsidiaryId)
+            .map((a) => ({
+              subsidiaryId: String(a.subsidiaryId),
+              isPrimary: Boolean(a.isPrimary),
+              localTaxId:
+                typeof a.localTaxId === 'string' && a.localTaxId.trim()
+                  ? a.localTaxId.trim().toUpperCase()
+                  : null,
+              currency:
+                typeof a.currency === 'string' && /^[A-Za-z]{3}$/.test(a.currency.trim())
+                  ? a.currency.trim().toUpperCase()
+                  : null,
+              paymentTerms:
+                typeof a.paymentTerms === 'string' && a.paymentTerms.trim()
+                  ? a.paymentTerms.trim()
+                  : null,
+              notes:
+                typeof a.notes === 'string' && a.notes.trim() ? a.notes.trim() : null,
+            }))
+        : prev?.subsidiaryAssignments
+      const rawAdditionalIds = Array.isArray(v.additionalSubsidiaryIds)
+        ? (v.additionalSubsidiaryIds as unknown[]).filter(
+            (sid): sid is string => typeof sid === 'string' && Boolean(sid) && sid !== subId
+          )
+        : rawAssignments
+          ? rawAssignments
+              .filter((a) => !a.isPrimary && a.subsidiaryId !== subId)
+              .map((a) => a.subsidiaryId)
+          : prev?.additionalSubsidiaryIds || []
+
       return {
         id,
         supplierCode: typeof v.vendorCode === 'string' ? v.vendorCode : undefined,
@@ -605,6 +663,10 @@ export async function hydrateErpWorkspaceFromApi(
         state: addresses[0]?.state,
         country: typeof v.country === 'string' ? v.country : 'MX',
         notes: typeof v.notes === 'string' ? v.notes : undefined,
+        subsidiaryId: subId,
+        subsidiaryName: (subId ? subNameById.get(subId) : undefined) || prev?.subsidiaryName,
+        additionalSubsidiaryIds: Array.from(new Set(rawAdditionalIds)),
+        subsidiaryAssignments: rawAssignments,
         addresses,
         bankName: primary?.bankName || prev?.bankName,
         clabe: primary?.clabe || prev?.clabe,
@@ -686,6 +748,29 @@ export async function hydrateErpWorkspaceFromApi(
         existingEmpByEmail.get(email.trim().toLowerCase())
       const depId = typeof e.departmentId === 'string' ? e.departmentId : prev?.departmentId || 'dep_1'
       const locId = typeof e.locationId === 'string' ? e.locationId : prev?.locationId || 'loc_1'
+      const subId =
+        typeof e.subsidiaryId === 'string' && e.subsidiaryId
+          ? e.subsidiaryId
+          : prev?.subsidiaryId || undefined
+      const rawAssignments = Array.isArray(e.subsidiaryAssignments)
+        ? (e.subsidiaryAssignments as Array<Record<string, unknown>>)
+            .filter((a) => typeof a?.subsidiaryId === 'string' && a.subsidiaryId)
+            .map((a) => ({
+              subsidiaryId: String(a.subsidiaryId),
+              isPrimary: Boolean(a.isPrimary),
+              assignmentReason:
+                typeof a.assignmentReason === 'string' && a.assignmentReason.trim()
+                  ? a.assignmentReason.trim()
+                  : null,
+            }))
+        : prev?.subsidiaryAssignments
+      const rawAdditionalIds = Array.isArray(e.additionalSubsidiaryIds)
+        ? (e.additionalSubsidiaryIds as unknown[])
+            .filter((id): id is string => typeof id === 'string' && Boolean(id) && id !== subId)
+        : rawAssignments
+        ? rawAssignments.filter((a) => !a.isPrimary && a.subsidiaryId !== subId).map((a) => a.subsidiaryId)
+        : prev?.additionalSubsidiaryIds || []
+
       return {
         id: String(e.id),
         employeeCode: code,
@@ -701,6 +786,10 @@ export async function hydrateErpWorkspaceFromApi(
         departmentName: depNameById.get(depId) || prev?.departmentName || 'General',
         locationId: locId,
         locationName: locNameById.get(locId) || prev?.locationName || 'Sede Principal',
+        subsidiaryId: subId,
+        subsidiaryName: (subId ? subNameById.get(subId) : undefined) || prev?.subsidiaryName,
+        additionalSubsidiaryIds: Array.from(new Set(rawAdditionalIds)),
+        subsidiaryAssignments: rawAssignments,
         contractType: (e.contractType as EmployeeRecord['contractType']) || 'Tiempo completo',
         hireDate: prev?.hireDate || String(e.createdAt || '').slice(0, 10) || '2026-01-01',
         status: mapEmployeeStatusFromBackend(e.status as string),
@@ -732,6 +821,8 @@ export async function hydrateErpWorkspaceFromApi(
       paymentDate: String(p.paymentDate || ''),
       status: (p.status as PayrollRunRecord['status']) || 'Borrador',
       paymentMethod: String(p.paymentMethod || 'Transferencia SPEI'),
+      subsidiaryId: typeof p.subsidiaryId === 'string' ? p.subsidiaryId : undefined,
+      subsidiaryName: typeof p.subsidiaryName === 'string' ? p.subsidiaryName : undefined,
       bankAccountId: typeof p.bankAccountId === 'string' ? p.bankAccountId : undefined,
       employeesCount: Number(p.employeesCount) || 0,
       totalGross: Number(p.totalGross) || 0,
@@ -1381,8 +1472,36 @@ export async function deleteClientRecordApi(id?: string) {
   await apiRequest<void>(`/crm/customers/${encodeURIComponent(id)}`, { method: 'DELETE' })
 }
 
+function serializeVendorSubsidiaryPayload(record: DirectoryApiRecord) {
+  const primarySubId = uuidOrUndefined(record.subsidiaryId)
+  const additionalSubsidiaryIds = Array.from(
+    new Set((record.additionalSubsidiaryIds || []).filter((id) => isUuid(id) && id !== primarySubId))
+  )
+  const subsidiaryAssignments = (record.subsidiaryAssignments || [])
+    .filter((a) => isUuid(a.subsidiaryId))
+    .map((a) => ({
+      subsidiaryId: a.subsidiaryId,
+      isPrimary: a.subsidiaryId === primarySubId ? true : Boolean(a.isPrimary),
+      localTaxId: a.localTaxId?.trim() ? a.localTaxId.trim().toUpperCase().slice(0, 32) : null,
+      currency:
+        a.currency && /^[A-Za-z]{3}$/.test(a.currency.trim())
+          ? a.currency.trim().toUpperCase()
+          : null,
+      paymentTerms: a.paymentTerms?.trim() ? a.paymentTerms.trim() : null,
+      notes: a.notes?.trim() ? a.notes.trim().slice(0, 200) : null,
+    }))
+  const hasExplicitEmptySub = record.subsidiaryId === '' || record.subsidiaryId === undefined
+  return {
+    primarySubId,
+    hasExplicitEmptySub,
+    additionalSubsidiaryIds,
+    subsidiaryAssignments,
+  }
+}
+
 export async function createVendorRecordApi(record: DirectoryApiRecord): Promise<string | undefined> {
   if (!isApiAuthenticated()) return undefined
+  const subPayload = serializeVendorSubsidiaryPayload(record)
   const res = await apiRequest<unknown>('/crm/vendors', {
     method: 'POST',
     idempotencyKey: createIdempotencyKey('vnd'),
@@ -1397,8 +1516,11 @@ export async function createVendorRecordApi(record: DirectoryApiRecord): Promise
       status: record.status === 'Inactivo' ? 'Inactivo' : 'Activo',
       country: record.country || 'MX',
       currency: record.currency || 'MXN',
-      paymentTerms: 'Contado',
+      paymentTerms: record.paymentTerms || 'Contado',
       notes: record.notes || undefined,
+      subsidiaryId: subPayload.primarySubId,
+      additionalSubsidiaryIds: subPayload.additionalSubsidiaryIds,
+      subsidiaryAssignments: subPayload.subsidiaryAssignments,
       addresses: record.addresses || [],
     }),
   })
@@ -1426,6 +1548,7 @@ export async function createVendorRecordApi(record: DirectoryApiRecord): Promise
 
 export async function updateVendorRecordApi(record: DirectoryApiRecord) {
   if (!isApiAuthenticated() || !record.id) return null
+  const subPayload = serializeVendorSubsidiaryPayload(record)
   return apiRequest<unknown>(`/crm/vendors/${encodeURIComponent(record.id)}`, {
     method: 'PATCH',
     body: JSON.stringify({
@@ -1439,7 +1562,11 @@ export async function updateVendorRecordApi(record: DirectoryApiRecord) {
       status: record.status === 'Inactivo' ? 'Inactivo' : 'Activo',
       country: record.country || undefined,
       currency: record.currency || 'MXN',
+      paymentTerms: record.paymentTerms || undefined,
       notes: record.notes || undefined,
+      subsidiaryId: subPayload.primarySubId ?? (subPayload.hasExplicitEmptySub ? null : undefined),
+      additionalSubsidiaryIds: subPayload.additionalSubsidiaryIds,
+      subsidiaryAssignments: subPayload.subsidiaryAssignments,
       addresses: record.addresses || [],
     }),
   })
@@ -1575,6 +1702,19 @@ export async function deleteActivityApi(id?: string) {
 
 export async function createEmployeeApi(emp: EmployeeRecord): Promise<string | undefined> {
   if (!isApiAuthenticated()) return undefined
+  const primarySubId = uuidOrUndefined(emp.subsidiaryId)
+  const additionalSubsidiaryIds = Array.from(
+    new Set((emp.additionalSubsidiaryIds || []).filter((id) => isUuid(id) && id !== primarySubId))
+  )
+  const subsidiaryAssignments = (emp.subsidiaryAssignments || [])
+    .filter((a) => isUuid(a.subsidiaryId))
+    .map((a) => ({
+      subsidiaryId: a.subsidiaryId,
+      isPrimary: a.subsidiaryId === primarySubId ? true : Boolean(a.isPrimary),
+      assignmentReason: a.assignmentReason?.trim()
+        ? a.assignmentReason.trim().slice(0, 120)
+        : null,
+    }))
   const res = await apiRequest<unknown>('/empleados', {
     method: 'POST',
     idempotencyKey: createIdempotencyKey('emp'),
@@ -1586,6 +1726,9 @@ export async function createEmployeeApi(emp: EmployeeRecord): Promise<string | u
       position: emp.roleTitle || 'Colaborador',
       departmentId: uuidOrUndefined(emp.departmentId),
       locationId: uuidOrUndefined(emp.locationId),
+      subsidiaryId: primarySubId,
+      additionalSubsidiaryIds,
+      subsidiaryAssignments,
       status: mapEmployeeStatusToBackend(emp.status),
       contractType: emp.contractType,
       paymentFrequency: emp.paymentFrequency,
@@ -1600,6 +1743,20 @@ export async function createEmployeeApi(emp: EmployeeRecord): Promise<string | u
 
 export async function updateEmployeeApi(emp: EmployeeRecord) {
   if (!isApiAuthenticated() || !isUuid(emp.id)) return
+  const primarySubId = uuidOrUndefined(emp.subsidiaryId)
+  const hasExplicitEmptySub = emp.subsidiaryId === '' || emp.subsidiaryId === undefined
+  const additionalSubsidiaryIds = Array.from(
+    new Set((emp.additionalSubsidiaryIds || []).filter((id) => isUuid(id) && id !== primarySubId))
+  )
+  const subsidiaryAssignments = (emp.subsidiaryAssignments || [])
+    .filter((a) => isUuid(a.subsidiaryId))
+    .map((a) => ({
+      subsidiaryId: a.subsidiaryId,
+      isPrimary: a.subsidiaryId === primarySubId ? true : Boolean(a.isPrimary),
+      assignmentReason: a.assignmentReason?.trim()
+        ? a.assignmentReason.trim().slice(0, 120)
+        : null,
+    }))
   await apiRequest<unknown>(`/empleados/${encodeURIComponent(emp.id)}`, {
     method: 'PATCH',
     body: JSON.stringify({
@@ -1610,6 +1767,9 @@ export async function updateEmployeeApi(emp: EmployeeRecord) {
       position: emp.roleTitle || 'Colaborador',
       departmentId: uuidOrUndefined(emp.departmentId),
       locationId: uuidOrUndefined(emp.locationId),
+      subsidiaryId: primarySubId ?? (hasExplicitEmptySub ? null : undefined),
+      additionalSubsidiaryIds,
+      subsidiaryAssignments,
       status: mapEmployeeStatusToBackend(emp.status),
       contractType: emp.contractType,
       paymentFrequency: emp.paymentFrequency,
@@ -1640,6 +1800,8 @@ export async function createPayrollRunApi(run: PayrollRunRecord): Promise<string
       paymentDate: toIsoDate(run.paymentDate, true),
       status: run.status,
       paymentMethod: run.paymentMethod || 'Transferencia SPEI',
+      subsidiaryId: isUuid(run.subsidiaryId) ? run.subsidiaryId : undefined,
+      subsidiaryName: run.subsidiaryName || undefined,
       employeesCount: run.employeesCount,
       totalGross: run.totalGross,
       totalBonuses: run.totalBonuses,
@@ -1665,6 +1827,8 @@ export async function updatePayrollRunApi(run: PayrollRunRecord) {
       paymentDate: toIsoDate(run.paymentDate, true),
       status: run.status,
       paymentMethod: run.paymentMethod,
+      subsidiaryId: isUuid(run.subsidiaryId) ? run.subsidiaryId : run.subsidiaryId === undefined ? null : undefined,
+      subsidiaryName: run.subsidiaryName || undefined,
       employeesCount: run.employeesCount,
       totalGross: run.totalGross,
       totalBonuses: run.totalBonuses,

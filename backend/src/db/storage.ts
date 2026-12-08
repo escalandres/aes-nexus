@@ -114,6 +114,15 @@ export interface ClientEntity extends TenantScopedEntity {
   addresses: ClientAddressEntity[]
 }
 
+export interface SupplierSubsidiaryAssignmentEntity {
+  subsidiaryId: string
+  isPrimary: boolean
+  localTaxId?: string | null
+  currency?: string | null
+  paymentTerms?: 'Contado' | 'Crédito 15 días' | 'Crédito 30 días' | 'Crédito 60 días' | null
+  notes?: string | null
+}
+
 export interface VendorEntity extends TenantScopedEntity {
   vendorCode: string | null
   entityType: 'company' | 'individual'
@@ -129,6 +138,9 @@ export interface VendorEntity extends TenantScopedEntity {
   paymentTerms: 'Contado' | 'Crédito 15 días' | 'Crédito 30 días' | 'Crédito 60 días'
   notes: string | null
   addresses: ClientAddressEntity[]
+  subsidiaryId?: string | null
+  additionalSubsidiaryIds?: string[]
+  subsidiaryAssignments?: SupplierSubsidiaryAssignmentEntity[]
 }
 
 export interface CatalogItemEntity extends TenantScopedEntity {
@@ -386,6 +398,8 @@ export interface PayrollReceiptLineEntity {
   employeeName: string
   roleTitle: string
   departmentName: string
+  primarySubsidiaryId?: string | null
+  primarySubsidiaryName?: string | null
   bankName?: string
   clabe?: string
   daysWorked: number
@@ -406,6 +420,8 @@ export interface PayrollRunEntity extends TenantScopedEntity {
   paymentDate: string
   status: 'Borrador' | 'Aprobada' | 'Pagada'
   paymentMethod: string
+  subsidiaryId?: string | null
+  subsidiaryName?: string | null
   employeesCount: number
   totalGross: number
   totalBonuses: number

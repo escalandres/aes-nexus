@@ -289,6 +289,7 @@ import {
   updateReturnWorkflowsApi,
   updateSupplierReturnDetailsApi,
   updateVendorRecordApi,
+  type SupplierSubsidiaryAssignment,
 } from './services/erpApiService'
 import {
   initialBankAccounts,
@@ -371,6 +372,10 @@ type DirectoryRecord = {
   state?: string
   country?: string
   notes?: string
+  subsidiaryId?: string
+  subsidiaryName?: string
+  additionalSubsidiaryIds?: string[]
+  subsidiaryAssignments?: SupplierSubsidiaryAssignment[]
   addresses?: ClientAddress[]
   bankName?: string
   clabe?: string
@@ -401,6 +406,15 @@ const suppliers: DirectoryRecord[] = [
     color: 'blue',
     rfc: 'ACO170812K90',
     currency: 'MXN',
+    paymentTerms: 'Crédito 30 días',
+    subsidiaryId: 'sub_1',
+    subsidiaryName: 'AES Nexus México (Matriz)',
+    additionalSubsidiaryIds: ['sub_2', 'sub_3'],
+    subsidiaryAssignments: [
+      { subsidiaryId: 'sub_1', isPrimary: true },
+      { subsidiaryId: 'sub_2', isPrimary: false, paymentTerms: 'Crédito 15 días', notes: 'Entregas directas planta Monterrey' },
+      { subsidiaryId: 'sub_3', isPrimary: false, notes: 'Cobertura centro de distribución Guadalajara' },
+    ],
     bankName: 'BBVA México',
     clabe: makeValidClabe('01218000512098761'),
     accountNumber: '0512098761',
@@ -448,6 +462,14 @@ const suppliers: DirectoryRecord[] = [
     color: 'sage',
     rfc: 'CIN190305AB4',
     currency: 'MXN',
+    paymentTerms: 'Crédito 15 días',
+    subsidiaryId: 'sub_2',
+    subsidiaryName: 'AES Nexus Norte Operaciones',
+    additionalSubsidiaryIds: ['sub_1'],
+    subsidiaryAssignments: [
+      { subsidiaryId: 'sub_2', isPrimary: true },
+      { subsidiaryId: 'sub_1', isPrimary: false, notes: 'Suministro corporativo CDMX' },
+    ],
     bankName: 'Banorte',
     clabe: makeValidClabe('07258000334455112'),
     accountNumber: '0334455112',
@@ -481,8 +503,35 @@ const suppliers: DirectoryRecord[] = [
     ],
     country: 'MX',
   },
-  { supplierCode: 'PRV-003', name: 'Logística del Valle', company: 'Logística del Valle', email: 'operaciones@logisticavalle.mx', phone: '33 3810 9920', status: 'Prospecto', lastActivity: '30 oct', initials: 'LV', color: 'lilac', rfc: 'LVA200918RT2', currency: 'MXN', bankName: 'Santander', clabe: makeValidClabe('01432000991122334'), accountNumber: '9911223340', defaultReference: '3091122', bankPackValues: { pack_banorte_bem_pagos: { operationCode: '04', destBankCode: '014' } }, country: 'MX' },
-  { supplierCode: 'PRV-004', name: 'Servicios Nube', company: 'Nube Digital', email: 'soporte@nubedigital.mx', phone: '55 7284 1176', status: 'Activo', lastActivity: '25 oct', initials: 'SN', color: 'peach', rfc: 'NDI181122M88', currency: 'MXN', bankName: 'HSBC', clabe: makeValidClabe('02118000665544332'), accountNumber: '6655443320', defaultReference: '4066554', bankPackValues: { pack_banorte_bem_pagos: { operationCode: '04', destBankCode: '021' } }, country: 'MX' },
+  { supplierCode: 'PRV-003', name: 'Logística del Valle', company: 'Logística del Valle', email: 'operaciones@logisticavalle.mx', phone: '33 3810 9920', status: 'Prospecto', lastActivity: '30 oct', initials: 'LV', color: 'lilac', rfc: 'LVA200918RT2', currency: 'MXN', paymentTerms: 'Contado', subsidiaryId: 'sub_3', subsidiaryName: 'AES Nexus Occidente Comercial', subsidiaryAssignments: [{ subsidiaryId: 'sub_3', isPrimary: true }], bankName: 'Santander', clabe: makeValidClabe('01432000991122334'), accountNumber: '9911223340', defaultReference: '3091122', bankPackValues: { pack_banorte_bem_pagos: { operationCode: '04', destBankCode: '014' } }, country: 'MX' },
+  {
+    supplierCode: 'PRV-004',
+    name: 'Servicios Nube',
+    company: 'Nube Digital',
+    email: 'soporte@nubedigital.mx',
+    phone: '55 7284 1176',
+    status: 'Activo',
+    lastActivity: '25 oct',
+    initials: 'SN',
+    color: 'peach',
+    rfc: 'NDI181122M88',
+    currency: 'MXN',
+    paymentTerms: 'Crédito 30 días',
+    subsidiaryId: 'sub_1',
+    subsidiaryName: 'AES Nexus México (Matriz)',
+    additionalSubsidiaryIds: ['sub_2', 'sub_3'],
+    subsidiaryAssignments: [
+      { subsidiaryId: 'sub_1', isPrimary: true },
+      { subsidiaryId: 'sub_2', isPrimary: false, currency: 'USD', notes: 'Facturación cloud infraestructura Norte' },
+      { subsidiaryId: 'sub_3', isPrimary: false, notes: 'Licenciamiento comercial Occidente' },
+    ],
+    bankName: 'HSBC',
+    clabe: makeValidClabe('02118000665544332'),
+    accountNumber: '6655443320',
+    defaultReference: '4066554',
+    bankPackValues: { pack_banorte_bem_pagos: { operationCode: '04', destBankCode: '021' } },
+    country: 'MX',
+  },
 ]
 
 const initialSubsidiaries: SubsidiaryRecord[] = [
@@ -2060,12 +2109,13 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
     const today = new Date()
     const months = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic']
     const dateStr = `${String(today.getDate()).padStart(2, '0')} ${months[today.getMonth()]} ${today.getFullYear()}`
+    const subTag = run.subsidiaryName ? ` · ${run.subsidiaryName}` : ''
     handleAddTransaction({
       id: `txn_${Date.now()}`,
       folio: `TXN-2026-${String(transactions.length + 1).padStart(3, '0')}`,
       date: dateStr,
       type: 'Gasto operativo',
-      entityName: `Nómina ${run.periodLabel}`,
+      entityName: `Nómina ${run.periodLabel}${subTag}`,
       reference: refLabel || run.folio,
       amount: -run.totalNet,
       method: countryProfile.bank.defaultTransferMethod,
@@ -2076,7 +2126,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
       folio: `GAS-2026-${String(expenses.length + 1).padStart(3, '0')}`,
       date: dateStr,
       category: 'Nómina y honorarios',
-      description: `Dispersión de nómina ${run.folio} (${run.periodLabel}) · ${run.employeesCount} empleados`,
+      description: `Dispersión de nómina ${run.folio} (${run.periodLabel}${subTag}) · ${run.employeesCount} empleados`,
       beneficiary: 'Plantilla de empleados',
       amount: run.totalGross + run.totalBonuses,
       tax: 0,
@@ -2289,6 +2339,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
     const empMap = new Map(employees.map((e) => [e.id, e]))
     const candidates: EbpWizardCandidateLine[] = run.receipts.map((rec) => {
       const emp = empMap.get(rec.employeeId)
+      const primarySubLabel = rec.primarySubsidiaryName || emp?.subsidiaryName || run.subsidiaryName
       return {
         sourceLineId: rec.id,
         beneficiaryName: rec.employeeName,
@@ -2299,7 +2350,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
         accountNumber: emp?.accountNumber,
         amount: rec.netPay,
         reference: run.folio.replace(/\D/g, '') || '202601',
-        concept: `NOMINA ${run.periodLabel}`,
+        concept: primarySubLabel ? `NOMINA ${run.periodLabel} (${primarySubLabel})` : `NOMINA ${run.periodLabel}`,
         bankPackValues: emp?.bankPackValues,
       }
     })
@@ -4968,6 +5019,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
   }, [purchaseOrders, payables])
   const [clientQuery, setClientQuery] = useState('')
   const [clientStatus, setClientStatus] = useState('Todos')
+  const [supplierSubsidiaryFilter, setSupplierSubsidiaryFilter] = useState('Todos')
   const [clientRecords, setClientRecords] = useState<DirectoryRecord[]>(() =>
     loadPersistedArray(ERP_DATA_STORAGE_KEYS.clients, clients)
   )
@@ -5451,6 +5503,14 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
     accountNumber: '',
     defaultReference: '',
     bankPackValues: {} as Record<string, Record<string, string>>,
+    currency: activeCurrency || 'MXN',
+    paymentTerms: 'Contado',
+    primarySubsidiaryId: '',
+    additionalSubsidiaryIds: [] as string[],
+    subOverrides: {} as Record<
+      string,
+      { currency?: string; paymentTerms?: string; localTaxId?: string; notes?: string }
+    >,
   })
   const [clientForm, setClientForm] = useState({
     clientCode: '',
@@ -5982,6 +6042,16 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
     }
     const defaultEntityCountry = countryProfile.code === 'GLOBAL' ? 'US' : countryProfile.code
     const defaultEntityFields = getEntityCountryFields(defaultEntityCountry, countryProfile.code)
+    const defaultPrimarySubId =
+      subsidiaries.find((s) => s.active && s.isHolding)?.id ||
+      subsidiaries.find((s) => s.active)?.id ||
+      subsidiaries[0]?.id ||
+      ''
+    const defaultSupplierCurrency = activeOperatingCurrencies.some(
+      (c) => c.code === activeCurrency
+    )
+      ? activeCurrency
+      : activeOperatingCurrencies[0]?.code || 'MXN'
     setCreateKind(kind)
     setCreateForm({
       supplierCode: '',
@@ -6011,6 +6081,11 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
       accountNumber: '',
       defaultReference: '',
       bankPackValues: {},
+      currency: defaultSupplierCurrency,
+      paymentTerms: 'Contado',
+      primarySubsidiaryId: kind === 'supplier' ? defaultPrimarySubId : '',
+      additionalSubsidiaryIds: [],
+      subOverrides: {},
     })
     setClientForm({
       clientCode: '',
@@ -6149,6 +6224,26 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
         })
       }
 
+      const primarySubId = createForm.primarySubsidiaryId || undefined
+      const extraSubIds = Array.from(
+        new Set(createForm.additionalSubsidiaryIds.filter((id) => Boolean(id) && id !== primarySubId))
+      )
+      const builtAssignments: SupplierSubsidiaryAssignment[] = [
+        ...(primarySubId ? [{ subsidiaryId: primarySubId, isPrimary: true }] : []),
+        ...extraSubIds.map((subId) => {
+          const ov = createForm.subOverrides[subId] || {}
+          return {
+            subsidiaryId: subId,
+            isPrimary: false,
+            ...(ov.currency?.trim() ? { currency: ov.currency.trim().toUpperCase() } : {}),
+            ...(ov.paymentTerms?.trim() ? { paymentTerms: ov.paymentTerms.trim() } : {}),
+            ...(ov.localTaxId?.trim() ? { localTaxId: ov.localTaxId.trim().toUpperCase() } : {}),
+            ...(ov.notes?.trim() ? { notes: ov.notes.trim() } : {}),
+          }
+        }),
+      ]
+      const primarySubObj = subsidiaries.find((s) => s.id === primarySubId)
+      const supplierCurrency = createForm.currency || 'MXN'
       const localSupplierKey = `sup_${Date.now()}`
       const newSupplier: DirectoryRecord = {
         id: localSupplierKey,
@@ -6166,7 +6261,12 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
         state: supplierAddresses[0]?.state,
         addresses: supplierAddresses,
         rfc: createForm.rfc.trim().toUpperCase() || undefined,
-        currency: 'MXN',
+        currency: supplierCurrency,
+        paymentTerms: createForm.paymentTerms || 'Contado',
+        subsidiaryId: primarySubId,
+        subsidiaryName: primarySubObj?.name,
+        additionalSubsidiaryIds: extraSubIds,
+        subsidiaryAssignments: builtAssignments,
         bankName: createForm.bankName.trim() || undefined,
         clabe: createForm.clabe.trim() || undefined,
         accountNumber: createForm.accountNumber.trim() || undefined,
@@ -6183,7 +6283,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                   bankName: createForm.bankName.trim(),
                   clabe: createForm.clabe.trim(),
                   accountNumber: createForm.accountNumber.trim() || undefined,
-                  currency: 'MXN',
+                  currency: supplierCurrency,
                   defaultReference: createForm.defaultReference.trim() || undefined,
                   isDefault: true,
                   active: true,
@@ -6203,7 +6303,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
         }),
         'Error al registrar proveedor'
       )
-      const suppMsg = `Proveedor “${name}” creado en esta sesión con sus direcciones.`
+      const suppMsg = `Proveedor “${name}” creado en esta sesión con sus direcciones y subsidiarias.`
       setNotice(suppMsg)
       toast.success(suppMsg, 'Proveedor guardado')
       setCrmSection('Proveedores')
@@ -7448,9 +7548,39 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
   const filteredDirectory = directoryRecords.filter((client) => {
     const query = clientQuery.trim().toLowerCase()
     const countryName = findCountry(client.country)?.name || ''
-    const matchesQuery = !query || `${client.clientCode || ''} ${client.supplierCode || ''} ${client.name} ${client.company} ${client.email} ${client.rfc || ''} ${client.country || ''} ${countryName}`.toLowerCase().includes(query)
+    const allSubIds =
+      crmSection === 'Proveedores'
+        ? Array.from(
+            new Set([
+              ...(client.subsidiaryId ? [client.subsidiaryId] : []),
+              ...(client.additionalSubsidiaryIds || []),
+              ...(client.subsidiaryAssignments || []).map((a) => a.subsidiaryId),
+            ])
+          )
+        : []
+    const subSearchText =
+      crmSection === 'Proveedores'
+        ? allSubIds
+            .map((id) => {
+              const sub = subsidiaries.find((s) => s.id === id)
+              const ov = (client.subsidiaryAssignments || []).find((a) => a.subsidiaryId === id)
+              return `${sub?.code || ''} ${sub?.name || ''} ${ov?.localTaxId || ''}`
+            })
+            .join(' ')
+        : ''
+    const matchesQuery =
+      !query ||
+      `${client.clientCode || ''} ${client.supplierCode || ''} ${client.name} ${client.company} ${client.email} ${client.rfc || ''} ${client.country || ''} ${countryName} ${subSearchText}`
+        .toLowerCase()
+        .includes(query)
     const matchesStatus = clientStatus === 'Todos' || client.status === clientStatus
-    return matchesQuery && matchesStatus
+    const matchesSubsidiary =
+      crmSection !== 'Proveedores' ||
+      supplierSubsidiaryFilter === 'Todos' ||
+      (supplierSubsidiaryFilter === '__unassigned__'
+        ? allSubIds.length === 0
+        : allSubIds.includes(supplierSubsidiaryFilter))
+    return matchesQuery && matchesStatus && matchesSubsidiary
   })
 
   return (
@@ -8463,6 +8593,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                   employees={employees}
                   departments={departments}
                   locations={locations}
+                  subsidiaries={subsidiaries}
                   installedPacks={ebpPacks}
                   onAddEmployee={(emp) => {
                     setEmployees((prev) => [emp, ...prev])
@@ -8547,6 +8678,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                   employees={employees}
                   payrollRuns={payrollRuns}
                   bankAccounts={bankAccounts}
+                  subsidiaries={subsidiaries}
                   onAddPayrollRun={(run) => {
                     setPayrollRuns((prev) => [run, ...prev])
                     void runApiSync(
@@ -8654,7 +8786,46 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                 />
               ) : crmSection === 'Clientes' || crmSection === 'Proveedores' ? <>
                 <div className="crm-section-heading"><div><div className="panel-kicker">DIRECTORIO COMERCIAL</div><h2>{crmSection}</h2><p>{crmSection === 'Clientes' ? 'Personas y empresas con una relación comercial en tu espacio.' : 'Empresas y contactos que suministran productos o servicios a tu organización.'}</p></div><div className="crm-section-heading-actions">{canCreateInSection('CRM', crmSection, activeSectionAccess, isFullAdmin, activeSessionProfile.isActive) && (crmSection === 'Clientes' ? <button className="button button-primary" onClick={() => openCreate('client')}><Plus size={15} /> Nuevo cliente</button> : <button className="button button-primary" onClick={() => openCreate('supplier')}><Plus size={15} /> Nuevo proveedor</button>)}<span className="demo-pill"><i /> DATOS DEMO</span></div></div>
-                <div className="clients-toolbar"><label className="clients-search"><Search size={15} /><input aria-label="Buscar clientes" value={clientQuery} onChange={(event) => setClientQuery(event.target.value)} placeholder={`Buscar por código, nombre, empresa, correo o ${countryProfile.taxId.shortLabel}`} /></label><select aria-label="Filtrar clientes por estado" value={clientStatus} onChange={(event) => setClientStatus(event.target.value)}><option>Todos</option><option>Activo</option><option>Prospecto</option><option>Inactivo</option></select></div>
+                <div className="clients-toolbar">
+                  <label className="clients-search">
+                    <Search size={15} />
+                    <input
+                      aria-label={crmSection === 'Proveedores' ? 'Buscar proveedores' : 'Buscar clientes'}
+                      value={clientQuery}
+                      onChange={(event) => setClientQuery(event.target.value)}
+                      placeholder={
+                        crmSection === 'Proveedores'
+                          ? `Buscar por código, proveedor, correo, ${countryProfile.taxId.shortLabel} o subsidiaria`
+                          : `Buscar por código, nombre, empresa, correo o ${countryProfile.taxId.shortLabel}`
+                      }
+                    />
+                  </label>
+                  <select
+                    aria-label="Filtrar por estado"
+                    value={clientStatus}
+                    onChange={(event) => setClientStatus(event.target.value)}
+                  >
+                    <option>Todos</option>
+                    <option>Activo</option>
+                    <option>Prospecto</option>
+                    <option>Inactivo</option>
+                  </select>
+                  {crmSection === 'Proveedores' && subsidiaries.length > 0 && (
+                    <select
+                      aria-label="Filtrar proveedores por subsidiaria"
+                      value={supplierSubsidiaryFilter}
+                      onChange={(event) => setSupplierSubsidiaryFilter(event.target.value)}
+                    >
+                      <option value="Todos">Todas las subsidiarias</option>
+                      {subsidiaries.map((sub) => (
+                        <option key={sub.id} value={sub.id}>
+                          {sub.code} · {sub.name}
+                        </option>
+                      ))}
+                      <option value="__unassigned__">Sin subsidiaria asignada</option>
+                    </select>
+                  )}
+                </div>
                 <div className="clients-summary"><span><strong>{filteredDirectory.length}</strong> de {crmSection === 'Clientes' ? clientRecords.length : supplierRecords.length} registros visibles</span><span>Última actualización: hace unos momentos</span></div>
                 <div className="clients-table-wrap"><table className="clients-table"><thead><tr><th>{crmSection === 'Clientes' ? 'CLIENTE / EMPRESA' : 'PROVEEDOR'}</th><th>CONTACTO</th><th>ESTADO</th><th>ÚLTIMA ACTIVIDAD</th><th style={{ textAlign: 'right' }}>ACCIONES</th></tr></thead><tbody>{filteredDirectory.map((client) => {
   const countryObj = findCountry(client.country)
@@ -8710,6 +8881,55 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                 {client.addresses.length > 1 && <span className="address-more-tag">+{client.addresses.length - 1}</span>}
               </span>
             )}
+            {crmSection === 'Proveedores' && (() => {
+              const primarySub = subsidiaries.find((s) => s.id === client.subsidiaryId)
+              const extraSubIds = (client.additionalSubsidiaryIds || []).filter(
+                (id) => id !== client.subsidiaryId
+              )
+              const extraSubObjs = extraSubIds
+                .map((id) => subsidiaries.find((s) => s.id === id))
+                .filter((s): s is SubsidiaryRecord => Boolean(s))
+              const tooltipParts = [
+                primarySub
+                  ? `Principal: ${primarySub.code} · ${primarySub.name} (${primarySub.country})`
+                  : null,
+                ...extraSubObjs.map((sub) => {
+                  const ov = (client.subsidiaryAssignments || []).find(
+                    (a) => a.subsidiaryId === sub.id
+                  )
+                  const details = [
+                    ov?.currency,
+                    ov?.paymentTerms,
+                    ov?.localTaxId ? `ID ${ov.localTaxId}` : null,
+                    ov?.notes,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')
+                  return `Adicional: ${sub.code} · ${sub.name}${details ? ` (${details})` : ''}`
+                }),
+              ].filter(Boolean)
+              return (
+                <div
+                  className="emp-sub-badges"
+                  style={{ marginTop: 4 }}
+                  title={tooltipParts.join(' | ') || 'Sin subsidiaria asignada'}
+                >
+                  {primarySub ? (
+                    <span className="emp-sub-badge is-primary">
+                      Principal: {primarySub.code}
+                    </span>
+                  ) : (
+                    <span className="emp-sub-badge is-muted">Sin subsidiaria</span>
+                  )}
+                  {extraSubIds.length > 0 && (
+                    <span className="emp-sub-badge is-extra">
+                      +{extraSubIds.length}{' '}
+                      {extraSubIds.length === 1 ? 'adicional' : 'adicionales'}
+                    </span>
+                  )}
+                </div>
+              )
+            })()}
             {crmSection === 'Proveedores' && client.clabe && (
               <span className="client-address-snippet mono" style={{ marginTop: 2 }}>
                 <span>{client.bankName || 'Banco'} · {rowEntityFields.bankRoutingShortLabel} {client.clabe}</span>
@@ -10320,6 +10540,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
               departments={departments}
               locations={locations}
               employees={employees}
+              suppliers={supplierRecords}
               warehouses={warehouses}
               purchaseOrders={purchaseOrders}
               requisitions={requisitions}
@@ -10916,31 +11137,255 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                   <label className="form-field"><span>Correo *</span><input type="email" required value={createForm.email} onChange={(event) => setCreateForm({ ...createForm, email: event.target.value })} placeholder={supplierEntityFields.contactEmailPlaceholder} /></label>
                   <label className="form-field"><span>Teléfono</span><input value={createForm.phone} onChange={(event) => setCreateForm({ ...createForm, phone: event.target.value })} placeholder={supplierEntityFields.phonePlaceholder} /></label>
                 </div>
-                <CountryDropdown
-                  countries={countries}
-                  value={createForm.country}
-                  onChange={(code) =>
-                    setCreateForm((prev) => {
-                      const prevDefaultBank =
-                        getEntityCountryFields(prev.country, countryProfile.code).bankSampleBanks[0] || ''
-                      const nextDefaultBank =
-                        getEntityCountryFields(code, countryProfile.code).bankSampleBanks[0] || ''
-                      return {
-                        ...prev,
-                        country: code,
-                        addressCountry: prev.addressCountry === prev.country ? code : prev.addressCountry,
-                        bankName:
-                          !prev.bankName || prev.bankName === prevDefaultBank
-                            ? nextDefaultBank
-                            : prev.bankName,
+                <div className="form-grid">
+                  <CountryDropdown
+                    countries={countries}
+                    value={createForm.country}
+                    onChange={(code) =>
+                      setCreateForm((prev) => {
+                        const prevDefaultBank =
+                          getEntityCountryFields(prev.country, countryProfile.code).bankSampleBanks[0] || ''
+                        const nextDefaultBank =
+                          getEntityCountryFields(code, countryProfile.code).bankSampleBanks[0] || ''
+                        return {
+                          ...prev,
+                          country: code,
+                          addressCountry: prev.addressCountry === prev.country ? code : prev.addressCountry,
+                          bankName:
+                            !prev.bankName || prev.bankName === prevDefaultBank
+                              ? nextDefaultBank
+                              : prev.bankName,
+                        }
+                      })
+                    }
+                    disabled={isSubmittingClient}
+                    placeholder="Seleccionar país"
+                    id="supplier-country"
+                    label="País *"
+                  />
+                  <label className="form-field">
+                    <span>Moneda predeterminada</span>
+                    <select
+                      value={
+                        activeOperatingCurrencies.some((c) => c.code === createForm.currency)
+                          ? createForm.currency
+                          : activeOperatingCurrencies[0]?.code || 'MXN'
                       }
-                    })
-                  }
-                  disabled={isSubmittingClient}
-                  placeholder="Seleccionar país"
-                  id="supplier-country"
-                  label="País *"
-                />
+                      onChange={(e) => setCreateForm({ ...createForm, currency: e.target.value })}
+                    >
+                      {activeOperatingCurrencies.map((cur) => (
+                        <option key={cur.code} value={cur.code}>
+                          {cur.code} · {cur.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+
+                <label className="form-field">
+                  <span>Condiciones de pago predeterminadas</span>
+                  <select
+                    value={createForm.paymentTerms}
+                    onChange={(e) => setCreateForm({ ...createForm, paymentTerms: e.target.value })}
+                  >
+                    <option value="Contado">Contado</option>
+                    <option value="Crédito 15 días">Crédito 15 días</option>
+                    <option value="Crédito 30 días">Crédito 30 días</option>
+                    <option value="Crédito 60 días">Crédito 60 días</option>
+                  </select>
+                </label>
+
+                {subsidiaries.length > 0 && (
+                  <>
+                    <div className="form-section-divider">
+                      Subsidiarias habilitadas (operación multi-entidad)
+                    </div>
+                    <label className="form-field">
+                      <span>Subsidiaria principal</span>
+                      <select
+                        value={createForm.primarySubsidiaryId}
+                        onChange={(e) => {
+                          const nextPrimary = e.target.value
+                          setCreateForm((prev) => {
+                            const nextOverrides = { ...prev.subOverrides }
+                            if (nextPrimary) delete nextOverrides[nextPrimary]
+                            return {
+                              ...prev,
+                              primarySubsidiaryId: nextPrimary,
+                              additionalSubsidiaryIds: prev.additionalSubsidiaryIds.filter(
+                                (id) => id !== nextPrimary
+                              ),
+                              subOverrides: nextOverrides,
+                            }
+                          })
+                        }}
+                      >
+                        <option value="">Sin subsidiaria principal asignada</option>
+                        {subsidiaries.map((sub) => (
+                          <option key={sub.id} value={sub.id}>
+                            {sub.code} · {sub.name} ({sub.country} · {sub.currency})
+                            {sub.isHolding ? ' · Matriz' : ''}
+                            {!sub.active ? ' · Inactiva' : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    {subsidiaries.filter((s) => s.id !== createForm.primarySubsidiaryId).length > 0 && (
+                      <div className="emp-sub-assignments-block">
+                        <div className="emp-roles-selector-header">
+                          <span>Subsidiarias adicionales autorizadas</span>
+                          <div className="emp-roles-selector-meta">
+                            <small className="tabular-nums">
+                              {createForm.additionalSubsidiaryIds.length} adicional(es)
+                            </small>
+                          </div>
+                        </div>
+                        <p className="emp-sub-assignments-hint">
+                          Habilita este proveedor para operar con otras subsidiarias o países sin duplicar su registro maestro.
+                        </p>
+                        <div className="emp-sub-grid">
+                          {subsidiaries
+                            .filter((sub) => sub.id !== createForm.primarySubsidiaryId)
+                            .map((sub) => {
+                              const checked = createForm.additionalSubsidiaryIds.includes(sub.id)
+                              const ov = createForm.subOverrides[sub.id] || {}
+                              return (
+                                <div
+                                  key={sub.id}
+                                  className={`emp-sub-card ${checked ? 'checked' : ''}`}
+                                >
+                                  <label className="emp-sub-card-check">
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      onChange={() => {
+                                        setCreateForm((prev) => {
+                                          const exists = prev.additionalSubsidiaryIds.includes(sub.id)
+                                          const nextIds = exists
+                                            ? prev.additionalSubsidiaryIds.filter((id) => id !== sub.id)
+                                            : [...prev.additionalSubsidiaryIds, sub.id]
+                                          const nextOverrides = { ...prev.subOverrides }
+                                          if (exists) delete nextOverrides[sub.id]
+                                          return {
+                                            ...prev,
+                                            additionalSubsidiaryIds: nextIds,
+                                            subOverrides: nextOverrides,
+                                          }
+                                        })
+                                      }}
+                                    />
+                                    <div className="emp-role-check-copy">
+                                      <strong>
+                                        {sub.code} · {sub.name}
+                                      </strong>
+                                      <small>
+                                        {sub.country} · {sub.currency}
+                                        {!sub.active ? ' · Inactiva' : ''}
+                                      </small>
+                                    </div>
+                                  </label>
+                                  {checked && (
+                                    <div className="sup-sub-override-fields">
+                                      <div className="sup-sub-override-row">
+                                        <select
+                                          className="emp-sub-reason-input"
+                                          value={ov.currency || ''}
+                                          onChange={(e) =>
+                                            setCreateForm((prev) => ({
+                                              ...prev,
+                                              subOverrides: {
+                                                ...prev.subOverrides,
+                                                [sub.id]: {
+                                                  ...prev.subOverrides[sub.id],
+                                                  currency: e.target.value,
+                                                },
+                                              },
+                                            }))
+                                          }
+                                          aria-label={`Moneda específica para ${sub.name}`}
+                                        >
+                                          <option value="">Moneda: heredar ({createForm.currency})</option>
+                                          {activeOperatingCurrencies.map((cur) => (
+                                            <option key={cur.code} value={cur.code}>
+                                              Moneda: {cur.code}
+                                            </option>
+                                          ))}
+                                        </select>
+                                        <select
+                                          className="emp-sub-reason-input"
+                                          value={ov.paymentTerms || ''}
+                                          onChange={(e) =>
+                                            setCreateForm((prev) => ({
+                                              ...prev,
+                                              subOverrides: {
+                                                ...prev.subOverrides,
+                                                [sub.id]: {
+                                                  ...prev.subOverrides[sub.id],
+                                                  paymentTerms: e.target.value,
+                                                },
+                                              },
+                                            }))
+                                          }
+                                          aria-label={`Condiciones de pago para ${sub.name}`}
+                                        >
+                                          <option value="">Pago: heredar ({createForm.paymentTerms})</option>
+                                          <option value="Contado">Contado</option>
+                                          <option value="Crédito 15 días">Crédito 15 días</option>
+                                          <option value="Crédito 30 días">Crédito 30 días</option>
+                                          <option value="Crédito 60 días">Crédito 60 días</option>
+                                        </select>
+                                      </div>
+                                      <input
+                                        type="text"
+                                        className="emp-sub-reason-input mono"
+                                        maxLength={32}
+                                        value={ov.localTaxId || ''}
+                                        onChange={(e) =>
+                                          setCreateForm((prev) => ({
+                                            ...prev,
+                                            subOverrides: {
+                                              ...prev.subOverrides,
+                                              [sub.id]: {
+                                                ...prev.subOverrides[sub.id],
+                                                localTaxId: e.target.value.toUpperCase(),
+                                              },
+                                            },
+                                          }))
+                                        }
+                                        placeholder="ID fiscal local opcional (ej. NIF, RNC, EIN)"
+                                        aria-label={`ID fiscal local en ${sub.name}`}
+                                      />
+                                      <input
+                                        type="text"
+                                        className="emp-sub-reason-input"
+                                        maxLength={200}
+                                        value={ov.notes || ''}
+                                        onChange={(e) =>
+                                          setCreateForm((prev) => ({
+                                            ...prev,
+                                            subOverrides: {
+                                              ...prev.subOverrides,
+                                              [sub.id]: {
+                                                ...prev.subOverrides[sub.id],
+                                                notes: e.target.value,
+                                              },
+                                            },
+                                          }))
+                                        }
+                                        placeholder="Alcance o acuerdo específico (ej. entregas región norte)"
+                                        aria-label={`Notas en ${sub.name}`}
+                                      />
+                                    </div>
+                                  )}
+                                </div>
+                              )
+                            })}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
 
                 <div className="form-section-divider">Direcciones</div>
 
@@ -11412,6 +11857,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
             kind={detailDirectory.kind}
             record={rec}
             installedPacks={ebpPacks}
+            subsidiaries={subsidiaries}
             openBalance={openBalance}
             totalVolume={totalVolume}
             documentsCount={relatedDocs.length}
@@ -11469,6 +11915,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
           kind={editingDirectory.kind}
           record={editingDirectory.record}
           installedPacks={ebpPacks}
+          subsidiaries={subsidiaries}
           onClose={() => setEditingDirectory(null)}
           onDelete={
             canDeleteInSection(

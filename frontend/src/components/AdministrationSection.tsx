@@ -72,6 +72,7 @@ import {
 } from '../data/returns'
 import { ReturnWorkflowsPanel } from './ReturnWorkflowsPanel'
 import { SubsidiaryDetailView } from './SubsidiaryDetailView'
+import type { DirectoryProfile } from './DirectorySheetModal'
 
 export interface SubsidiaryRecord {
   id: string
@@ -132,6 +133,7 @@ interface AdministrationSectionProps {
   departments: DepartmentRecord[]
   locations: PhysicalLocationRecord[]
   employees?: EmployeeRecord[]
+  suppliers?: DirectoryProfile[]
   warehouses?: Warehouse[]
   purchaseOrders?: PurchaseOrder[]
   requisitions?: PurchaseRequisition[]
@@ -275,6 +277,7 @@ export function AdministrationSection({
   departments,
   locations,
   employees = [],
+  suppliers = [],
   warehouses = [],
   purchaseOrders = [],
   requisitions = [],
@@ -1475,6 +1478,7 @@ export function AdministrationSection({
             departments={departments}
             locations={locations}
             employees={employees}
+            suppliers={suppliers}
             warehouses={warehouses}
             purchaseOrders={purchaseOrders}
             requisitions={requisitions}

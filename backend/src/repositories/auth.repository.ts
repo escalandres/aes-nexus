@@ -632,6 +632,17 @@ export class AuthRepository {
           [DEFAULT_ORG_ID, userId, externalId, externalSource, externalSyncedAt]
         )
 
+        await client.query(
+          `
+            INSERT INTO cfg_workspace_settings (organization_id, security_settings)
+            VALUES ($1, jsonb_build_object('_accountOwnerUserId', $2::text))
+            ON CONFLICT (organization_id) DO UPDATE
+              SET security_settings = COALESCE(cfg_workspace_settings.security_settings, '{}'::jsonb) || jsonb_build_object('_accountOwnerUserId', $2::text),
+                  updated_at = NOW()
+          `,
+          [DEFAULT_ORG_ID, userId]
+        )
+
         const u = userRes.rows[0]
         return {
           id: u.id,
@@ -678,6 +689,17 @@ export class AuthRepository {
       updatedAt: now,
     }
     db.users.push(user)
+    const wsIdx = db.workspaceSettings.findIndex((s) => s.organizationId === DEFAULT_ORG_ID && !s.deletedAt)
+    if (wsIdx !== -1) {
+      db.workspaceSettings[wsIdx] = {
+        ...db.workspaceSettings[wsIdx],
+        securitySettings: {
+          ...db.workspaceSettings[wsIdx].securitySettings,
+          _accountOwnerUserId: user.id,
+        },
+        updatedAt: now,
+      }
+    }
     persistDb(db)
     return user
   }
@@ -715,6 +737,7 @@ export class AuthRepository {
       sessionTimeoutMinutes: 480,
       enforceIpAllowlist: false,
       passwordMinLength: 8,
+      _accountOwnerUserId: userId,
       _mfaCredentials: {
         [userId]: {
           encryptedSecret: params.encryptedMfaSecret,
@@ -2288,5 +2311,100 @@ export class AuthRepository {
     }
     persistDb(db)
     await this.revokeAllRefreshTokensForUser(userId)
+  }
+
+  async getAccountGeneralAdminSummary(organizationId: string): Promise<{
+    userId: string | null
+    email: string | null
+    fullName: string | null
+  }> {
+    if (isPostgresEnabled()) {
+      const wsRes = await queryPg<{ owner_id: string | null }>(
+        `
+          SELECT security_settings->>'_accountOwnerUserId' AS owner_id
+          FROM cfg_workspace_settings
+          WHERE organization_id = $1 AND deleted_at IS NULL
+          LIMIT 1
+        `,
+        [organizationId]
+      )
+      const pinnedOwnerId = wsRes.rows[0]?.owner_id?.trim() || null
+      if (pinnedOwnerId) {
+        const pinnedRes = await queryPg<{ id: string; email: string; full_name: string }>(
+          `
+            SELECT u.id, u.email, u.full_name
+            FROM core_users u
+            JOIN core_organization_memberships m ON m.user_id = u.id
+            WHERE m.organization_id = $1
+              AND u.id = $2
+              AND u.deleted_at IS NULL
+              AND u.status = 'active'
+              AND m.deleted_at IS NULL
+              AND m.status = 'active'
+              AND 'Administrador' = ANY(m.role_ids)
+            LIMIT 1
+          `,
+          [organizationId, pinnedOwnerId]
+        )
+        if (pinnedRes.rows[0]) {
+          return {
+            userId: pinnedRes.rows[0].id,
+            email: pinnedRes.rows[0].email,
+            fullName: pinnedRes.rows[0].full_name,
+          }
+        }
+      }
+
+      const fallbackRes = await queryPg<{ id: string; email: string; full_name: string }>(
+        `
+          SELECT u.id, u.email, u.full_name
+          FROM core_users u
+          JOIN core_organization_memberships m ON m.user_id = u.id
+          WHERE m.organization_id = $1
+            AND u.deleted_at IS NULL
+            AND u.status = 'active'
+            AND m.deleted_at IS NULL
+            AND m.status = 'active'
+            AND 'Administrador' = ANY(m.role_ids)
+          ORDER BY COALESCE(m.created_at, u.created_at) ASC, u.id ASC
+          LIMIT 1
+        `,
+        [organizationId]
+      )
+      if (fallbackRes.rows[0]) {
+        return {
+          userId: fallbackRes.rows[0].id,
+          email: fallbackRes.rows[0].email,
+          fullName: fallbackRes.rows[0].full_name,
+        }
+      }
+      return { userId: null, email: null, fullName: null }
+    }
+
+    const db = readDb()
+    const ws = db.workspaceSettings.find((s) => s.organizationId === organizationId && !s.deletedAt)
+    const pinnedOwnerId =
+      ws && typeof ws.securitySettings?._accountOwnerUserId === 'string'
+        ? ws.securitySettings._accountOwnerUserId.trim()
+        : null
+    const orgAdmins = db.users
+      .filter(
+        (u) =>
+          u.status === 'active' &&
+          u.organizationIds.includes(organizationId) &&
+          (u.rolesByOrg[organizationId] || []).includes('Administrador')
+      )
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
+
+    const match =
+      (pinnedOwnerId ? orgAdmins.find((u) => u.id === pinnedOwnerId) : undefined) || orgAdmins[0]
+    return match
+      ? { userId: match.id, email: match.email, fullName: match.fullName }
+      : { userId: null, email: null, fullName: null }
+  }
+
+  async getAccountGeneralAdminUserId(organizationId: string): Promise<string | null> {
+    const summary = await this.getAccountGeneralAdminSummary(organizationId)
+    return summary.userId
   }
 }

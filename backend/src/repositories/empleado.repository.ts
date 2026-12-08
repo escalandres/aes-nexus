@@ -1,5 +1,6 @@
 import crypto from 'node:crypto'
 import type { Employee, EmployeeSubsidiaryAssignment, Prisma } from '@prisma/client'
+import { hasEmployeeSubsidiariesTable } from '../db/postgres.ts'
 import { getPrismaClientReady } from '../db/prisma.ts'
 import {
   paginateArray,
@@ -25,8 +26,53 @@ const SORT_FIELD_MAP: Record<string, keyof Prisma.EmployeeOrderByWithRelationInp
   updatedAt: 'updatedAt',
 }
 
+const SUB_ASSIGNMENTS_META_KEY = '_subsidiaryAssignments'
+const SUB_IDS_META_KEY = '_subsidiaryIds'
+
 type PrismaEmployeeWithSubsidiaries = Employee & {
   subsidiaryAssignments?: EmployeeSubsidiaryAssignment[]
+}
+
+function readJsonSubsidiaryAssignments(bankPackValues: Prisma.JsonValue | null): EmployeeSubsidiaryAssignmentEntity[] {
+  if (!bankPackValues || typeof bankPackValues !== 'object' || Array.isArray(bankPackValues)) {
+    return []
+  }
+  const rawList = (bankPackValues as Record<string, unknown>)[SUB_ASSIGNMENTS_META_KEY]
+  if (!Array.isArray(rawList)) return []
+  return rawList
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .filter((item) => typeof item.subsidiaryId === 'string' && item.subsidiaryId.length > 0)
+    .map((item) => ({
+      subsidiaryId: String(item.subsidiaryId),
+      isPrimary: Boolean(item.isPrimary),
+      assignmentReason:
+        typeof item.assignmentReason === 'string' && item.assignmentReason.trim()
+          ? item.assignmentReason.trim().slice(0, 120)
+          : null,
+    }))
+}
+
+function buildBankPackWithSubsidiaryMetadata(
+  existingJson: Prisma.JsonValue | null | undefined,
+  normalized: {
+    primarySubsidiaryId: string | null
+    additionalSubsidiaryIds: string[]
+    subsidiaryAssignments: EmployeeSubsidiaryAssignmentEntity[]
+  }
+): Prisma.InputJsonValue {
+  const baseObj: Record<string, unknown> =
+    existingJson && typeof existingJson === 'object' && !Array.isArray(existingJson)
+      ? { ...(existingJson as Record<string, unknown>) }
+      : {}
+  const allSubIds = Array.from(
+    new Set([
+      ...(normalized.primarySubsidiaryId ? [normalized.primarySubsidiaryId] : []),
+      ...normalized.additionalSubsidiaryIds,
+    ])
+  )
+  baseObj[SUB_ASSIGNMENTS_META_KEY] = normalized.subsidiaryAssignments
+  baseObj[SUB_IDS_META_KEY] = allSubIds
+  return baseObj as Prisma.InputJsonValue
 }
 
 export function normalizeEmployeeSubsidiaryAssignments(
@@ -96,11 +142,13 @@ export function normalizeEmployeeSubsidiaryAssignments(
 }
 
 function mapPrismaEmployee(row: PrismaEmployeeWithSubsidiaries): EmployeeEntity {
-  const rawRows = (row.subsidiaryAssignments || []).map((a) => ({
+  const pivotRows = (row.subsidiaryAssignments || []).map((a) => ({
     subsidiaryId: a.subsidiaryId,
     isPrimary: Boolean(a.isPrimary),
     assignmentReason: a.assignmentReason ?? null,
   }))
+  const jsonRows = readJsonSubsidiaryAssignments(row.bankPackValues)
+  const rawRows = pivotRows.length > 0 ? [...pivotRows, ...jsonRows] : jsonRows
   const normalized = normalizeEmployeeSubsidiaryAssignments(row.subsidiaryId, undefined, rawRows)
 
   return {
@@ -141,6 +189,7 @@ export class EmpleadoRepository {
   ) {
     const prisma = await getPrismaClientReady()
     if (prisma) {
+      const hasPivotTable = await hasEmployeeSubsidiariesTable()
       const search = query.search.trim()
       const where: Prisma.EmployeeWhereInput = {
         organizationId,
@@ -148,12 +197,24 @@ export class EmpleadoRepository {
         ...(query.externalSource ? { externalSource: query.externalSource.trim().toLowerCase() } : {}),
         ...(query.externalId ? { externalId: query.externalId.trim() } : {}),
         ...(subsidiaryIdFilter
-          ? {
-              OR: [
-                { subsidiaryId: subsidiaryIdFilter },
-                { subsidiaryAssignments: { some: { subsidiaryId: subsidiaryIdFilter } } },
-              ],
-            }
+          ? hasPivotTable
+            ? {
+                OR: [
+                  { subsidiaryId: subsidiaryIdFilter },
+                  { subsidiaryAssignments: { some: { subsidiaryId: subsidiaryIdFilter } } },
+                ],
+              }
+            : {
+                OR: [
+                  { subsidiaryId: subsidiaryIdFilter },
+                  {
+                    bankPackValues: {
+                      path: [SUB_IDS_META_KEY],
+                      array_contains: [subsidiaryIdFilter],
+                    },
+                  },
+                ],
+              }
           : {}),
         ...(search
           ? {
@@ -179,17 +240,24 @@ export class EmpleadoRepository {
       const sortField = SORT_FIELD_MAP[query.sortBy] || 'updatedAt'
       const sortDir: Prisma.SortOrder = query.sortDir === 'asc' ? 'asc' : 'desc'
 
-      const rows = await prisma.employee.findMany({
-        where,
-        include: {
-          subsidiaryAssignments: {
-            orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
-          },
-        },
-        orderBy: [{ [sortField]: sortDir }, { id: 'desc' }],
-        skip,
-        take: query.pageSize,
-      })
+      const rows = hasPivotTable
+        ? await prisma.employee.findMany({
+            where,
+            include: {
+              subsidiaryAssignments: {
+                orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
+              },
+            },
+            orderBy: [{ [sortField]: sortDir }, { id: 'desc' }],
+            skip,
+            take: query.pageSize,
+          })
+        : await prisma.employee.findMany({
+            where,
+            orderBy: [{ [sortField]: sortDir }, { id: 'desc' }],
+            skip,
+            take: query.pageSize,
+          })
 
       return {
         data: rows.map(mapPrismaEmployee),
@@ -239,14 +307,19 @@ export class EmpleadoRepository {
   async findById(organizationId: string, id: string): Promise<EmployeeEntity | undefined> {
     const prisma = await getPrismaClientReady()
     if (prisma) {
-      const row = await prisma.employee.findFirst({
-        where: { id, organizationId, deletedAt: null },
-        include: {
-          subsidiaryAssignments: {
-            orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
-          },
-        },
-      })
+      const hasPivotTable = await hasEmployeeSubsidiariesTable()
+      const row = hasPivotTable
+        ? await prisma.employee.findFirst({
+            where: { id, organizationId, deletedAt: null },
+            include: {
+              subsidiaryAssignments: {
+                orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
+              },
+            },
+          })
+        : await prisma.employee.findFirst({
+            where: { id, organizationId, deletedAt: null },
+          })
       return row ? mapPrismaEmployee(row) : undefined
     }
 
@@ -272,18 +345,27 @@ export class EmpleadoRepository {
     const normCode = employeeCode.trim()
     const prisma = await getPrismaClientReady()
     if (prisma) {
-      const row = await prisma.employee.findFirst({
-        where: {
-          organizationId,
-          employeeCode: { equals: normCode, mode: 'insensitive' },
-          deletedAt: null,
-        },
-        include: {
-          subsidiaryAssignments: {
-            orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
-          },
-        },
-      })
+      const hasPivotTable = await hasEmployeeSubsidiariesTable()
+      const row = hasPivotTable
+        ? await prisma.employee.findFirst({
+            where: {
+              organizationId,
+              employeeCode: { equals: normCode, mode: 'insensitive' },
+              deletedAt: null,
+            },
+            include: {
+              subsidiaryAssignments: {
+                orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
+              },
+            },
+          })
+        : await prisma.employee.findFirst({
+            where: {
+              organizationId,
+              employeeCode: { equals: normCode, mode: 'insensitive' },
+              deletedAt: null,
+            },
+          })
       return row ? mapPrismaEmployee(row) : undefined
     }
 
@@ -305,19 +387,29 @@ export class EmpleadoRepository {
     const extId = externalId.trim()
     const prisma = await getPrismaClientReady()
     if (prisma) {
-      const row = await prisma.employee.findFirst({
-        where: {
-          organizationId,
-          externalSource: src,
-          externalId: extId,
-          deletedAt: null,
-        },
-        include: {
-          subsidiaryAssignments: {
-            orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
-          },
-        },
-      })
+      const hasPivotTable = await hasEmployeeSubsidiariesTable()
+      const row = hasPivotTable
+        ? await prisma.employee.findFirst({
+            where: {
+              organizationId,
+              externalSource: src,
+              externalId: extId,
+              deletedAt: null,
+            },
+            include: {
+              subsidiaryAssignments: {
+                orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
+              },
+            },
+          })
+        : await prisma.employee.findFirst({
+            where: {
+              organizationId,
+              externalSource: src,
+              externalId: extId,
+              deletedAt: null,
+            },
+          })
       return row ? mapPrismaEmployee(row) : undefined
     }
 
@@ -343,6 +435,7 @@ export class EmpleadoRepository {
 
     const prisma = await getPrismaClientReady()
     if (prisma) {
+      const hasPivotTable = await hasEmployeeSubsidiariesTable()
       const created = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
         const record = await tx.employee.create({
           data: {
@@ -362,13 +455,14 @@ export class EmpleadoRepository {
             rfc: input.rfc,
             curp: input.curp,
             nss: input.nss,
+            bankPackValues: buildBankPackWithSubsidiaryMetadata(null, normalized),
             externalId: input.externalId ?? null,
             externalSource: input.externalSource ?? null,
             externalSyncedAt: input.externalSyncedAt ? new Date(input.externalSyncedAt) : null,
           },
         })
 
-        if (normalized.subsidiaryAssignments.length > 0) {
+        if (hasPivotTable && normalized.subsidiaryAssignments.length > 0) {
           await tx.employeeSubsidiaryAssignment.createMany({
             data: normalized.subsidiaryAssignments.map((item) => ({
               organizationId,
@@ -402,14 +496,16 @@ export class EmpleadoRepository {
           })
         }
 
-        return tx.employee.findFirstOrThrow({
-          where: { id: record.id },
-          include: {
-            subsidiaryAssignments: {
-              orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
-            },
-          },
-        })
+        return hasPivotTable
+          ? tx.employee.findFirstOrThrow({
+              where: { id: record.id },
+              include: {
+                subsidiaryAssignments: {
+                  orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
+                },
+              },
+            })
+          : record
       })
 
       return mapPrismaEmployee(created)
@@ -445,22 +541,31 @@ export class EmpleadoRepository {
 
     const prisma = await getPrismaClientReady()
     if (prisma) {
-      const existing = await prisma.employee.findFirst({
-        where: { id, organizationId, deletedAt: null },
-        include: {
-          subsidiaryAssignments: {
-            orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
-          },
-        },
-      })
+      const hasPivotTable = await hasEmployeeSubsidiariesTable()
+      const existing: PrismaEmployeeWithSubsidiaries | null = hasPivotTable
+        ? await prisma.employee.findFirst({
+            where: { id, organizationId, deletedAt: null },
+            include: {
+              subsidiaryAssignments: {
+                orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
+              },
+            },
+          })
+        : await prisma.employee.findFirst({
+            where: { id, organizationId, deletedAt: null },
+          })
       if (!existing) return undefined
 
-      const existingAssignments: EmployeeSubsidiaryAssignmentEntity[] =
-        existing.subsidiaryAssignments.map((a) => ({
+      const pivotExisting: EmployeeSubsidiaryAssignmentEntity[] =
+        (existing.subsidiaryAssignments || []).map((a) => ({
           subsidiaryId: a.subsidiaryId,
           isPrimary: a.isPrimary,
           assignmentReason: a.assignmentReason ?? null,
         }))
+      const existingAssignments =
+        pivotExisting.length > 0
+          ? pivotExisting
+          : readJsonSubsidiaryAssignments(existing.bankPackValues)
 
       const normalized = hasSubsidiaryPatch
         ? normalizeEmployeeSubsidiaryAssignments(
@@ -495,7 +600,15 @@ export class EmpleadoRepository {
             ...(patch.position !== undefined ? { position: patch.position } : {}),
             ...(patch.departmentId !== undefined ? { departmentId: patch.departmentId } : {}),
             ...(patch.locationId !== undefined ? { locationId: patch.locationId } : {}),
-            ...(normalized ? { subsidiaryId: normalized.primarySubsidiaryId } : {}),
+            ...(normalized
+              ? {
+                  subsidiaryId: normalized.primarySubsidiaryId,
+                  bankPackValues: buildBankPackWithSubsidiaryMetadata(
+                    existing.bankPackValues,
+                    normalized
+                  ),
+                }
+              : {}),
             ...(patch.status !== undefined ? { status: patch.status } : {}),
             ...(patch.contractType !== undefined ? { contractType: patch.contractType } : {}),
             ...(patch.paymentFrequency !== undefined ? { paymentFrequency: patch.paymentFrequency } : {}),
@@ -509,7 +622,7 @@ export class EmpleadoRepository {
           },
         })
 
-        if (normalized) {
+        if (hasPivotTable && normalized) {
           await tx.employeeSubsidiaryAssignment.deleteMany({
             where: { employeeId: id, organizationId },
           })
@@ -548,14 +661,16 @@ export class EmpleadoRepository {
           })
         }
 
-        return tx.employee.findFirstOrThrow({
-          where: { id: record.id },
-          include: {
-            subsidiaryAssignments: {
-              orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
-            },
-          },
-        })
+        return hasPivotTable
+          ? tx.employee.findFirstOrThrow({
+              where: { id: record.id },
+              include: {
+                subsidiaryAssignments: {
+                  orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
+                },
+              },
+            })
+          : record
       })
 
       return mapPrismaEmployee(updated)

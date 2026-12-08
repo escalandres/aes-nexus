@@ -1637,6 +1637,7 @@ export class AuthService {
         name: ctx.actorName,
         activeOrganizationId: ctx.organizationId,
         activeRoleIds: ctx.roleIds,
+        isAccountGeneralAdmin: false,
       }
     }
 
@@ -1645,9 +1646,10 @@ export class AuthService {
       throw new AppError(401, 'UNAUTHORIZED', 'Usuario no encontrado.')
     }
     const orgs = await this.authRepo.listOrganizationsForUser(user)
-    const [roles, setupMap] = await Promise.all([
+    const [roles, setupMap, generalAdminId] = await Promise.all([
       this.authRepo.listRolesForUserInOrg(user.id, ctx.organizationId),
       this.authRepo.getOrganizationsSetupMap(orgs.map((o) => o.id)),
+      this.authRepo.getAccountGeneralAdminUserId(ctx.organizationId),
     ])
 
     const effectiveSectionPermissions: RoleSectionPermissions = {}
@@ -1669,6 +1671,11 @@ export class AuthService {
       name: user.fullName,
       avatarInitials: user.avatarInitials,
       mfaEnrolled: Boolean(user.mfaEnrolled),
+      isAccountGeneralAdmin: Boolean(
+        generalAdminId &&
+          user.id === generalAdminId &&
+          (ctx.roleIds || []).includes('Administrador')
+      ),
       externalId: user.externalId,
       externalSource: user.externalSource,
       externalSyncedAt: user.externalSyncedAt,

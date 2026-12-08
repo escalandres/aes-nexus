@@ -1977,9 +1977,239 @@ h1, h2, p { margin-top: 0; }
   color: #95a7b8;
 }
 @media (max-width: 600px) {
-  .emp-roles-selector-grid {
+  .emp-roles-selector-grid,
+  .emp-sub-grid {
     grid-template-columns: 1fr;
   }
+}
+
+/* Employee Multi-Subsidiary Badges, Modal Assignment Cards & Detail Rows */
+.emp-sub-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.emp-sub-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  border-radius: 5px;
+  font-size: 8.5px;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: 0.01em;
+}
+
+.emp-sub-badge.is-primary {
+  background: #e6f4ee;
+  color: #156245;
+  border: 1px solid #c5e3d5;
+}
+
+.emp-sub-badge.is-extra {
+  background: #eef3fb;
+  color: #24528a;
+  border: 1px solid #d1dff4;
+}
+
+.emp-sub-badge.is-muted {
+  background: #f1f4f2;
+  color: #6b7a71;
+  border: 1px solid #dfe5e1;
+}
+
+.emp-sub-assignments-block {
+  margin-top: 4px;
+  padding: 10px 12px;
+  border: 1px solid #dfe5dc;
+  border-radius: 10px;
+  background: #f8faf8;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.emp-sub-assignments-hint {
+  margin: 0;
+  font-size: 9px;
+  line-height: 1.4;
+  color: #63736a;
+}
+
+.emp-sub-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.emp-sub-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid #dfe5dc;
+  border-radius: 8px;
+  background: #ffffff;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.emp-sub-card.checked {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 6%, #ffffff);
+}
+
+.emp-sub-card-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.emp-sub-card-check input[type="checkbox"] {
+  margin-top: 2px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.emp-sub-reason-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid #d5ddd6;
+  background: #ffffff;
+  font-size: 9px;
+  font-family: inherit;
+  color: #223029;
+}
+
+.emp-sub-reason-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.emp-sheet-sub-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.emp-sheet-sub-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid #e6ece4;
+  background: #f9fbf9;
+}
+
+.emp-sheet-sub-row.is-primary {
+  border-color: #cde3d7;
+  background: #f3faf6;
+}
+
+.emp-sheet-sub-row > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.emp-sheet-sub-row strong {
+  font-size: 9.5px;
+  color: #223029;
+}
+
+.emp-sheet-sub-row span {
+  font-size: 8.5px;
+  color: #63736a;
+}
+
+.emp-sheet-sub-badge {
+  flex-shrink: 0;
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-size: 8.5px;
+  font-weight: 700;
+}
+
+.emp-sheet-sub-badge.is-primary {
+  background: #156245;
+  color: #ffffff;
+}
+
+.emp-sheet-sub-badge.is-extra {
+  background: #e6eefb;
+  color: #24528a;
+}
+
+.app-frame[data-theme="dark"] .emp-sub-assignments-block {
+  background: #141e2b;
+  border-color: #27374b;
+}
+
+.app-frame[data-theme="dark"] .emp-sub-assignments-hint,
+.app-frame[data-theme="dark"] .emp-sheet-sub-row span {
+  color: #95a7b8;
+}
+
+.app-frame[data-theme="dark"] .emp-sub-card,
+.app-frame[data-theme="dark"] .emp-sheet-sub-row {
+  background: #172230;
+  border-color: #293a4e;
+}
+
+.app-frame[data-theme="dark"] .emp-sub-card.checked,
+.app-frame[data-theme="dark"] .emp-sheet-sub-row.is-primary {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, #172230);
+}
+
+.app-frame[data-theme="dark"] .emp-sub-reason-input {
+  background: #0f1722;
+  border-color: #31445b;
+  color: #e4ece7;
+}
+
+.app-frame[data-theme="dark"] .emp-sheet-sub-row strong {
+  color: #e4ece7;
+}
+
+.app-frame[data-theme="dark"] .emp-sub-badge.is-primary {
+  background: rgba(25, 135, 84, 0.22);
+  color: #8ce0b7;
+  border-color: rgba(140, 224, 183, 0.28);
+}
+
+.app-frame[data-theme="dark"] .emp-sub-badge.is-extra,
+.app-frame[data-theme="dark"] .emp-sheet-sub-badge.is-extra {
+  background: rgba(59, 130, 246, 0.2);
+  color: #9dc3fb;
+  border-color: rgba(157, 195, 251, 0.28);
+}
+
+.app-frame[data-theme="dark"] .emp-sub-badge.is-muted {
+  background: #1d2734;
+  color: #95a7b8;
+  border-color: #2c3c4f;
+}
+
+.sup-sub-override-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.sup-sub-override-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
 }
 
 /* Employee System Access Gate + Tooltip + Conditional Roles Container */
@@ -2476,6 +2706,10 @@ h1, h2, p { margin-top: 0; }
 .payroll-totals-strip small { font-size: 8.5px; color: #6e7d74; text-transform: uppercase; letter-spacing: .03em; }
 .payroll-totals-strip strong { font-family: 'Manrope', sans-serif; font-size: 12.5px; color: #29382f; }
 .payroll-grand-net { font-size: 15px !important; color: var(--accent-strong) !important; }
+.payroll-sub-pill { display: inline-flex; align-items: center; gap: 4px; width: fit-content; margin-top: 2px; padding: 2px 6px; border-radius: 5px; font-size: 8.5px; font-weight: 600; background: #eef3ef; color: #36564c; border: 1px solid #d9e4dc; }
+.payroll-sub-note { font-size: 8px; color: #6f7f75; line-height: 1.35; }
+.payroll-sub-note strong { font-weight: 700; color: #314b41; }
+.payroll-rule-banner { display: flex; align-items: center; gap: 7px; margin: 0 0 8px; padding: 7px 10px; border-radius: 6px; background: #f2f7f3; border: 1px solid #dce6de; font-size: 9.5px; color: #324a40; }
 
 .app-frame[data-theme="dark"] .payroll-folio-cell strong,
 .app-frame[data-theme="dark"] .payroll-net-total strong,
@@ -2485,6 +2719,10 @@ h1, h2, p { margin-top: 0; }
 .app-frame[data-theme="dark"] .payroll-mini-num-input { background: #232b38; border-color: #3a485c; color: #e8ede9; }
 .app-frame[data-theme="dark"] .payroll-totals-strip { background: #1c2430; border-color: #354252; }
 .app-frame[data-theme="dark"] .payroll-totals-strip small { color: #95a7b8; }
+.app-frame[data-theme="dark"] .payroll-sub-pill { background: #23303d; color: #a7d5c8; border-color: #344658; }
+.app-frame[data-theme="dark"] .payroll-sub-note { color: #97a7b7; }
+.app-frame[data-theme="dark"] .payroll-sub-note strong { color: #d6e4e0; }
+.app-frame[data-theme="dark"] .payroll-rule-banner { background: #1c2632; border-color: #314254; color: #c7d6e2; }
 
 @media (max-width: 900px) {
   .form-grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -16057,6 +16295,11 @@ h1, h2, p { margin-top: 0; }
   gap: 14px;
 }
 
+.reports-heading {
+  margin-bottom: 6px;
+  flex-wrap: wrap;
+}
+
 .finance-header {
   display: flex;
   align-items: flex-start;
@@ -18217,7 +18460,7 @@ h1, h2, p { margin-top: 0; }
 }
 .sub-ops-kpi-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 .sub-ops-kpi-cell {
   border: 0;
