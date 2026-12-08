@@ -7,12 +7,8 @@ import {
   Target, Users, WalletCards, Warehouse as WarehouseIcon, ShieldCheck, X,
   Check, MapPin, AlertTriangle, SlidersHorizontal, CheckCircle2, Package,
   LockKeyhole, ShieldAlert, UserCheck, CheckCheck, Truck, Receipt, FileText, RotateCcw,
-  LogIn, LogOut, BarChart3, BadgeCheck, Trash2, Globe,
+  LogIn, LogOut, BarChart3, BadgeCheck, Trash2,
 } from 'lucide-react'
-import {
-  DISPLAY_CURRENCY_OPTIONS,
-  getRateSummaryLabel,
-} from './services/currencyService'
 import {
   activities,
   CRM_TODAY_ISO,
@@ -23,18 +19,30 @@ import {
 import { CrmActivitiesSection } from './components/CrmActivitiesSection'
 import { ExecutiveDashboard } from './components/ExecutiveDashboard'
 import { createClientApi, type ClientAddress } from './services/clientService'
+import { apiRequest } from './services/apiClient'
 import {
-  clearInMemoryAuthSession,
   getInMemoryAuthSession,
+  isSessionOnboardingPending,
+  logoutFromServer,
+  refreshAuthSession,
   setInMemoryAuthSession,
+  subscribeAuthSession,
   type AuthSession,
 } from './services/authService'
+import { AccountSetupWizard } from './components/AccountSetupWizard'
+import { BackendRequestLoader } from './components/BackendRequestLoader'
+import { ModulePageSkeleton } from './components/DbSkeletons'
 import { LoginView } from './components/LoginView'
 import CountryDropdown, { countries, findCountry } from './components/CountryDropdown'
 import { CountryFlag } from './components/CountryFlag'
 import { ToastProvider, useToast } from './components/Toast'
 import { I18nProvider, useI18n } from './i18n/I18nContext'
+import { normalizeLocale } from './i18n/types'
 import type { TranslationKey } from './i18n/translations'
+import {
+  saveStoredCurrenciesConfig,
+  type WorkspaceCurrenciesSettings,
+} from './services/currencyService'
 import { getEntityCountryFields } from './data/countryLocalization'
 import { SettingsSection } from './components/SettingsSection'
 import { RoleSessionSelectorModal } from './components/RoleSessionSelectorModal'
@@ -281,6 +289,7 @@ import {
   updateReturnWorkflowsApi,
   updateSupplierReturnDetailsApi,
   updateVendorRecordApi,
+  type SupplierSubsidiaryAssignment,
 } from './services/erpApiService'
 import {
   initialBankAccounts,
@@ -357,12 +366,16 @@ type DirectoryRecord = {
   color: string
   rfc?: string
   entityType?: 'company' | 'individual'
-  currency?: 'MXN' | 'USD'
+  currency?: string
   paymentTerms?: string
   city?: string
   state?: string
   country?: string
   notes?: string
+  subsidiaryId?: string
+  subsidiaryName?: string
+  additionalSubsidiaryIds?: string[]
+  subsidiaryAssignments?: SupplierSubsidiaryAssignment[]
   addresses?: ClientAddress[]
   bankName?: string
   clabe?: string
@@ -393,6 +406,15 @@ const suppliers: DirectoryRecord[] = [
     color: 'blue',
     rfc: 'ACO170812K90',
     currency: 'MXN',
+    paymentTerms: 'Crédito 30 días',
+    subsidiaryId: 'sub_1',
+    subsidiaryName: 'AES Nexus México (Matriz)',
+    additionalSubsidiaryIds: ['sub_2', 'sub_3'],
+    subsidiaryAssignments: [
+      { subsidiaryId: 'sub_1', isPrimary: true },
+      { subsidiaryId: 'sub_2', isPrimary: false, paymentTerms: 'Crédito 15 días', notes: 'Entregas directas planta Monterrey' },
+      { subsidiaryId: 'sub_3', isPrimary: false, notes: 'Cobertura centro de distribución Guadalajara' },
+    ],
     bankName: 'BBVA México',
     clabe: makeValidClabe('01218000512098761'),
     accountNumber: '0512098761',
@@ -440,6 +462,14 @@ const suppliers: DirectoryRecord[] = [
     color: 'sage',
     rfc: 'CIN190305AB4',
     currency: 'MXN',
+    paymentTerms: 'Crédito 15 días',
+    subsidiaryId: 'sub_2',
+    subsidiaryName: 'AES Nexus Norte Operaciones',
+    additionalSubsidiaryIds: ['sub_1'],
+    subsidiaryAssignments: [
+      { subsidiaryId: 'sub_2', isPrimary: true },
+      { subsidiaryId: 'sub_1', isPrimary: false, notes: 'Suministro corporativo CDMX' },
+    ],
     bankName: 'Banorte',
     clabe: makeValidClabe('07258000334455112'),
     accountNumber: '0334455112',
@@ -473,8 +503,35 @@ const suppliers: DirectoryRecord[] = [
     ],
     country: 'MX',
   },
-  { supplierCode: 'PRV-003', name: 'Logística del Valle', company: 'Logística del Valle', email: 'operaciones@logisticavalle.mx', phone: '33 3810 9920', status: 'Prospecto', lastActivity: '30 oct', initials: 'LV', color: 'lilac', rfc: 'LVA200918RT2', currency: 'MXN', bankName: 'Santander', clabe: makeValidClabe('01432000991122334'), accountNumber: '9911223340', defaultReference: '3091122', bankPackValues: { pack_banorte_bem_pagos: { operationCode: '04', destBankCode: '014' } }, country: 'MX' },
-  { supplierCode: 'PRV-004', name: 'Servicios Nube', company: 'Nube Digital', email: 'soporte@nubedigital.mx', phone: '55 7284 1176', status: 'Activo', lastActivity: '25 oct', initials: 'SN', color: 'peach', rfc: 'NDI181122M88', currency: 'MXN', bankName: 'HSBC', clabe: makeValidClabe('02118000665544332'), accountNumber: '6655443320', defaultReference: '4066554', bankPackValues: { pack_banorte_bem_pagos: { operationCode: '04', destBankCode: '021' } }, country: 'MX' },
+  { supplierCode: 'PRV-003', name: 'Logística del Valle', company: 'Logística del Valle', email: 'operaciones@logisticavalle.mx', phone: '33 3810 9920', status: 'Prospecto', lastActivity: '30 oct', initials: 'LV', color: 'lilac', rfc: 'LVA200918RT2', currency: 'MXN', paymentTerms: 'Contado', subsidiaryId: 'sub_3', subsidiaryName: 'AES Nexus Occidente Comercial', subsidiaryAssignments: [{ subsidiaryId: 'sub_3', isPrimary: true }], bankName: 'Santander', clabe: makeValidClabe('01432000991122334'), accountNumber: '9911223340', defaultReference: '3091122', bankPackValues: { pack_banorte_bem_pagos: { operationCode: '04', destBankCode: '014' } }, country: 'MX' },
+  {
+    supplierCode: 'PRV-004',
+    name: 'Servicios Nube',
+    company: 'Nube Digital',
+    email: 'soporte@nubedigital.mx',
+    phone: '55 7284 1176',
+    status: 'Activo',
+    lastActivity: '25 oct',
+    initials: 'SN',
+    color: 'peach',
+    rfc: 'NDI181122M88',
+    currency: 'MXN',
+    paymentTerms: 'Crédito 30 días',
+    subsidiaryId: 'sub_1',
+    subsidiaryName: 'AES Nexus México (Matriz)',
+    additionalSubsidiaryIds: ['sub_2', 'sub_3'],
+    subsidiaryAssignments: [
+      { subsidiaryId: 'sub_1', isPrimary: true },
+      { subsidiaryId: 'sub_2', isPrimary: false, currency: 'USD', notes: 'Facturación cloud infraestructura Norte' },
+      { subsidiaryId: 'sub_3', isPrimary: false, notes: 'Licenciamiento comercial Occidente' },
+    ],
+    bankName: 'HSBC',
+    clabe: makeValidClabe('02118000665544332'),
+    accountNumber: '6655443320',
+    defaultReference: '4066554',
+    bankPackValues: { pack_banorte_bem_pagos: { operationCode: '04', destBankCode: '021' } },
+    country: 'MX',
+  },
 ]
 
 const initialSubsidiaries: SubsidiaryRecord[] = [
@@ -890,7 +947,14 @@ interface AppContentProps {
 
 function AppContent({ authSession, onLogout }: AppContentProps) {
   const toast = useToast()
-  const { t, countryProfile, reportingCurrency, setReportingCurrencyCode } = useI18n()
+  const {
+    t,
+    countryProfile,
+    reportingCurrency,
+    activeOperatingCurrencies,
+    updateGeneralLocalization,
+    updateRegional,
+  } = useI18n()
   const activeCurrency = reportingCurrency || countryProfile.defaultCurrency
   const standardVatPct = countryProfile.vat.standardRatePct
   const standardVatRate = standardVatPct / 100
@@ -905,6 +969,9 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
   const [adminSection, setAdminSection] = useState<AdminSectionTab>(() => adminSectionFromPath(window.location.pathname))
   const [selectedSubsidiaryId, setSelectedSubsidiaryId] = useState<string | null>(() =>
     subsidiaryIdFromPath(window.location.pathname)
+  )
+  const [isHydratingWorkspace, setIsHydratingWorkspace] = useState<boolean>(() =>
+    Boolean(authSession.token)
   )
   const skipDataPersistRef = useRef(false)
   const [quotes, setQuotes] = useState<Quote[]>(() =>
@@ -1705,21 +1772,19 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
 
     if (activeSessionId === 'auth:current') {
       const assignedRoles = authSession.activeRoleIds.filter((id) => validRoleIds.has(id))
-      const resolvedRoles: RoleKey[] =
-        assignedRoles.length > 0 ? assignedRoles : ['Administrador']
+      const primaryRole: RoleKey =
+        assignedRoles[0] || roleDefinitions[0]?.id || 'Administrador'
       return {
         key: `auth:${authSession.user.id}`,
         kind: 'user' as const,
         baseUserId: authSession.user.id,
-        activeRoleId: (resolvedRoles.length === 1 ? resolvedRoles[0] : 'COMBINED') as
-          | RoleKey
-          | 'COMBINED',
+        activeRoleId: primaryRole,
         name: authSession.user.fullName,
         initials: authSession.user.avatarInitials,
-        roles: resolvedRoles,
+        roles: [primaryRole],
         isActive: true,
         statusLabel: 'Activo',
-        subtitle: resolvedRoles.map(getRoleDisplayName).join(', '),
+        subtitle: getRoleDisplayName(primaryRole),
       }
     }
 
@@ -1741,7 +1806,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
         key: `userrole:${user.id}:${resolvedRoleId}`,
         kind: 'userrole' as const,
         baseUserId: user.id,
-        activeRoleId: resolvedRoleId as RoleKey | 'COMBINED',
+        activeRoleId: resolvedRoleId,
         name: user.name,
         initials: user.avatarInitials,
         roles: [resolvedRoleId],
@@ -1762,7 +1827,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
         key: `role:${resolvedRoleId}`,
         kind: 'role' as const,
         baseUserId: fallbackUser?.id || 'usr_1',
-        activeRoleId: resolvedRoleId as RoleKey | 'COMBINED',
+        activeRoleId: resolvedRoleId,
         name: roleTitle,
         initials: roleTitle.slice(0, 2).toUpperCase(),
         roles: [resolvedRoleId],
@@ -1778,23 +1843,26 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
       if (emp) {
         const isSysUser = isEmployeeSystemUser(emp, validRoleIds)
         const empRoles = isSysUser ? (emp.roles || []).filter((id) => validRoleIds.has(id)) : []
+        const primaryEmpRole = empRoles[0]
         const isActive = isSysUser && emp.status !== 'Inactivo'
         const fallbackUser = workspaceUsers.find((u) => u.status === 'active') || workspaceUsers[0]
         return {
           key: `emp:${emp.id}`,
           kind: 'employee' as const,
           baseUserId: fallbackUser?.id || 'usr_1',
-          activeRoleId: (empRoles.length === 1 ? empRoles[0] : 'COMBINED') as RoleKey | 'COMBINED',
+          activeRoleId: primaryEmpRole || roleDefinitions[0]?.id || 'Administrador',
           name: emp.fullName,
           initials: emp.initials,
-          roles: empRoles,
+          roles: primaryEmpRole ? [primaryEmpRole] : [],
           isActive,
           statusLabel: !isSysUser ? 'Sin acceso' : emp.status,
           subtitle: !isSysUser
             ? 'Solo empleado (sin acceso)'
             : emp.status === 'Inactivo'
             ? 'Inactivo'
-            : empRoles.map(getRoleDisplayName).join(', '),
+            : primaryEmpRole
+            ? getRoleDisplayName(primaryEmpRole)
+            : 'Sin rol asignado',
         }
       }
     }
@@ -1802,20 +1870,20 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
     const userId = activeSessionId.startsWith('user:') ? activeSessionId.slice(5) : activeSessionId
     const user = workspaceUsers.find((u) => u.id === userId) || workspaceUsers[0]
     const userRoles = getWorkspaceUserRoleIds(user, validRoleIds)
+    const primaryUserRole = userRoles[0]
     const isActive = user.status === 'active'
-    const rolesText =
-      userRoles.length > 0 ? userRoles.map(getRoleDisplayName).join(', ') : 'Sin rol asignado'
+    const roleText = primaryUserRole ? getRoleDisplayName(primaryUserRole) : 'Sin rol asignado'
     return {
       key: `user:${user.id}`,
       kind: 'user' as const,
       baseUserId: user.id,
-      activeRoleId: (userRoles.length === 1 ? userRoles[0] : 'COMBINED') as RoleKey | 'COMBINED',
+      activeRoleId: primaryUserRole || roleDefinitions[0]?.id || 'Administrador',
       name: user.name,
       initials: user.avatarInitials,
-      roles: userRoles,
+      roles: primaryUserRole ? [primaryUserRole] : [],
       isActive,
       statusLabel: isActive ? 'Activo' : 'Suspendido',
-      subtitle: !isActive ? 'Suspendido' : rolesText,
+      subtitle: !isActive ? 'Suspendido' : roleText,
     }
   }, [activeSessionId, employees, workspaceUsers, roleDefinitions, authSession])
 
@@ -1900,7 +1968,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
   }
 
   const handleSwitchActiveRole = (
-    roleSelection: RoleKey | 'COMBINED',
+    roleSelection: RoleKey,
     overrideUserId?: string
   ) => {
     const candidateUser =
@@ -1914,25 +1982,9 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
 
     if (!targetUser) return
 
-    const validRoleIds = new Set(roleDefinitions.map((r) => r.id))
-    const assignedRoles = getWorkspaceUserRoleIds(targetUser, validRoleIds)
-
-    let nextSessionKey: string
-    let nextRoles: RoleKey[]
-    let nextSubtitle: string
-
-    if (roleSelection === 'COMBINED') {
-      nextSessionKey = `user:${targetUser.id}`
-      nextRoles = assignedRoles
-      nextSubtitle =
-        assignedRoles.length > 0
-          ? assignedRoles.map(getRoleDisplayName).join(', ')
-          : 'Sin rol asignado'
-    } else {
-      nextSessionKey = `userrole:${targetUser.id}:${roleSelection}`
-      nextRoles = [roleSelection]
-      nextSubtitle = getRoleDisplayName(roleSelection)
-    }
+    const nextSessionKey = `userrole:${targetUser.id}:${roleSelection}`
+    const nextRoles: RoleKey[] = [roleSelection]
+    const nextSubtitle = getRoleDisplayName(roleSelection)
 
     handleSelectSessionProfile(nextSessionKey, targetUser.name, nextSubtitle)
     setRoleLoginDialogMode(null)
@@ -2057,12 +2109,13 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
     const today = new Date()
     const months = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic']
     const dateStr = `${String(today.getDate()).padStart(2, '0')} ${months[today.getMonth()]} ${today.getFullYear()}`
+    const subTag = run.subsidiaryName ? ` · ${run.subsidiaryName}` : ''
     handleAddTransaction({
       id: `txn_${Date.now()}`,
       folio: `TXN-2026-${String(transactions.length + 1).padStart(3, '0')}`,
       date: dateStr,
       type: 'Gasto operativo',
-      entityName: `Nómina ${run.periodLabel}`,
+      entityName: `Nómina ${run.periodLabel}${subTag}`,
       reference: refLabel || run.folio,
       amount: -run.totalNet,
       method: countryProfile.bank.defaultTransferMethod,
@@ -2073,7 +2126,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
       folio: `GAS-2026-${String(expenses.length + 1).padStart(3, '0')}`,
       date: dateStr,
       category: 'Nómina y honorarios',
-      description: `Dispersión de nómina ${run.folio} (${run.periodLabel}) · ${run.employeesCount} empleados`,
+      description: `Dispersión de nómina ${run.folio} (${run.periodLabel}${subTag}) · ${run.employeesCount} empleados`,
       beneficiary: 'Plantilla de empleados',
       amount: run.totalGross + run.totalBonuses,
       tax: 0,
@@ -2108,7 +2161,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
           paidAmount: 0,
           balance: taxRetentionTotal,
           status: 'Pendiente',
-          currency: activeCurrency === 'USD' ? 'USD' : 'MXN',
+          currency: activeCurrency || 'MXN',
           paymentMethod: countryProfile.fiscalDoc.taxAuthorityPaymentMethod,
         },
         ...prev,
@@ -2286,6 +2339,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
     const empMap = new Map(employees.map((e) => [e.id, e]))
     const candidates: EbpWizardCandidateLine[] = run.receipts.map((rec) => {
       const emp = empMap.get(rec.employeeId)
+      const primarySubLabel = rec.primarySubsidiaryName || emp?.subsidiaryName || run.subsidiaryName
       return {
         sourceLineId: rec.id,
         beneficiaryName: rec.employeeName,
@@ -2296,7 +2350,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
         accountNumber: emp?.accountNumber,
         amount: rec.netPay,
         reference: run.folio.replace(/\D/g, '') || '202601',
-        concept: `NOMINA ${run.periodLabel}`,
+        concept: primarySubLabel ? `NOMINA ${run.periodLabel} (${primarySubLabel})` : `NOMINA ${run.periodLabel}`,
         bankPackValues: emp?.bankPackValues,
       }
     })
@@ -4818,7 +4872,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
       subtotal,
       taxTotal,
       total,
-      currency: activeCurrency === 'USD' ? 'USD' : 'MXN',
+      currency: activeCurrency || 'MXN',
     }
 
     setPurchaseOrders((prev) => [newPO, ...prev])
@@ -4965,6 +5019,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
   }, [purchaseOrders, payables])
   const [clientQuery, setClientQuery] = useState('')
   const [clientStatus, setClientStatus] = useState('Todos')
+  const [supplierSubsidiaryFilter, setSupplierSubsidiaryFilter] = useState('Todos')
   const [clientRecords, setClientRecords] = useState<DirectoryRecord[]>(() =>
     loadPersistedArray(ERP_DATA_STORAGE_KEYS.clients, clients)
   )
@@ -5087,9 +5142,13 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
   }
 
   useEffect(() => {
-    if (!authSession.token) return
+    if (!authSession.token) {
+      setIsHydratingWorkspace(false)
+      return
+    }
     let cancelled = false
-    void hydrateErpWorkspaceFromApi(hydrationContextRef.current)
+    setIsHydratingWorkspace(true)
+    const hydratePromise = hydrateErpWorkspaceFromApi(hydrationContextRef.current)
       .then((hydrated) => {
         if (cancelled) return
         if (hydrated.subsidiaries) setSubsidiaries(hydrated.subsidiaries)
@@ -5177,6 +5236,109 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
             : 'No se pudieron cargar algunos datos del servidor.'
         toast.warning(msg, 'Hidratación de sesión')
       })
+
+    const summaryPromise = apiRequest<{
+      settings?: {
+        generalSettings?: Record<string, unknown>
+        organizationSettings?: Record<string, unknown>
+        localeSettings?: Record<string, unknown>
+      }
+    }>('/configuracion/summary')
+      .then((summary) => {
+        if (cancelled || !summary?.settings) return
+        const { generalSettings, organizationSettings, localeSettings } = summary.settings
+        if (generalSettings && typeof generalSettings === 'object') {
+          try {
+            window.localStorage.setItem(
+              'aes_nexus_settings_general',
+              JSON.stringify(generalSettings)
+            )
+          } catch {
+            // ignore
+          }
+          setWorkspaceMeta({
+            workspaceName:
+              typeof generalSettings.workspaceName === 'string' &&
+              generalSettings.workspaceName.trim()
+                ? generalSettings.workspaceName
+                : authSession.organizations.find((o) => o.id === authSession.activeOrganizationId)
+                    ?.name || 'Brújula Estudio',
+            avatarColor:
+              typeof generalSettings.avatarColor === 'string' && generalSettings.avatarColor
+                ? generalSettings.avatarColor
+                : '#456a61',
+          })
+          const nextCountry =
+            typeof generalSettings.mainCountry === 'string'
+              ? generalSettings.mainCountry
+              : undefined
+          const nextCurrency =
+            typeof generalSettings.reportingCurrency === 'string'
+              ? generalSettings.reportingCurrency
+              : undefined
+          if (nextCountry) {
+            updateGeneralLocalization(nextCountry, nextCurrency)
+          }
+          if (
+            generalSettings.currenciesConfig &&
+            typeof generalSettings.currenciesConfig === 'object'
+          ) {
+            saveStoredCurrenciesConfig(
+              generalSettings.currenciesConfig as Partial<WorkspaceCurrenciesSettings>,
+              nextCurrency
+            )
+          }
+        }
+        if (organizationSettings && typeof organizationSettings === 'object') {
+          try {
+            window.localStorage.setItem(
+              'aes_nexus_settings_org',
+              JSON.stringify(organizationSettings)
+            )
+          } catch {
+            // ignore
+          }
+          const nextLogo =
+            typeof organizationSettings.logoDataUrl === 'string'
+              ? organizationSettings.logoDataUrl
+              : ''
+          setOrgLogoError(false)
+          setOrgLogoUrl(nextLogo)
+        }
+        if (localeSettings && typeof localeSettings === 'object') {
+          const lang = normalizeLocale(
+            typeof localeSettings.language === 'string' ? localeSettings.language : 'es-MX'
+          )
+          const df =
+            localeSettings.dateFormat === 'MM/DD/YYYY' ||
+            localeSettings.dateFormat === 'YYYY-MM-DD'
+              ? localeSettings.dateFormat
+              : 'DD/MM/YYYY'
+          const nf =
+            localeSettings.numberFormat === 'dot_comma' ? 'dot_comma' : 'comma_dot'
+          const fd =
+            localeSettings.firstDayOfWeek === 'sunday' ? 'sunday' : 'monday'
+          const tz =
+            typeof localeSettings.timezone === 'string' && localeSettings.timezone
+              ? localeSettings.timezone
+              : 'America/Mexico_City'
+          updateRegional({
+            language: lang,
+            timezone: tz,
+            dateFormat: df,
+            numberFormat: nf,
+            firstDayOfWeek: fd,
+          })
+        }
+      })
+      .catch(() => {
+        // Ignore summary hydration errors gracefully
+      })
+
+    void Promise.allSettled([hydratePromise, summaryPromise]).finally(() => {
+      if (!cancelled) setIsHydratingWorkspace(false)
+    })
+
     return () => {
       cancelled = true
     }
@@ -5341,6 +5503,14 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
     accountNumber: '',
     defaultReference: '',
     bankPackValues: {} as Record<string, Record<string, string>>,
+    currency: activeCurrency || 'MXN',
+    paymentTerms: 'Contado',
+    primarySubsidiaryId: '',
+    additionalSubsidiaryIds: [] as string[],
+    subOverrides: {} as Record<
+      string,
+      { currency?: string; paymentTerms?: string; localTaxId?: string; notes?: string }
+    >,
   })
   const [clientForm, setClientForm] = useState({
     clientCode: '',
@@ -5351,7 +5521,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
     rfc: '',
     entityType: 'company' as 'company' | 'individual',
     status: 'Activo' as 'Activo' | 'Prospecto' | 'Inactivo',
-    currency: 'MXN' as 'MXN' | 'USD',
+    currency: activeCurrency || 'MXN',
     paymentTerms: 'Contado',
     city: '',
     state: '',
@@ -5872,6 +6042,16 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
     }
     const defaultEntityCountry = countryProfile.code === 'GLOBAL' ? 'US' : countryProfile.code
     const defaultEntityFields = getEntityCountryFields(defaultEntityCountry, countryProfile.code)
+    const defaultPrimarySubId =
+      subsidiaries.find((s) => s.active && s.isHolding)?.id ||
+      subsidiaries.find((s) => s.active)?.id ||
+      subsidiaries[0]?.id ||
+      ''
+    const defaultSupplierCurrency = activeOperatingCurrencies.some(
+      (c) => c.code === activeCurrency
+    )
+      ? activeCurrency
+      : activeOperatingCurrencies[0]?.code || 'MXN'
     setCreateKind(kind)
     setCreateForm({
       supplierCode: '',
@@ -5901,6 +6081,11 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
       accountNumber: '',
       defaultReference: '',
       bankPackValues: {},
+      currency: defaultSupplierCurrency,
+      paymentTerms: 'Contado',
+      primarySubsidiaryId: kind === 'supplier' ? defaultPrimarySubId : '',
+      additionalSubsidiaryIds: [],
+      subOverrides: {},
     })
     setClientForm({
       clientCode: '',
@@ -5911,7 +6096,10 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
       rfc: '',
       entityType: 'company',
       status: 'Activo',
-      currency: defaultEntityCountry === 'MX' ? 'MXN' : 'USD',
+      currency:
+        activeOperatingCurrencies.some((c) => c.code === activeCurrency)
+          ? activeCurrency
+          : activeOperatingCurrencies[0]?.code || 'MXN',
       paymentTerms: 'Contado',
       city: '',
       state: '',
@@ -6036,6 +6224,26 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
         })
       }
 
+      const primarySubId = createForm.primarySubsidiaryId || undefined
+      const extraSubIds = Array.from(
+        new Set(createForm.additionalSubsidiaryIds.filter((id) => Boolean(id) && id !== primarySubId))
+      )
+      const builtAssignments: SupplierSubsidiaryAssignment[] = [
+        ...(primarySubId ? [{ subsidiaryId: primarySubId, isPrimary: true }] : []),
+        ...extraSubIds.map((subId) => {
+          const ov = createForm.subOverrides[subId] || {}
+          return {
+            subsidiaryId: subId,
+            isPrimary: false,
+            ...(ov.currency?.trim() ? { currency: ov.currency.trim().toUpperCase() } : {}),
+            ...(ov.paymentTerms?.trim() ? { paymentTerms: ov.paymentTerms.trim() } : {}),
+            ...(ov.localTaxId?.trim() ? { localTaxId: ov.localTaxId.trim().toUpperCase() } : {}),
+            ...(ov.notes?.trim() ? { notes: ov.notes.trim() } : {}),
+          }
+        }),
+      ]
+      const primarySubObj = subsidiaries.find((s) => s.id === primarySubId)
+      const supplierCurrency = createForm.currency || 'MXN'
       const localSupplierKey = `sup_${Date.now()}`
       const newSupplier: DirectoryRecord = {
         id: localSupplierKey,
@@ -6053,7 +6261,12 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
         state: supplierAddresses[0]?.state,
         addresses: supplierAddresses,
         rfc: createForm.rfc.trim().toUpperCase() || undefined,
-        currency: 'MXN',
+        currency: supplierCurrency,
+        paymentTerms: createForm.paymentTerms || 'Contado',
+        subsidiaryId: primarySubId,
+        subsidiaryName: primarySubObj?.name,
+        additionalSubsidiaryIds: extraSubIds,
+        subsidiaryAssignments: builtAssignments,
         bankName: createForm.bankName.trim() || undefined,
         clabe: createForm.clabe.trim() || undefined,
         accountNumber: createForm.accountNumber.trim() || undefined,
@@ -6070,7 +6283,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                   bankName: createForm.bankName.trim(),
                   clabe: createForm.clabe.trim(),
                   accountNumber: createForm.accountNumber.trim() || undefined,
-                  currency: 'MXN',
+                  currency: supplierCurrency,
                   defaultReference: createForm.defaultReference.trim() || undefined,
                   isDefault: true,
                   active: true,
@@ -6090,7 +6303,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
         }),
         'Error al registrar proveedor'
       )
-      const suppMsg = `Proveedor “${name}” creado en esta sesión con sus direcciones.`
+      const suppMsg = `Proveedor “${name}” creado en esta sesión con sus direcciones y subsidiarias.`
       setNotice(suppMsg)
       toast.success(suppMsg, 'Proveedor guardado')
       setCrmSection('Proveedores')
@@ -7335,9 +7548,39 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
   const filteredDirectory = directoryRecords.filter((client) => {
     const query = clientQuery.trim().toLowerCase()
     const countryName = findCountry(client.country)?.name || ''
-    const matchesQuery = !query || `${client.clientCode || ''} ${client.supplierCode || ''} ${client.name} ${client.company} ${client.email} ${client.rfc || ''} ${client.country || ''} ${countryName}`.toLowerCase().includes(query)
+    const allSubIds =
+      crmSection === 'Proveedores'
+        ? Array.from(
+            new Set([
+              ...(client.subsidiaryId ? [client.subsidiaryId] : []),
+              ...(client.additionalSubsidiaryIds || []),
+              ...(client.subsidiaryAssignments || []).map((a) => a.subsidiaryId),
+            ])
+          )
+        : []
+    const subSearchText =
+      crmSection === 'Proveedores'
+        ? allSubIds
+            .map((id) => {
+              const sub = subsidiaries.find((s) => s.id === id)
+              const ov = (client.subsidiaryAssignments || []).find((a) => a.subsidiaryId === id)
+              return `${sub?.code || ''} ${sub?.name || ''} ${ov?.localTaxId || ''}`
+            })
+            .join(' ')
+        : ''
+    const matchesQuery =
+      !query ||
+      `${client.clientCode || ''} ${client.supplierCode || ''} ${client.name} ${client.company} ${client.email} ${client.rfc || ''} ${client.country || ''} ${countryName} ${subSearchText}`
+        .toLowerCase()
+        .includes(query)
     const matchesStatus = clientStatus === 'Todos' || client.status === clientStatus
-    return matchesQuery && matchesStatus
+    const matchesSubsidiary =
+      crmSection !== 'Proveedores' ||
+      supplierSubsidiaryFilter === 'Todos' ||
+      (supplierSubsidiaryFilter === '__unassigned__'
+        ? allSubIds.length === 0
+        : allSubIds.includes(supplierSubsidiaryFilter))
+    return matchesQuery && matchesStatus && matchesSubsidiary
   })
 
   return (
@@ -7720,36 +7963,6 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
           <div className="topbar-actions">
             <span className="demo-pill"><i /> {t('topbar.demo')}</span>
 
-            <div
-              className="topbar-currency-wrap"
-              title={`Moneda global de visualización · ${getRateSummaryLabel(activeCurrency)}`}
-            >
-              <Globe size={13} aria-hidden="true" />
-              <select
-                className="topbar-currency-select"
-                aria-label="Selector de moneda global"
-                value={activeCurrency}
-                onChange={(e) => {
-                  const nextCur = e.target.value
-                  setReportingCurrencyCode(nextCur)
-                  toast.info(
-                    `Tablero y reportes convertidos a ${nextCur} (${getRateSummaryLabel(nextCur)}).`,
-                    'Moneda global actualizada'
-                  )
-                }}
-              >
-                {DISPLAY_CURRENCY_OPTIONS.map((opt) => (
-                  <option key={opt.code} value={opt.code}>
-                    {opt.shortLabel}
-                  </option>
-                ))}
-                {!DISPLAY_CURRENCY_OPTIONS.some((o) => o.code === activeCurrency) && (
-                  <option value={activeCurrency}>{activeCurrency}</option>
-                )}
-              </select>
-              <ChevronDown size={11} className="topbar-currency-chevron" aria-hidden="true" />
-            </div>
-
             <div className="notification-center-anchor" ref={notificationCenterRef}>
               <button
                 type="button"
@@ -8118,60 +8331,25 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
 
                   <div className="topbar-role-popover-section">
                     <span className="topbar-role-section-label">Cambiar rol de sesión</span>
-                    {(() => {
-                      const baseUser = workspaceUsers.find(
-                        (u) => u.id === activeSessionProfile.baseUserId
-                      )
-                      const baseUserRoles = baseUser
-                        ? getWorkspaceUserRoleIds(
-                            baseUser,
-                            new Set(roleDefinitions.map((r) => r.id))
-                          )
-                        : []
+                    {roleDefinitions.map((role) => {
+                      const isSelected = activeSessionProfile.activeRoleId === role.id
                       return (
-                        <>
-                          {baseUser && baseUserRoles.length > 1 && (
-                            <button
-                              type="button"
-                              role="menuitemradio"
-                              aria-checked={activeSessionProfile.activeRoleId === 'COMBINED'}
-                              className={`topbar-role-option ${
-                                activeSessionProfile.activeRoleId === 'COMBINED' ? 'active' : ''
-                              }`}
-                              onClick={() => handleSwitchActiveRole('COMBINED', baseUser.id)}
-                            >
-                              <div className="topbar-role-option-copy">
-                                <strong>Todos mis roles asignados ({baseUserRoles.length})</strong>
-                                <small>{baseUserRoles.map(getRoleDisplayName).join(', ')}</small>
-                              </div>
-                              {activeSessionProfile.activeRoleId === 'COMBINED' && (
-                                <Check size={14} className="topbar-role-check" />
-                              )}
-                            </button>
-                          )}
-
-                          {roleDefinitions.map((role) => {
-                            const isSelected = activeSessionProfile.activeRoleId === role.id
-                            return (
-                              <button
-                                key={role.id}
-                                type="button"
-                                role="menuitemradio"
-                                aria-checked={isSelected}
-                                className={`topbar-role-option ${isSelected ? 'active' : ''}`}
-                                onClick={() => handleSwitchActiveRole(role.id)}
-                              >
-                                <div className="topbar-role-option-copy">
-                                  <strong>{role.name}</strong>
-                                  <small>{role.capabilities.length} permisos · {role.description}</small>
-                                </div>
-                                {isSelected && <Check size={14} className="topbar-role-check" />}
-                              </button>
-                            )
-                          })}
-                        </>
+                        <button
+                          key={role.id}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={isSelected}
+                          className={`topbar-role-option ${isSelected ? 'active' : ''}`}
+                          onClick={() => handleSwitchActiveRole(role.id)}
+                        >
+                          <div className="topbar-role-option-copy">
+                            <strong>{role.name}</strong>
+                            <small>{role.capabilities.length} permisos · {role.description}</small>
+                          </div>
+                          {isSelected && <Check size={14} className="topbar-role-check" />}
+                        </button>
                       )
-                    })()}
+                    })}
                   </div>
 
                   <div className="topbar-role-popover-footer">
@@ -8376,10 +8554,14 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
               onUpdateCategoryThresholds={handleUpdateCategoryThresholds}
               currentUserName={activeSessionProfile.name}
               currentUserId={activeActorUserId}
+              isHydratingWorkspace={isHydratingWorkspace}
               onResetTransactionalData={handleResetTransactionalData}
               onResetAllWorkspaceData={handleResetAllWorkspaceData}
             />
           ) : activePage === 'CRM' ? (
+            isHydratingWorkspace ? (
+              <ModulePageSkeleton variant="crm" title={t('module.crm.title')} tabsCount={7} />
+            ) : (
             <section className="crm-page" aria-labelledby="crm-title">
               <div className="crm-heading"><div><div className="eyebrow"><span className="eyebrow-line" /> AES NEXUS · H2 PILOTO COMERCIAL</div><h1 id="crm-title">{t('module.crm.title')}</h1><p>{t('module.crm.subtitle')}</p></div></div>
               {notice && <div className="notice" role="status">{notice}<button aria-label={t('common.close')} onClick={() => setNotice('')}><X size={15} /></button></div>}
@@ -8411,6 +8593,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                   employees={employees}
                   departments={departments}
                   locations={locations}
+                  subsidiaries={subsidiaries}
                   installedPacks={ebpPacks}
                   onAddEmployee={(emp) => {
                     setEmployees((prev) => [emp, ...prev])
@@ -8495,6 +8678,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                   employees={employees}
                   payrollRuns={payrollRuns}
                   bankAccounts={bankAccounts}
+                  subsidiaries={subsidiaries}
                   onAddPayrollRun={(run) => {
                     setPayrollRuns((prev) => [run, ...prev])
                     void runApiSync(
@@ -8602,7 +8786,46 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                 />
               ) : crmSection === 'Clientes' || crmSection === 'Proveedores' ? <>
                 <div className="crm-section-heading"><div><div className="panel-kicker">DIRECTORIO COMERCIAL</div><h2>{crmSection}</h2><p>{crmSection === 'Clientes' ? 'Personas y empresas con una relación comercial en tu espacio.' : 'Empresas y contactos que suministran productos o servicios a tu organización.'}</p></div><div className="crm-section-heading-actions">{canCreateInSection('CRM', crmSection, activeSectionAccess, isFullAdmin, activeSessionProfile.isActive) && (crmSection === 'Clientes' ? <button className="button button-primary" onClick={() => openCreate('client')}><Plus size={15} /> Nuevo cliente</button> : <button className="button button-primary" onClick={() => openCreate('supplier')}><Plus size={15} /> Nuevo proveedor</button>)}<span className="demo-pill"><i /> DATOS DEMO</span></div></div>
-                <div className="clients-toolbar"><label className="clients-search"><Search size={15} /><input aria-label="Buscar clientes" value={clientQuery} onChange={(event) => setClientQuery(event.target.value)} placeholder={`Buscar por código, nombre, empresa, correo o ${countryProfile.taxId.shortLabel}`} /></label><select aria-label="Filtrar clientes por estado" value={clientStatus} onChange={(event) => setClientStatus(event.target.value)}><option>Todos</option><option>Activo</option><option>Prospecto</option><option>Inactivo</option></select></div>
+                <div className="clients-toolbar">
+                  <label className="clients-search">
+                    <Search size={15} />
+                    <input
+                      aria-label={crmSection === 'Proveedores' ? 'Buscar proveedores' : 'Buscar clientes'}
+                      value={clientQuery}
+                      onChange={(event) => setClientQuery(event.target.value)}
+                      placeholder={
+                        crmSection === 'Proveedores'
+                          ? `Buscar por código, proveedor, correo, ${countryProfile.taxId.shortLabel} o subsidiaria`
+                          : `Buscar por código, nombre, empresa, correo o ${countryProfile.taxId.shortLabel}`
+                      }
+                    />
+                  </label>
+                  <select
+                    aria-label="Filtrar por estado"
+                    value={clientStatus}
+                    onChange={(event) => setClientStatus(event.target.value)}
+                  >
+                    <option>Todos</option>
+                    <option>Activo</option>
+                    <option>Prospecto</option>
+                    <option>Inactivo</option>
+                  </select>
+                  {crmSection === 'Proveedores' && subsidiaries.length > 0 && (
+                    <select
+                      aria-label="Filtrar proveedores por subsidiaria"
+                      value={supplierSubsidiaryFilter}
+                      onChange={(event) => setSupplierSubsidiaryFilter(event.target.value)}
+                    >
+                      <option value="Todos">Todas las subsidiarias</option>
+                      {subsidiaries.map((sub) => (
+                        <option key={sub.id} value={sub.id}>
+                          {sub.code} · {sub.name}
+                        </option>
+                      ))}
+                      <option value="__unassigned__">Sin subsidiaria asignada</option>
+                    </select>
+                  )}
+                </div>
                 <div className="clients-summary"><span><strong>{filteredDirectory.length}</strong> de {crmSection === 'Clientes' ? clientRecords.length : supplierRecords.length} registros visibles</span><span>Última actualización: hace unos momentos</span></div>
                 <div className="clients-table-wrap"><table className="clients-table"><thead><tr><th>{crmSection === 'Clientes' ? 'CLIENTE / EMPRESA' : 'PROVEEDOR'}</th><th>CONTACTO</th><th>ESTADO</th><th>ÚLTIMA ACTIVIDAD</th><th style={{ textAlign: 'right' }}>ACCIONES</th></tr></thead><tbody>{filteredDirectory.map((client) => {
   const countryObj = findCountry(client.country)
@@ -8658,6 +8881,55 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                 {client.addresses.length > 1 && <span className="address-more-tag">+{client.addresses.length - 1}</span>}
               </span>
             )}
+            {crmSection === 'Proveedores' && (() => {
+              const primarySub = subsidiaries.find((s) => s.id === client.subsidiaryId)
+              const extraSubIds = (client.additionalSubsidiaryIds || []).filter(
+                (id) => id !== client.subsidiaryId
+              )
+              const extraSubObjs = extraSubIds
+                .map((id) => subsidiaries.find((s) => s.id === id))
+                .filter((s): s is SubsidiaryRecord => Boolean(s))
+              const tooltipParts = [
+                primarySub
+                  ? `Principal: ${primarySub.code} · ${primarySub.name} (${primarySub.country})`
+                  : null,
+                ...extraSubObjs.map((sub) => {
+                  const ov = (client.subsidiaryAssignments || []).find(
+                    (a) => a.subsidiaryId === sub.id
+                  )
+                  const details = [
+                    ov?.currency,
+                    ov?.paymentTerms,
+                    ov?.localTaxId ? `ID ${ov.localTaxId}` : null,
+                    ov?.notes,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')
+                  return `Adicional: ${sub.code} · ${sub.name}${details ? ` (${details})` : ''}`
+                }),
+              ].filter(Boolean)
+              return (
+                <div
+                  className="emp-sub-badges"
+                  style={{ marginTop: 4 }}
+                  title={tooltipParts.join(' | ') || 'Sin subsidiaria asignada'}
+                >
+                  {primarySub ? (
+                    <span className="emp-sub-badge is-primary">
+                      Principal: {primarySub.code}
+                    </span>
+                  ) : (
+                    <span className="emp-sub-badge is-muted">Sin subsidiaria</span>
+                  )}
+                  {extraSubIds.length > 0 && (
+                    <span className="emp-sub-badge is-extra">
+                      +{extraSubIds.length}{' '}
+                      {extraSubIds.length === 1 ? 'adicional' : 'adicionales'}
+                    </span>
+                  )}
+                </div>
+              )
+            })()}
             {crmSection === 'Proveedores' && client.clabe && (
               <span className="client-address-snippet mono" style={{ marginTop: 2 }}>
                 <span>{client.bankName || 'Banco'} · {rowEntityFields.bankRoutingShortLabel} {client.clabe}</span>
@@ -8829,7 +9101,11 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                 </div>
               )}
             </section>
+            )
           ) : activePage === 'Ventas' ? (
+            isHydratingWorkspace ? (
+              <ModulePageSkeleton variant="sales" title={t('module.sales.title')} tabsCount={6} />
+            ) : (
             <section className="crm-page sales-page" aria-labelledby="sales-title">
               <div className="crm-heading">
                 <div>
@@ -9138,7 +9414,11 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                 />
               )}
             </section>
+            )
           ) : activePage === 'Compras' ? (
+            isHydratingWorkspace ? (
+              <ModulePageSkeleton variant="purchases" title={t('module.purchases.title')} tabsCount={6} />
+            ) : (
             <section className="crm-page sales-page" aria-labelledby="purchases-title">
               <div className="crm-heading">
                 <div>
@@ -9551,7 +9831,11 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                 />
               )}
             </section>
+            )
           ) : activePage === 'Operaciones' ? (
+            isHydratingWorkspace ? (
+              <ModulePageSkeleton variant="operations" title={t('module.operations.title')} tabsCount={5} />
+            ) : (
             <section className="sales-page" aria-labelledby="operations-title">
               <div className="crm-heading">
                 <div>
@@ -9832,7 +10116,11 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                 />
               )}
             </section>
+            )
           ) : activePage === 'Finanzas' ? (
+            isHydratingWorkspace ? (
+              <ModulePageSkeleton variant="finance" title={t('module.finance.title')} tabsCount={5} />
+            ) : (
             <section className="sales-page" aria-labelledby="finance-title">
               <div className="crm-heading">
                 <div>
@@ -10081,7 +10369,11 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                 />
               )}
             </section>
+            )
           ) : activePage === 'Gastos' ? (
+            isHydratingWorkspace ? (
+              <ModulePageSkeleton variant="expenses" title={t('module.expenses.title')} tabsCount={4} />
+            ) : (
             <section className="sales-page" aria-labelledby="expenses-module-title">
               <FinanceCompanyExpenses
                 mode="module"
@@ -10172,7 +10464,11 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                 }}
               />
             </section>
+            )
           ) : activePage === 'Reportes' ? (
+            isHydratingWorkspace ? (
+              <ModulePageSkeleton variant="reports" title="Reportes" tabsCount={6} />
+            ) : (
             <ReportsSection
               activeTab={reportsSection}
               allowedTabs={([
@@ -10234,12 +10530,17 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                 })
               }
             />
+            )
           ) : activePage === 'Administración' ? (
+            isHydratingWorkspace ? (
+              <ModulePageSkeleton variant="admin" title="Administración" tabsCount={6} />
+            ) : (
             <AdministrationSection
               subsidiaries={subsidiaries}
               departments={departments}
               locations={locations}
               employees={employees}
+              suppliers={supplierRecords}
               warehouses={warehouses}
               purchaseOrders={purchaseOrders}
               requisitions={requisitions}
@@ -10314,6 +10615,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                 )
               }
             />
+            )
           ) : activePage === 'Centro de ayuda' ? (
             <HelpCenterSection
               activeUserName={activeSessionProfile.name}
@@ -10387,6 +10689,9 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
               }}
             />
           ) : activePage === 'Inicio' ? (
+            isHydratingWorkspace ? (
+              <ModulePageSkeleton variant="dashboard" title="Resumen Ejecutivo" />
+            ) : (
             <ExecutiveDashboard
               orders={orders}
               quotes={quotes}
@@ -10410,6 +10715,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
               shipments={shipments}
               onUpdateInventory={handleUpdateInventorySynced}
               isStockConfigOpen={isStockConfigOpen}
+              onOpenStockConfig={() => setIsStockConfigOpen(true)}
               onCloseStockConfig={() => setIsStockConfigOpen(false)}
               initialStockConfigTab={stockConfigTab}
               receivables={receivables}
@@ -10435,6 +10741,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
               }}
               onOpenCreateOpportunity={handleCreate}
             />
+            )
           ) : (
             (() => {
               const detail = moduleDetails[activePage as keyof typeof moduleDetails]
@@ -10601,11 +10908,18 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                   <label className="form-field">
                     <span>Moneda preferida</span>
                     <select
-                      value={clientForm.currency}
-                      onChange={(event) => setClientForm({ ...clientForm, currency: event.target.value as any })}
+                      value={
+                        activeOperatingCurrencies.some((c) => c.code === clientForm.currency)
+                          ? clientForm.currency
+                          : activeOperatingCurrencies[0]?.code || activeCurrency
+                      }
+                      onChange={(event) => setClientForm({ ...clientForm, currency: event.target.value })}
                     >
-                      <option value="MXN">MXN · Peso mexicano</option>
-                      <option value="USD">USD · Dólar estadounidense</option>
+                      {activeOperatingCurrencies.map((cur) => (
+                        <option key={cur.code} value={cur.code}>
+                          {cur.code} · {cur.name}
+                        </option>
+                      ))}
                     </select>
                   </label>
                 </div>
@@ -10823,31 +11137,255 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                   <label className="form-field"><span>Correo *</span><input type="email" required value={createForm.email} onChange={(event) => setCreateForm({ ...createForm, email: event.target.value })} placeholder={supplierEntityFields.contactEmailPlaceholder} /></label>
                   <label className="form-field"><span>Teléfono</span><input value={createForm.phone} onChange={(event) => setCreateForm({ ...createForm, phone: event.target.value })} placeholder={supplierEntityFields.phonePlaceholder} /></label>
                 </div>
-                <CountryDropdown
-                  countries={countries}
-                  value={createForm.country}
-                  onChange={(code) =>
-                    setCreateForm((prev) => {
-                      const prevDefaultBank =
-                        getEntityCountryFields(prev.country, countryProfile.code).bankSampleBanks[0] || ''
-                      const nextDefaultBank =
-                        getEntityCountryFields(code, countryProfile.code).bankSampleBanks[0] || ''
-                      return {
-                        ...prev,
-                        country: code,
-                        addressCountry: prev.addressCountry === prev.country ? code : prev.addressCountry,
-                        bankName:
-                          !prev.bankName || prev.bankName === prevDefaultBank
-                            ? nextDefaultBank
-                            : prev.bankName,
+                <div className="form-grid">
+                  <CountryDropdown
+                    countries={countries}
+                    value={createForm.country}
+                    onChange={(code) =>
+                      setCreateForm((prev) => {
+                        const prevDefaultBank =
+                          getEntityCountryFields(prev.country, countryProfile.code).bankSampleBanks[0] || ''
+                        const nextDefaultBank =
+                          getEntityCountryFields(code, countryProfile.code).bankSampleBanks[0] || ''
+                        return {
+                          ...prev,
+                          country: code,
+                          addressCountry: prev.addressCountry === prev.country ? code : prev.addressCountry,
+                          bankName:
+                            !prev.bankName || prev.bankName === prevDefaultBank
+                              ? nextDefaultBank
+                              : prev.bankName,
+                        }
+                      })
+                    }
+                    disabled={isSubmittingClient}
+                    placeholder="Seleccionar país"
+                    id="supplier-country"
+                    label="País *"
+                  />
+                  <label className="form-field">
+                    <span>Moneda predeterminada</span>
+                    <select
+                      value={
+                        activeOperatingCurrencies.some((c) => c.code === createForm.currency)
+                          ? createForm.currency
+                          : activeOperatingCurrencies[0]?.code || 'MXN'
                       }
-                    })
-                  }
-                  disabled={isSubmittingClient}
-                  placeholder="Seleccionar país"
-                  id="supplier-country"
-                  label="País *"
-                />
+                      onChange={(e) => setCreateForm({ ...createForm, currency: e.target.value })}
+                    >
+                      {activeOperatingCurrencies.map((cur) => (
+                        <option key={cur.code} value={cur.code}>
+                          {cur.code} · {cur.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+
+                <label className="form-field">
+                  <span>Condiciones de pago predeterminadas</span>
+                  <select
+                    value={createForm.paymentTerms}
+                    onChange={(e) => setCreateForm({ ...createForm, paymentTerms: e.target.value })}
+                  >
+                    <option value="Contado">Contado</option>
+                    <option value="Crédito 15 días">Crédito 15 días</option>
+                    <option value="Crédito 30 días">Crédito 30 días</option>
+                    <option value="Crédito 60 días">Crédito 60 días</option>
+                  </select>
+                </label>
+
+                {subsidiaries.length > 0 && (
+                  <>
+                    <div className="form-section-divider">
+                      Subsidiarias habilitadas (operación multi-entidad)
+                    </div>
+                    <label className="form-field">
+                      <span>Subsidiaria principal</span>
+                      <select
+                        value={createForm.primarySubsidiaryId}
+                        onChange={(e) => {
+                          const nextPrimary = e.target.value
+                          setCreateForm((prev) => {
+                            const nextOverrides = { ...prev.subOverrides }
+                            if (nextPrimary) delete nextOverrides[nextPrimary]
+                            return {
+                              ...prev,
+                              primarySubsidiaryId: nextPrimary,
+                              additionalSubsidiaryIds: prev.additionalSubsidiaryIds.filter(
+                                (id) => id !== nextPrimary
+                              ),
+                              subOverrides: nextOverrides,
+                            }
+                          })
+                        }}
+                      >
+                        <option value="">Sin subsidiaria principal asignada</option>
+                        {subsidiaries.map((sub) => (
+                          <option key={sub.id} value={sub.id}>
+                            {sub.code} · {sub.name} ({sub.country} · {sub.currency})
+                            {sub.isHolding ? ' · Matriz' : ''}
+                            {!sub.active ? ' · Inactiva' : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    {subsidiaries.filter((s) => s.id !== createForm.primarySubsidiaryId).length > 0 && (
+                      <div className="emp-sub-assignments-block">
+                        <div className="emp-roles-selector-header">
+                          <span>Subsidiarias adicionales autorizadas</span>
+                          <div className="emp-roles-selector-meta">
+                            <small className="tabular-nums">
+                              {createForm.additionalSubsidiaryIds.length} adicional(es)
+                            </small>
+                          </div>
+                        </div>
+                        <p className="emp-sub-assignments-hint">
+                          Habilita este proveedor para operar con otras subsidiarias o países sin duplicar su registro maestro.
+                        </p>
+                        <div className="emp-sub-grid">
+                          {subsidiaries
+                            .filter((sub) => sub.id !== createForm.primarySubsidiaryId)
+                            .map((sub) => {
+                              const checked = createForm.additionalSubsidiaryIds.includes(sub.id)
+                              const ov = createForm.subOverrides[sub.id] || {}
+                              return (
+                                <div
+                                  key={sub.id}
+                                  className={`emp-sub-card ${checked ? 'checked' : ''}`}
+                                >
+                                  <label className="emp-sub-card-check">
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      onChange={() => {
+                                        setCreateForm((prev) => {
+                                          const exists = prev.additionalSubsidiaryIds.includes(sub.id)
+                                          const nextIds = exists
+                                            ? prev.additionalSubsidiaryIds.filter((id) => id !== sub.id)
+                                            : [...prev.additionalSubsidiaryIds, sub.id]
+                                          const nextOverrides = { ...prev.subOverrides }
+                                          if (exists) delete nextOverrides[sub.id]
+                                          return {
+                                            ...prev,
+                                            additionalSubsidiaryIds: nextIds,
+                                            subOverrides: nextOverrides,
+                                          }
+                                        })
+                                      }}
+                                    />
+                                    <div className="emp-role-check-copy">
+                                      <strong>
+                                        {sub.code} · {sub.name}
+                                      </strong>
+                                      <small>
+                                        {sub.country} · {sub.currency}
+                                        {!sub.active ? ' · Inactiva' : ''}
+                                      </small>
+                                    </div>
+                                  </label>
+                                  {checked && (
+                                    <div className="sup-sub-override-fields">
+                                      <div className="sup-sub-override-row">
+                                        <select
+                                          className="emp-sub-reason-input"
+                                          value={ov.currency || ''}
+                                          onChange={(e) =>
+                                            setCreateForm((prev) => ({
+                                              ...prev,
+                                              subOverrides: {
+                                                ...prev.subOverrides,
+                                                [sub.id]: {
+                                                  ...prev.subOverrides[sub.id],
+                                                  currency: e.target.value,
+                                                },
+                                              },
+                                            }))
+                                          }
+                                          aria-label={`Moneda específica para ${sub.name}`}
+                                        >
+                                          <option value="">Moneda: heredar ({createForm.currency})</option>
+                                          {activeOperatingCurrencies.map((cur) => (
+                                            <option key={cur.code} value={cur.code}>
+                                              Moneda: {cur.code}
+                                            </option>
+                                          ))}
+                                        </select>
+                                        <select
+                                          className="emp-sub-reason-input"
+                                          value={ov.paymentTerms || ''}
+                                          onChange={(e) =>
+                                            setCreateForm((prev) => ({
+                                              ...prev,
+                                              subOverrides: {
+                                                ...prev.subOverrides,
+                                                [sub.id]: {
+                                                  ...prev.subOverrides[sub.id],
+                                                  paymentTerms: e.target.value,
+                                                },
+                                              },
+                                            }))
+                                          }
+                                          aria-label={`Condiciones de pago para ${sub.name}`}
+                                        >
+                                          <option value="">Pago: heredar ({createForm.paymentTerms})</option>
+                                          <option value="Contado">Contado</option>
+                                          <option value="Crédito 15 días">Crédito 15 días</option>
+                                          <option value="Crédito 30 días">Crédito 30 días</option>
+                                          <option value="Crédito 60 días">Crédito 60 días</option>
+                                        </select>
+                                      </div>
+                                      <input
+                                        type="text"
+                                        className="emp-sub-reason-input mono"
+                                        maxLength={32}
+                                        value={ov.localTaxId || ''}
+                                        onChange={(e) =>
+                                          setCreateForm((prev) => ({
+                                            ...prev,
+                                            subOverrides: {
+                                              ...prev.subOverrides,
+                                              [sub.id]: {
+                                                ...prev.subOverrides[sub.id],
+                                                localTaxId: e.target.value.toUpperCase(),
+                                              },
+                                            },
+                                          }))
+                                        }
+                                        placeholder="ID fiscal local opcional (ej. NIF, RNC, EIN)"
+                                        aria-label={`ID fiscal local en ${sub.name}`}
+                                      />
+                                      <input
+                                        type="text"
+                                        className="emp-sub-reason-input"
+                                        maxLength={200}
+                                        value={ov.notes || ''}
+                                        onChange={(e) =>
+                                          setCreateForm((prev) => ({
+                                            ...prev,
+                                            subOverrides: {
+                                              ...prev.subOverrides,
+                                              [sub.id]: {
+                                                ...prev.subOverrides[sub.id],
+                                                notes: e.target.value,
+                                              },
+                                            },
+                                          }))
+                                        }
+                                        placeholder="Alcance o acuerdo específico (ej. entregas región norte)"
+                                        aria-label={`Notas en ${sub.name}`}
+                                      />
+                                    </div>
+                                  )}
+                                </div>
+                              )
+                            })}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
 
                 <div className="form-section-divider">Direcciones</div>
 
@@ -11249,16 +11787,25 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                   <label className="form-field">
                     <span>Moneda comercial principal</span>
                     <select
-                      value={editingSupplierBank.currency || 'MXN'}
+                      value={
+                        activeOperatingCurrencies.some(
+                          (c) => c.code === (editingSupplierBank.currency || activeCurrency)
+                        )
+                          ? editingSupplierBank.currency || activeCurrency
+                          : activeOperatingCurrencies[0]?.code || activeCurrency
+                      }
                       onChange={(e) =>
                         setEditingSupplierBank({
                           ...editingSupplierBank,
-                          currency: e.target.value as 'MXN' | 'USD',
+                          currency: e.target.value,
                         })
                       }
                     >
-                      <option value="MXN">MXN · Peso Mexicano</option>
-                      <option value="USD">USD · Dólar Americano</option>
+                      {activeOperatingCurrencies.map((cur) => (
+                        <option key={cur.code} value={cur.code}>
+                          {cur.code} · {cur.name}
+                        </option>
+                      ))}
                     </select>
                   </label>
                 </div>
@@ -11310,6 +11857,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
             kind={detailDirectory.kind}
             record={rec}
             installedPacks={ebpPacks}
+            subsidiaries={subsidiaries}
             openBalance={openBalance}
             totalVolume={totalVolume}
             documentsCount={relatedDocs.length}
@@ -11367,6 +11915,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
           kind={editingDirectory.kind}
           record={editingDirectory.record}
           installedPacks={ebpPacks}
+          subsidiaries={subsidiaries}
           onClose={() => setEditingDirectory(null)}
           onDelete={
             canDeleteInSection(
@@ -12042,12 +12591,52 @@ function AuthGate() {
   const [authSession, setAuthSession] = useState<AuthSession | null>(() =>
     getInMemoryAuthSession()
   )
+  const [isRestoringSession, setIsRestoringSession] = useState<boolean>(
+    () => !getInMemoryAuthSession()
+  )
   const [redirectTarget, setRedirectTarget] = useState<string | null>(() => {
     const current = window.location.pathname || '/'
     return current !== '/' ? `${current}${window.location.search}` : null
   })
 
   useEffect(() => {
+    return subscribeAuthSession((nextSession) => {
+      setAuthSession(nextSession)
+    })
+  }, [])
+
+  useEffect(() => {
+    if (getInMemoryAuthSession()) {
+      setIsRestoringSession(false)
+      return
+    }
+
+    let cancelled = false
+    void refreshAuthSession().finally(() => {
+      if (!cancelled) {
+        setIsRestoringSession(false)
+      }
+    })
+
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!authSession?.expiresAt) return
+    const msUntilRefresh = Math.max(10_000, authSession.expiresAt - Date.now() - 60_000)
+    const timerId = window.setTimeout(() => {
+      void refreshAuthSession()
+    }, msUntilRefresh)
+    return () => window.clearTimeout(timerId)
+  }, [authSession?.token, authSession?.expiresAt])
+
+  const onboardingPending = isSessionOnboardingPending(authSession)
+
+  useEffect(() => {
+    if (isRestoringSession) return
+
     if (!authSession) {
       if (window.location.pathname !== '/') {
         const attempted = `${window.location.pathname}${window.location.search}`
@@ -12057,44 +12646,95 @@ function AuthGate() {
       return
     }
 
-    if (window.location.pathname === '/' || window.location.pathname === '') {
+    if (onboardingPending) {
+      if (window.location.pathname !== '/setup') {
+        window.history.replaceState({}, '', '/setup')
+      }
+      return
+    }
+
+    if (
+      window.location.pathname === '/' ||
+      window.location.pathname === '' ||
+      window.location.pathname === '/setup'
+    ) {
       window.history.replaceState({}, '', '/app')
     }
-  }, [authSession])
+  }, [authSession, isRestoringSession, onboardingPending])
 
   useEffect(() => {
     const handleGatePopState = () => {
+      if (isRestoringSession) return
       const path = window.location.pathname || '/'
       if (!authSession) {
         if (path !== '/') {
           setRedirectTarget(`${path}${window.location.search}`)
           window.history.replaceState({}, '', '/')
         }
-      } else if (path === '/' || path === '') {
+      } else if (onboardingPending) {
+        if (path !== '/setup') {
+          window.history.replaceState({}, '', '/setup')
+        }
+      } else if (path === '/' || path === '' || path === '/setup') {
         window.history.replaceState({}, '', '/app')
       }
     }
 
     window.addEventListener('popstate', handleGatePopState)
     return () => window.removeEventListener('popstate', handleGatePopState)
-  }, [authSession])
+  }, [authSession, isRestoringSession, onboardingPending])
 
   const handleAuthenticated = (session: AuthSession) => {
+    setInMemoryAuthSession(session)
+    if (isSessionOnboardingPending(session)) {
+      window.history.replaceState({}, '', '/setup')
+      setAuthSession(session)
+      return
+    }
+
     const target =
-      redirectTarget && redirectTarget !== '/' && redirectTarget !== ''
+      redirectTarget &&
+      redirectTarget !== '/' &&
+      redirectTarget !== '' &&
+      redirectTarget !== '/setup'
         ? redirectTarget
         : '/app'
-    setInMemoryAuthSession(session)
     setRedirectTarget(null)
     window.history.pushState({}, '', target)
     setAuthSession(session)
   }
 
   const handleLogout = () => {
-    clearInMemoryAuthSession()
     setRedirectTarget(null)
     setAuthSession(null)
+    void logoutFromServer()
     window.history.pushState({}, '', '/')
+  }
+
+  if (isRestoringSession) {
+    return (
+      <div className="login-page">
+        <div className="login-shell">
+          <section className="login-card" aria-busy="true" aria-label="Restaurando sesión">
+            <div className="login-brand">
+              <div className="brand-mark" aria-hidden="true">
+                <span>A</span>
+                <i />
+              </div>
+              <div className="brand-name">
+                AES <span>Nexus</span>
+              </div>
+            </div>
+            <div className="login-skeleton">
+              <div className="login-skeleton-line wide" />
+              <div className="login-skeleton-line" />
+              <div className="login-skeleton-line" />
+              <div className="login-skeleton-btn" />
+            </div>
+          </section>
+        </div>
+      </div>
+    )
   }
 
   if (!authSession) {
@@ -12102,6 +12742,16 @@ function AuthGate() {
       <LoginView
         onAuthenticated={handleAuthenticated}
         redirectedFromPath={redirectTarget}
+      />
+    )
+  }
+
+  if (onboardingPending) {
+    return (
+      <AccountSetupWizard
+        existingSession={authSession}
+        onLogout={handleLogout}
+        onCompleted={handleAuthenticated}
       />
     )
   }
@@ -12114,6 +12764,7 @@ export default function App() {
     <ToastProvider>
       <I18nProvider>
         <AuthGate />
+        <BackendRequestLoader />
       </I18nProvider>
     </ToastProvider>
   )

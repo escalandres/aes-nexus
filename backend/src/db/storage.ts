@@ -42,6 +42,7 @@ export interface CoreUserRecord {
   avatarInitials: string
   passwordHash: string
   status: 'active' | 'suspended'
+  mfaEnrolled?: boolean
   organizationIds: string[]
   rolesByOrg: Record<string, string[]>
   externalId: string | null
@@ -113,6 +114,15 @@ export interface ClientEntity extends TenantScopedEntity {
   addresses: ClientAddressEntity[]
 }
 
+export interface SupplierSubsidiaryAssignmentEntity {
+  subsidiaryId: string
+  isPrimary: boolean
+  localTaxId?: string | null
+  currency?: string | null
+  paymentTerms?: 'Contado' | 'Crédito 15 días' | 'Crédito 30 días' | 'Crédito 60 días' | null
+  notes?: string | null
+}
+
 export interface VendorEntity extends TenantScopedEntity {
   vendorCode: string | null
   entityType: 'company' | 'individual'
@@ -128,6 +138,9 @@ export interface VendorEntity extends TenantScopedEntity {
   paymentTerms: 'Contado' | 'Crédito 15 días' | 'Crédito 30 días' | 'Crédito 60 días'
   notes: string | null
   addresses: ClientAddressEntity[]
+  subsidiaryId?: string | null
+  additionalSubsidiaryIds?: string[]
+  subsidiaryAssignments?: SupplierSubsidiaryAssignmentEntity[]
 }
 
 export interface CatalogItemEntity extends TenantScopedEntity {
@@ -340,6 +353,12 @@ export interface ReturnWorkflowEntity extends TenantScopedEntity {
   steps: ReturnWorkflowStepRuleEntity[]
 }
 
+export interface EmployeeSubsidiaryAssignmentEntity {
+  subsidiaryId: string
+  isPrimary: boolean
+  assignmentReason: string | null
+}
+
 export interface EmployeeEntity extends TenantScopedEntity {
   employeeCode: string
   fullName: string
@@ -349,6 +368,8 @@ export interface EmployeeEntity extends TenantScopedEntity {
   departmentId: string | null
   locationId: string | null
   subsidiaryId: string | null
+  additionalSubsidiaryIds?: string[]
+  subsidiaryAssignments?: EmployeeSubsidiaryAssignmentEntity[]
   status: 'Activo' | 'Inactivo' | 'Vacaciones'
   contractType: string
   paymentFrequency: string
@@ -377,6 +398,8 @@ export interface PayrollReceiptLineEntity {
   employeeName: string
   roleTitle: string
   departmentName: string
+  primarySubsidiaryId?: string | null
+  primarySubsidiaryName?: string | null
   bankName?: string
   clabe?: string
   daysWorked: number
@@ -397,6 +420,8 @@ export interface PayrollRunEntity extends TenantScopedEntity {
   paymentDate: string
   status: 'Borrador' | 'Aprobada' | 'Pagada'
   paymentMethod: string
+  subsidiaryId?: string | null
+  subsidiaryName?: string | null
   employeesCount: number
   totalGross: number
   totalBonuses: number
@@ -1101,9 +1126,33 @@ export interface IdempotencyRecord {
   expiresAt: string
 }
 
+export interface RefreshTokenRecord {
+  id: string
+  familyId: string
+  userId: string
+  tokenHash: string
+  expiresAt: string
+  revokedAt: string | null
+  replacedByTokenId: string | null
+  createdAt: string
+}
+
+export interface PasswordResetTokenRecord {
+  id: string
+  userId: string
+  codeHash: string
+  attempts: number
+  maxAttempts: number
+  expiresAt: string
+  usedAt: string | null
+  createdAt: string
+}
+
 export interface DatabaseState {
   organizations: CoreOrganizationRecord[]
   users: CoreUserRecord[]
+  refreshTokens?: RefreshTokenRecord[]
+  passwordResetTokens?: PasswordResetTokenRecord[]
   apiKeys: ExternalApiKeyRecord[]
   roles: RoleDefinitionEntity[]
   clients: ClientEntity[]
@@ -1340,7 +1389,7 @@ function createInitialSeed(): DatabaseState {
           Gastos: { 'Resumen y control': 'full', 'Registro y pólizas': 'full', 'Presupuestos y alertas': 'full', 'Gastos recurrentes': 'full' },
           Reportes: { 'Resumen ejecutivo': 'full', 'Estado de Resultados': 'full', 'Finanzas y Tesorería': 'full', 'CxP y Pagos EBP': 'full', 'Ventas y CxC': 'full', 'Compras e Inventario': 'full', 'Nómina y RRHH': 'full' },
           Administración: { Subsidiarias: 'full', Departamentos: 'full', Ubicaciones: 'full', 'Flujos de devoluciones': 'full', Resumen: 'full', 'Historial de Auditoría': 'full' },
-          Configuración: { General: 'full', Organización: 'full', 'Idioma y región': 'full', Usuarios: 'full', 'Roles y permisos': 'full', Seguridad: 'full', Apariencia: 'full', Notificaciones: 'full', 'Umbrales de stock': 'full', Auditoría: 'full', Integraciones: 'full', 'Plan y facturación': 'full' },
+          Configuración: { General: 'full', Organización: 'full', 'Idioma y región': 'full', Monedas: 'full', Usuarios: 'full', 'Roles y permisos': 'full', Seguridad: 'full', Apariencia: 'full', Notificaciones: 'full', 'Umbrales de stock': 'full', Auditoría: 'full', Integraciones: 'full', 'Plan y facturación': 'full' },
         },
         externalId: null,
         externalSource: null,
@@ -3284,6 +3333,8 @@ function createInitialSeed(): DatabaseState {
     pushSubscriptions: [],
     notificationDeliveryLogs: [],
     attachments: [],
+    refreshTokens: [],
+    passwordResetTokens: [],
     auditLogs: [],
     idempotencyKeys: [],
     folioSequences: {},
@@ -3409,6 +3460,12 @@ export function readDb(): DatabaseState {
       }
       if (!Array.isArray(parsed.idempotencyKeys)) {
         parsed.idempotencyKeys = []
+      }
+      if (!Array.isArray(parsed.refreshTokens)) {
+        parsed.refreshTokens = []
+      }
+      if (!Array.isArray(parsed.passwordResetTokens)) {
+        parsed.passwordResetTokens = []
       }
       cachedState = parsed
       return cachedState

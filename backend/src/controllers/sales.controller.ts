@@ -1,9 +1,9 @@
 import type { Request, Response } from 'express'
 import { z } from 'zod'
 import { SalesService } from '../services/sales.service.ts'
-import { externalReferenceInputSchema, parsePaginationQuery } from '../validators/common.validator.ts'
+import { externalReferenceInputSchema, isoCurrencyCodeSchema, parsePaginationQuery } from '../validators/common.validator.ts'
 
-const currencyEnum = z.enum(['MXN', 'USD', 'EUR', 'VES', 'COP', 'BRL'])
+const currencyEnum = isoCurrencyCodeSchema
 
 const lineItemSchema = z.object({
   productId: z.string().max(64).nullable().optional(),

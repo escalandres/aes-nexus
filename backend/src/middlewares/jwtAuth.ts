@@ -10,7 +10,15 @@ import { isIpAllowed } from '../utils/ipAllowlist.ts'
 export interface JwtSessionPayload extends JwtPayload {
   sub: string
   actorType: 'user'
+  tokenType?: 'access' | 'refresh'
+  familyId?: string
   orgIds?: string[]
+}
+
+export interface JwtRefreshPayload extends JwtSessionPayload {
+  tokenType: 'refresh'
+  familyId: string
+  jti: string
 }
 
 declare global {
@@ -27,8 +35,41 @@ const PUBLIC_V1_ENDPOINTS = new Set<string>([
   'GET /health',
   'GET /auth/bootstrap-status',
   'POST /auth/bootstrap-admin',
+  'POST /auth/install/start',
   'POST /auth/login',
+  'POST /auth/login/mfa',
+  'POST /auth/login/fido2/options',
+  'POST /auth/login/fido2/verify',
+  'POST /auth/password-reset/request',
+  'POST /auth/password-reset/confirm',
+  'POST /auth/password-reset/mfa',
+  'POST /auth/refresh',
+  'POST /auth/logout',
 ])
+
+const PRE_MFA_ALLOWED_V1_ENDPOINTS = new Set<string>([
+  'GET /auth/me',
+  'POST /auth/logout',
+  'POST /auth/refresh',
+  'GET /auth/mfa/status',
+  'POST /auth/install/mfa-setup',
+  'POST /auth/install/verify-mfa',
+  'POST /auth/mfa/fido2/register-options',
+  'POST /auth/mfa/fido2/register-verify',
+])
+
+const PRE_SETUP_ALLOWED_V1_ENDPOINTS = new Set<string>([
+  ...PRE_MFA_ALLOWED_V1_ENDPOINTS,
+  'PUT /auth/install/localization',
+  'POST /auth/install/complete-company',
+])
+
+function normalizeEndpointRoute(req: Request): string {
+  const full = `${req.baseUrl || ''}${req.path || ''}`.replace(/\/+$/, '') || '/'
+  const stripped =
+    full.replace(/^\/(?:api\/)?v1(?=\/|$)/, '').replace(/^\/api(?=\/|$)/, '') || '/'
+  return `${req.method.toUpperCase()} ${stripped}`
+}
 
 const authRepo = new AuthRepository()
 const apiKeyRateWindows = new Map<string, number[]>()
@@ -58,6 +99,7 @@ export function signJwtSessionToken(
   return jwt.sign(
     {
       actorType: 'user',
+      tokenType: 'access',
       orgIds: organizationIds,
     },
     env.jwtSecret,
@@ -70,6 +112,34 @@ export function signJwtSessionToken(
       expiresIn: ttlSeconds,
     }
   )
+}
+
+export function signJwtRefreshToken(
+  userId: string,
+  organizationIds: string[] = [],
+  familyId: string = crypto.randomUUID(),
+  ttlSeconds: number = env.jwtRefreshExpiresInSeconds
+): { token: string; tokenId: string; familyId: string; expiresAtIso: string } {
+  const tokenId = crypto.randomUUID()
+  const expiresAtIso = new Date(Date.now() + ttlSeconds * 1000).toISOString()
+  const token = jwt.sign(
+    {
+      actorType: 'user',
+      tokenType: 'refresh',
+      familyId,
+      orgIds: organizationIds,
+    },
+    env.jwtSecret,
+    {
+      algorithm: 'HS256',
+      issuer: env.jwtIssuer,
+      audience: env.jwtAudience,
+      subject: userId,
+      jwtid: tokenId,
+      expiresIn: ttlSeconds,
+    }
+  )
+  return { token, tokenId, familyId, expiresAtIso }
 }
 
 export function verifyJwtSessionToken(token: string): JwtSessionPayload {
@@ -85,7 +155,9 @@ export function verifyJwtSessionToken(token: string): JwtSessionPayload {
       decoded === null ||
       typeof decoded.sub !== 'string' ||
       !decoded.sub.trim() ||
-      decoded.actorType !== 'user'
+      decoded.actorType !== 'user' ||
+      decoded.tokenType === 'refresh' ||
+      decoded.tokenType === 'mfa_challenge'
     ) {
       throw new AppError(401, 'UNAUTHORIZED', 'El token JWT no contiene una identidad de usuario válida.')
     }
@@ -103,6 +175,97 @@ export function verifyJwtSessionToken(token: string): JwtSessionPayload {
     }
 
     throw new AppError(401, 'UNAUTHORIZED', 'Token JWT inválido o firma incorrecta.')
+  }
+}
+
+export function signMfaChallengeToken(userId: string, organizationIds: string[] = []): string {
+  return jwt.sign(
+    {
+      actorType: 'mfa_challenge',
+      tokenType: 'mfa_challenge',
+      orgIds: organizationIds,
+    },
+    env.jwtSecret,
+    {
+      algorithm: 'HS256',
+      issuer: env.jwtIssuer,
+      audience: env.jwtAudience,
+      subject: userId,
+      jwtid: crypto.randomUUID(),
+      expiresIn: 300,
+    }
+  )
+}
+
+export function verifyMfaChallengeToken(token: string): { sub: string; orgIds: string[] } {
+  try {
+    const decoded = jwt.verify(token, env.jwtSecret, {
+      algorithms: ['HS256'],
+      issuer: env.jwtIssuer,
+      audience: env.jwtAudience,
+    })
+
+    if (
+      typeof decoded !== 'object' ||
+      decoded === null ||
+      typeof decoded.sub !== 'string' ||
+      !decoded.sub.trim() ||
+      decoded.actorType !== 'mfa_challenge' ||
+      decoded.tokenType !== 'mfa_challenge'
+    ) {
+      throw new AppError(401, 'UNAUTHORIZED', 'El desafío de verificación 2FA es inválido.')
+    }
+
+    const orgIds = Array.isArray(decoded.orgIds)
+      ? decoded.orgIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+      : []
+
+    return { sub: decoded.sub, orgIds }
+  } catch (err) {
+    if (err instanceof AppError) throw err
+    if (err instanceof jwt.TokenExpiredError) {
+      throw new AppError(401, 'UNAUTHORIZED', 'El código de desafío 2FA expiró. Vuelve a iniciar sesión.')
+    }
+    throw new AppError(401, 'UNAUTHORIZED', 'Desafío 2FA inválido o expirado.')
+  }
+}
+
+export function verifyJwtRefreshToken(token: string): JwtRefreshPayload {
+  try {
+    const decoded = jwt.verify(token, env.jwtSecret, {
+      algorithms: ['HS256'],
+      issuer: env.jwtIssuer,
+      audience: env.jwtAudience,
+    })
+
+    if (
+      typeof decoded !== 'object' ||
+      decoded === null ||
+      typeof decoded.sub !== 'string' ||
+      !decoded.sub.trim() ||
+      decoded.actorType !== 'user' ||
+      decoded.tokenType !== 'refresh' ||
+      typeof decoded.jti !== 'string' ||
+      !decoded.jti.trim() ||
+      typeof decoded.familyId !== 'string' ||
+      !decoded.familyId.trim()
+    ) {
+      throw new AppError(401, 'UNAUTHORIZED', 'El refresh token es inválido.')
+    }
+
+    return decoded as JwtRefreshPayload
+  } catch (err) {
+    if (err instanceof AppError) throw err
+
+    if (err instanceof jwt.TokenExpiredError) {
+      throw new AppError(401, 'UNAUTHORIZED', 'La sesión ha expirado. Inicia sesión nuevamente.')
+    }
+
+    if (err instanceof jwt.NotBeforeError) {
+      throw new AppError(401, 'UNAUTHORIZED', 'El refresh token aún no es válido.')
+    }
+
+    throw new AppError(401, 'UNAUTHORIZED', 'Refresh token inválido o firma incorrecta.')
   }
 }
 
@@ -173,6 +336,15 @@ export async function authenticateJwtAndTenantMiddleware(
 
     // 1) External Integration API Keys (nexus_live_ / nexus_sbx_) scoped to X-Organization-Id
     if (token.startsWith('nexus_live_') || token.startsWith('nexus_sbx_')) {
+      const setupMap = await authRepo.getOrganizationsSetupMap([orgId])
+      if (setupMap[orgId] !== true) {
+        throw new AppError(
+          403,
+          'INVALID_STATE_TRANSITION',
+          'La empresa aún no ha completado su constitución inicial.'
+        )
+      }
+
       const keyHash = hashSecretSha256(token)
       const keyRec = await authRepo.findActiveApiKeyByHash(orgId, keyHash)
       if (!keyRec) {
@@ -252,6 +424,24 @@ export async function authenticateJwtAndTenantMiddleware(
         403,
         'TENANT_MISMATCH',
         'El token JWT no autoriza el acceso a la organización solicitada.'
+      )
+    }
+
+    const normalizedRoute = normalizeEndpointRoute(req)
+    if (!user.mfaEnrolled && !PRE_MFA_ALLOWED_V1_ENDPOINTS.has(normalizedRoute)) {
+      throw new AppError(
+        403,
+        'INVALID_STATE_TRANSITION',
+        'Debes vincular y verificar tu autenticación en dos pasos (2FA) antes de acceder a este recurso.'
+      )
+    }
+
+    const setupMap = await authRepo.getOrganizationsSetupMap([orgId])
+    if (setupMap[orgId] !== true && !PRE_SETUP_ALLOWED_V1_ENDPOINTS.has(normalizedRoute)) {
+      throw new AppError(
+        403,
+        'INVALID_STATE_TRANSITION',
+        'Debes completar la constitución inicial de la empresa antes de acceder a este módulo.'
       )
     }
 

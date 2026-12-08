@@ -1,7 +1,7 @@
 import type { Request, Response } from 'express'
 import { z } from 'zod'
 import { FinanzasService } from '../services/finanzas.service.ts'
-import { externalReferenceInputSchema, parsePaginationQuery } from '../validators/common.validator.ts'
+import { externalReferenceInputSchema, isoCurrencyCodeSchema, parsePaginationQuery } from '../validators/common.validator.ts'
 
 const externalSourceSlugSchema = z
   .string()
@@ -69,7 +69,7 @@ const createBankAccountSchema = externalReferenceInputSchema.extend({
   accountNumber: z.string().trim().min(1).max(60),
   clabe: z.string().trim().max(24).optional(),
   balance: z.number().finite().optional(),
-  currency: z.enum(['MXN', 'USD', 'EUR', 'VES', 'COP', 'BRL']).optional(),
+  currency: isoCurrencyCodeSchema.optional(),
   type: bankAccountTypeEnum.optional(),
   chartAccountId: refIdSchema.nullable().optional(),
   chartAccountCode: z.string().trim().max(32).nullable().optional(),

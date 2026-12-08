@@ -37,6 +37,7 @@ import {
   type GlobalSearchItem,
   type GlobalSearchTarget,
 } from '../services/globalSearchService'
+import { SearchResultsSkeleton } from './DbSkeletons'
 
 export type {
   GlobalSearchEntityType,
@@ -482,7 +483,9 @@ export function GlobalSearchModal({
         </div>
 
         <div className="global-search-results" ref={listRef}>
-          {flatSelectableItems.length === 0 && !isSearching ? (
+          {isSearching && flatSelectableItems.length === 0 ? (
+            <SearchResultsSkeleton rows={5} />
+          ) : flatSelectableItems.length === 0 ? (
             <div className="global-search-empty">
               <BookOpen size={20} />
               <strong>Sin coincidencias para &ldquo;{query.trim() || FILTER_TABS.find((t) => t.id === effectiveFilter)?.label}&rdquo;</strong>

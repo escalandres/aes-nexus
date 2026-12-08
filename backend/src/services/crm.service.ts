@@ -5,17 +5,22 @@ import type {
   OpportunityStage,
   PayrollReceiptLineEntity,
   PayrollRunEntity,
+  SupplierSubsidiaryAssignmentEntity,
 } from '../db/storage.ts'
 import { AppError } from '../errors/AppError.ts'
 import { ActivityRepository } from '../repositories/activity.repository.ts'
 import { AuditRepository } from '../repositories/audit.repository.ts'
 import { ClientsRepository } from '../repositories/clients.repository.ts'
 import { EmpleadoRepository } from '../repositories/empleado.repository.ts'
+import { EmpresaRepository } from '../repositories/empresa.repository.ts'
 import { ExternalMappingsRepository } from '../repositories/externalMappings.repository.ts'
 import { OpportunityRepository } from '../repositories/opportunity.repository.ts'
 import { PayrollRepository } from '../repositories/payroll.repository.ts'
 import { SupplierBankAccountRepository } from '../repositories/supplierBankAccount.repository.ts'
-import { VendorsRepository } from '../repositories/vendors.repository.ts'
+import {
+  normalizeVendorSubsidiaryAssignments,
+  VendorsRepository,
+} from '../repositories/vendors.repository.ts'
 import type { PaginationQuery, TenantContext } from '../types/common.ts'
 import { resolveExternalFields } from './integrations.service.ts'
 
@@ -45,6 +50,12 @@ function normalizePayrollReceipts(
       employeeName: r.employeeName.trim(),
       roleTitle: r.roleTitle?.trim() || '',
       departmentName: r.departmentName?.trim() || '',
+      ...(r.primarySubsidiaryId !== undefined
+        ? { primarySubsidiaryId: r.primarySubsidiaryId || null }
+        : {}),
+      ...(r.primarySubsidiaryName !== undefined
+        ? { primarySubsidiaryName: r.primarySubsidiaryName?.trim() || null }
+        : {}),
       ...(r.bankName ? { bankName: r.bankName.trim() } : {}),
       ...(r.clabe ? { clabe: r.clabe.trim() } : {}),
       daysWorked: Number(r.daysWorked ?? 15),
@@ -80,11 +91,108 @@ export class CrmService {
   private readonly vendorsRepo = new VendorsRepository()
   private readonly bankAccountsRepo = new SupplierBankAccountRepository()
   private readonly employeesRepo = new EmpleadoRepository()
+  private readonly empresaRepo = new EmpresaRepository()
   private readonly payrollRepo = new PayrollRepository()
   private readonly opportunitiesRepo = new OpportunityRepository()
   private readonly activitiesRepo = new ActivityRepository()
   private readonly mappingsRepo = new ExternalMappingsRepository()
   private readonly auditRepo = new AuditRepository()
+
+  private async validateTenantSubsidiaryIds(organizationId: string, candidateIds: string[]) {
+    const uniqueIds = Array.from(new Set(candidateIds.filter(Boolean)))
+    if (uniqueIds.length === 0) return
+    await Promise.all(
+      uniqueIds.map(async (subId) => {
+        const sub = await this.empresaRepo.findById(organizationId, subId)
+        if (!sub) {
+          throw new AppError(
+            400,
+            'VALIDATION_ERROR',
+            'Una o más subsidiarias seleccionadas no existen o no pertenecen a la organización.'
+          )
+        }
+      })
+    )
+  }
+
+  private async resolvePayrollSubsidiaryContext(
+    organizationId: string,
+    subsidiaryId: string | null | undefined,
+    subsidiaryName: string | null | undefined,
+    receipts: PayrollReceiptLineEntity[]
+  ): Promise<{
+    subsidiaryId: string | null
+    subsidiaryName: string | null
+    receipts: PayrollReceiptLineEntity[]
+  }> {
+    const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+    const cleanRunSubId =
+      typeof subsidiaryId === 'string' && subsidiaryId.trim() ? subsidiaryId.trim() : null
+
+    const subIdsToCheck: string[] = []
+    if (cleanRunSubId) subIdsToCheck.push(cleanRunSubId)
+    for (const rec of receipts) {
+      if (rec.primarySubsidiaryId) subIdsToCheck.push(rec.primarySubsidiaryId)
+    }
+    await this.validateTenantSubsidiaryIds(organizationId, subIdsToCheck)
+
+    const subNameCache = new Map<string, string>()
+    const getSubName = async (id: string | null | undefined): Promise<string | null> => {
+      if (!id || !UUID_RE.test(id)) return null
+      const cached = subNameCache.get(id)
+      if (cached) return cached
+      const sub = await this.empresaRepo.findById(organizationId, id)
+      const label = sub ? sub.tradeName || sub.legalName : null
+      if (label) subNameCache.set(id, label)
+      return label
+    }
+
+    const resolvedRunSubName = cleanRunSubId
+      ? (await getSubName(cleanRunSubId)) ?? (subsidiaryName?.trim() || null)
+      : subsidiaryName?.trim() || null
+
+    const empSubCache = new Map<string, string | null>()
+    const enrichedReceipts: PayrollReceiptLineEntity[] = []
+
+    for (const rec of receipts) {
+      let empPrimarySubId = empSubCache.get(rec.employeeId)
+      if (empPrimarySubId === undefined) {
+        if (UUID_RE.test(rec.employeeId)) {
+          const emp = await this.employeesRepo.findById(organizationId, rec.employeeId)
+          empPrimarySubId = emp?.subsidiaryId ?? null
+        } else {
+          empPrimarySubId = null
+        }
+        empSubCache.set(rec.employeeId, empPrimarySubId)
+      }
+
+      const effectivePrimarySubId = empPrimarySubId || rec.primarySubsidiaryId || null
+
+      if (cleanRunSubId && empPrimarySubId && empPrimarySubId !== cleanRunSubId) {
+        const empSubLabel = (await getSubName(empPrimarySubId)) || empPrimarySubId
+        throw new AppError(
+          422,
+          'VALIDATION_ERROR',
+          `El colaborador '${rec.employeeName}' tiene como subsidiaria principal '${empSubLabel}'. Su nómina debe quedar ligada a su subsidiaria principal.`
+        )
+      }
+
+      const resolvedRecSubName =
+        (await getSubName(effectivePrimarySubId)) || rec.primarySubsidiaryName || null
+
+      enrichedReceipts.push({
+        ...rec,
+        ...(effectivePrimarySubId ? { primarySubsidiaryId: effectivePrimarySubId } : {}),
+        ...(resolvedRecSubName ? { primarySubsidiaryName: resolvedRecSubName } : {}),
+      })
+    }
+
+    return {
+      subsidiaryId: cleanRunSubId,
+      subsidiaryName: resolvedRunSubName,
+      receipts: enrichedReceipts,
+    }
+  }
 
   // --- Summary ---
   async getSummary(ctx: TenantContext) {
@@ -361,8 +469,8 @@ export class CrmService {
   }
 
   // --- Vendors ---
-  async listVendors(ctx: TenantContext, query: PaginationQuery) {
-    return this.vendorsRepo.list(ctx.organizationId, query, ctx.requestId)
+  async listVendors(ctx: TenantContext, query: PaginationQuery, subsidiaryIdFilter?: string) {
+    return this.vendorsRepo.list(ctx.organizationId, query, ctx.requestId, subsidiaryIdFilter)
   }
 
   async getVendor(ctx: TenantContext, id: string) {
@@ -387,6 +495,9 @@ export class CrmService {
       currency?: string
       paymentTerms?: 'Contado' | 'Crédito 15 días' | 'Crédito 30 días' | 'Crédito 60 días'
       notes?: string | null
+      subsidiaryId?: string | null
+      additionalSubsidiaryIds?: string[]
+      subsidiaryAssignments?: Array<Partial<SupplierSubsidiaryAssignmentEntity> & { subsidiaryId: string }>
       addresses?: Array<{
         id?: string
         street?: string
@@ -414,6 +525,17 @@ export class CrmService {
       }
     }
 
+    const normalizedSubs = normalizeVendorSubsidiaryAssignments(
+      input.subsidiaryId,
+      input.additionalSubsidiaryIds,
+      input.subsidiaryAssignments
+    )
+    const candidateSubIds = [
+      ...(normalizedSubs.primarySubsidiaryId ? [normalizedSubs.primarySubsidiaryId] : []),
+      ...normalizedSubs.additionalSubsidiaryIds,
+    ]
+    await this.validateTenantSubsidiaryIds(ctx.organizationId, candidateSubIds)
+
     const created = await this.vendorsRepo.create(ctx.organizationId, {
       vendorCode: input.vendorCode ?? null,
       entityType: input.entityType ?? 'company',
@@ -428,6 +550,9 @@ export class CrmService {
       currency: input.currency ?? 'MXN',
       paymentTerms: input.paymentTerms ?? 'Crédito 30 días',
       notes: input.notes ?? null,
+      subsidiaryId: normalizedSubs.primarySubsidiaryId,
+      additionalSubsidiaryIds: normalizedSubs.additionalSubsidiaryIds,
+      subsidiaryAssignments: normalizedSubs.subsidiaryAssignments,
       addresses: (input.addresses || []).map((a) => ({
         ...a,
         country: a.country || input.country || 'MX',
@@ -493,7 +618,39 @@ export class CrmService {
       extPatch = ext
     }
 
-    const updated = await this.vendorsRepo.update(ctx.organizationId, id, { ...patch, ...extPatch })
+    const subPatch: Record<string, unknown> = {}
+    if (
+      patch.subsidiaryId !== undefined ||
+      patch.additionalSubsidiaryIds !== undefined ||
+      patch.subsidiaryAssignments !== undefined
+    ) {
+      const normalizedSubs = normalizeVendorSubsidiaryAssignments(
+        patch.subsidiaryId !== undefined
+          ? (patch.subsidiaryId as string | null | undefined)
+          : existing.subsidiaryId,
+        patch.additionalSubsidiaryIds !== undefined
+          ? (patch.additionalSubsidiaryIds as string[] | undefined)
+          : patch.subsidiaryAssignments !== undefined
+            ? undefined
+            : existing.additionalSubsidiaryIds,
+        patch.subsidiaryAssignments !== undefined
+          ? (patch.subsidiaryAssignments as Array<Partial<SupplierSubsidiaryAssignmentEntity> & { subsidiaryId?: string }> | undefined)
+          : existing.subsidiaryAssignments
+      )
+      await this.validateTenantSubsidiaryIds(ctx.organizationId, [
+        ...(normalizedSubs.primarySubsidiaryId ? [normalizedSubs.primarySubsidiaryId] : []),
+        ...normalizedSubs.additionalSubsidiaryIds,
+      ])
+      subPatch.subsidiaryId = normalizedSubs.primarySubsidiaryId
+      subPatch.additionalSubsidiaryIds = normalizedSubs.additionalSubsidiaryIds
+      subPatch.subsidiaryAssignments = normalizedSubs.subsidiaryAssignments
+    }
+
+    const updated = await this.vendorsRepo.update(ctx.organizationId, id, {
+      ...patch,
+      ...subPatch,
+      ...extPatch,
+    })
     if (!updated) throw new AppError(404, 'RESOURCE_NOT_FOUND', 'Proveedor no encontrado.')
 
     await this.auditRepo.append({
@@ -685,8 +842,8 @@ export class CrmService {
   }
 
   // --- Payroll Runs (Nómina) ---
-  async listPayrollRuns(ctx: TenantContext, query: PaginationQuery) {
-    return this.payrollRepo.list(ctx.organizationId, query, ctx.requestId)
+  async listPayrollRuns(ctx: TenantContext, query: PaginationQuery, subsidiaryId?: string) {
+    return this.payrollRepo.list(ctx.organizationId, query, ctx.requestId, subsidiaryId)
   }
 
   async getPayrollRun(ctx: TenantContext, id: string) {
@@ -706,6 +863,8 @@ export class CrmService {
       paymentDate: string
       status?: PayrollRunEntity['status']
       paymentMethod?: string
+      subsidiaryId?: string | null
+      subsidiaryName?: string | null
       employeesCount?: number
       totalGross?: number
       totalBonuses?: number
@@ -738,7 +897,14 @@ export class CrmService {
       }
     }
 
-    const receipts = input.receipts ? normalizePayrollReceipts(input.receipts) : []
+    const normalizedReceipts = input.receipts ? normalizePayrollReceipts(input.receipts) : []
+    const resolvedSub = await this.resolvePayrollSubsidiaryContext(
+      ctx.organizationId,
+      input.subsidiaryId,
+      input.subsidiaryName,
+      normalizedReceipts
+    )
+    const receipts = resolvedSub.receipts
     const receiptTotals = summarizeReceipts(receipts)
 
     const totalGross = input.totalGross ?? receiptTotals.totalGross
@@ -759,6 +925,8 @@ export class CrmService {
       paymentDate: input.paymentDate,
       status: input.status ?? 'Borrador',
       paymentMethod: input.paymentMethod?.trim() || 'Transferencia SPEI',
+      subsidiaryId: resolvedSub.subsidiaryId,
+      subsidiaryName: resolvedSub.subsidiaryName,
       employeesCount: input.employeesCount ?? receiptTotals.employeesCount,
       totalGross,
       totalBonuses,
@@ -789,7 +957,7 @@ export class CrmService {
       actorName: ctx.actorName,
       entityType: 'Nómina',
       entityId: created.id,
-      summary: `Creación de nómina '${created.folio}' (${created.periodLabel}) por $${created.totalNet.toFixed(2)}.`,
+      summary: `Creación de nómina '${created.folio}' (${created.periodLabel})${created.subsidiaryName ? ` [${created.subsidiaryName}]` : ''} por $${created.totalNet.toFixed(2)}.`,
       externalId: ext.externalId,
       externalSource: ext.externalSource,
       externalSyncedAt: ext.externalSyncedAt,
@@ -831,12 +999,34 @@ export class CrmService {
     }
 
     const nextPatch: Partial<PayrollRunEntity> = { ...(patch as Partial<PayrollRunEntity>), ...extPatch }
+    const candidateSubId =
+      patch.subsidiaryId !== undefined
+        ? (patch.subsidiaryId as string | null)
+        : existing.subsidiaryId ?? null
+    const candidateSubName =
+      patch.subsidiaryName !== undefined
+        ? (patch.subsidiaryName as string | null)
+        : existing.subsidiaryName ?? null
+    const candidateReceipts = Array.isArray(patch.receipts)
+      ? normalizePayrollReceipts(
+          patch.receipts as Array<Partial<PayrollReceiptLineEntity> & { employeeId: string; employeeName: string }>
+        )
+      : existing.receipts
+
+    const resolvedSub = await this.resolvePayrollSubsidiaryContext(
+      ctx.organizationId,
+      candidateSubId,
+      candidateSubName,
+      candidateReceipts
+    )
+    if (patch.subsidiaryId !== undefined || patch.subsidiaryName !== undefined) {
+      nextPatch.subsidiaryId = resolvedSub.subsidiaryId
+      nextPatch.subsidiaryName = resolvedSub.subsidiaryName
+    }
+
     if (Array.isArray(patch.receipts)) {
-      const normalized = normalizePayrollReceipts(
-        patch.receipts as Array<Partial<PayrollReceiptLineEntity> & { employeeId: string; employeeName: string }>
-      )
-      const totals = summarizeReceipts(normalized)
-      nextPatch.receipts = normalized
+      const totals = summarizeReceipts(resolvedSub.receipts)
+      nextPatch.receipts = resolvedSub.receipts
       if (patch.employeesCount === undefined) nextPatch.employeesCount = totals.employeesCount
       if (patch.totalGross === undefined) nextPatch.totalGross = totals.totalGross
       if (patch.totalBonuses === undefined) nextPatch.totalBonuses = totals.totalBonuses

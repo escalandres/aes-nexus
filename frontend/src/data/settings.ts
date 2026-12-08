@@ -48,6 +48,7 @@ export const SYSTEM_MODULE_SECTIONS = {
     'General',
     'Organización',
     'Idioma y región',
+    'Monedas',
     'Usuarios',
     'Roles y permisos',
     'Seguridad',
@@ -277,6 +278,7 @@ export const DEFAULT_ROLE_SECTION_PERMISSIONS: Record<BuiltInRoleKey, RoleSectio
     },
     Configuración: {
       'Idioma y región': 'edit',
+      Monedas: 'view',
       Apariencia: 'edit',
     },
   }),
@@ -382,6 +384,7 @@ const SECTION_TO_CAPABILITY_BRIDGE: Record<string, Record<string, RoleCapability
   Configuración: {
     General: ['sysConfig'],
     Organización: ['sysConfig'],
+    Monedas: ['sysConfig', 'balanceReports'],
     Usuarios: ['manageUsers'],
     'Roles y permisos': ['manageUsers'],
     Seguridad: ['sysConfig'],
@@ -1654,6 +1657,7 @@ export interface WorkspaceUserRecord {
   role: RoleKey
   roles?: RoleKey[]
   status: 'active' | 'suspended'
+  mfaEnrolled?: boolean
   lastLogin: string
   avatarInitials: string
 }

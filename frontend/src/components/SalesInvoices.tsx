@@ -27,7 +27,7 @@ interface SalesInvoiceClientOption {
   email?: string
   rfc?: string
   paymentTerms?: string
-  currency?: 'MXN' | 'USD'
+  currency?: string
 }
 
 interface SalesInvoicesProps {
@@ -45,13 +45,18 @@ interface SalesInvoicesProps {
   onNavigateToOrder?: (orderFolio: string) => void
 }
 
-const formatMoney = (amount: number, currency: 'MXN' | 'USD' = 'MXN') =>
-  new Intl.NumberFormat('es-MX', {
-    style: 'currency',
-    currency,
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(amount)
+const formatMoney = (amount: number, currency: string = 'MXN') => {
+  try {
+    return new Intl.NumberFormat('es-MX', {
+      style: 'currency',
+      currency,
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(amount)
+  } catch {
+    return `${currency} ${amount.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+  }
+}
 
 const MONTHS_ES = [
   'ene',
@@ -262,7 +267,7 @@ export function SalesInvoices({
       total: subtotal + tax,
       pct: 100,
       items: directItems,
-      currency: (clientMatch?.currency || 'MXN') as 'MXN' | 'USD',
+      currency: clientMatch?.currency || 'MXN',
     }
   }, [
     sourceMode,

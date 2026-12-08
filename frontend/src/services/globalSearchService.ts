@@ -338,6 +338,7 @@ export async function searchGlobalIndexApi({
 
       const remote = await apiRequest<BackendSearchPayload>(`/search?${qs.toString()}`, {
         signal,
+        silentLoader: true,
       })
 
       const localById = new Map(items.map((it) => [it.id, it]))

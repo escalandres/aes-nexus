@@ -1,6 +1,17 @@
 import crypto from 'node:crypto'
+import {
+  generateAuthenticationOptions,
+  verifyAuthenticationResponse,
+  type AuthenticationResponseJSON,
+  type AuthenticatorTransport,
+} from '@simplewebauthn/server'
+import { env } from '../config/env.ts'
 import { AppError } from '../errors/AppError.ts'
 import { AuditRepository } from '../repositories/audit.repository.ts'
+import {
+  AuthRepository,
+  type StoredMfaCredential,
+} from '../repositories/auth.repository.ts'
 import { ConfiguracionRepository } from '../repositories/configuracion.repository.ts'
 import type {
   PaginationQuery,
@@ -9,14 +20,39 @@ import type {
   TenantContext,
 } from '../types/common.ts'
 import { validateIpAllowlist } from '../utils/ipAllowlist.ts'
+import { verifyPassword } from '../utils/passwordHash.ts'
+import { decryptMfaSecret, hashRecoveryCode, verifyTotpCode } from '../utils/totp.ts'
 import { assertSafeExternalUrl } from '../utils/urlSecurity.ts'
+import { base64UrlToUint8Array, type WebAuthnContext } from '../utils/webauthn.ts'
 import { resolveExternalFields } from './integrations.service.ts'
+import { notificacionesService } from './notificaciones.service.ts'
 import { dispatchCommercialIntegrationSync, schedulerService } from './scheduler.service.ts'
 
 export { assertSafeExternalUrl }
 
+const ACCOUNT_REFRESH_MAX_FAILURES = 5
+const ACCOUNT_REFRESH_LOCKOUT_MS = 15 * 60_000
+const WEBAUTHN_STEPUP_TTL_MS = 5 * 60_000
+const accountRefreshFailures = new Map<string, { count: number; lockedUntil: number }>()
+
+function timingSafeHexEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8')
+  const bufB = Buffer.from(b, 'utf8')
+  if (bufA.length !== bufB.length) return false
+  return crypto.timingSafeEqual(bufA, bufB)
+}
+
+function maskEmailHint(email: string | null): string | null {
+  if (!email || !email.includes('@')) return null
+  const [local, domain] = email.split('@')
+  if (!local || !domain) return null
+  const prefix = local.slice(0, Math.min(2, local.length))
+  return `${prefix}***@${domain}`
+}
+
 export class ConfiguracionService {
   private readonly repo = new ConfiguracionRepository()
+  private readonly authRepo = new AuthRepository()
   private readonly auditRepo = new AuditRepository()
 
   // --- Workspace Settings ---
@@ -78,7 +114,65 @@ export class ConfiguracionService {
     sectionLabel: string,
     patch: Record<string, unknown>
   ) {
-    const updated = await this.repo.updateSettingsSection(ctx.organizationId, section, patch)
+    let normalizedPatch = { ...patch }
+    if (section === 'generalSettings') {
+      const existing = await this.repo.getOrCreateSettings(ctx.organizationId)
+      const isConstituted = existing.generalSettings?.setupCompleted === true
+      const currentMainCountry =
+        typeof existing.generalSettings?.mainCountry === 'string'
+          ? existing.generalSettings.mainCountry.trim()
+          : undefined
+      const currentReportingCurrency =
+        typeof existing.generalSettings?.reportingCurrency === 'string' &&
+        /^[A-Z]{3}$/.test(existing.generalSettings.reportingCurrency.trim().toUpperCase())
+          ? existing.generalSettings.reportingCurrency.trim().toUpperCase()
+          : await this.repo.getOrganizationReportingCurrency(ctx.organizationId)
+
+      const incomingCountry =
+        typeof patch.mainCountry === 'string' ? patch.mainCountry.trim() : undefined
+      if (
+        isConstituted &&
+        incomingCountry &&
+        currentMainCountry &&
+        incomingCountry.toLowerCase() !== currentMainCountry.toLowerCase()
+      ) {
+        throw new AppError(
+          409,
+          'INVALID_STATE_TRANSITION',
+          'El país principal de operación no puede modificarse una vez constituida la empresa.'
+        )
+      }
+
+      const rawRep =
+        typeof patch.reportingCurrency === 'string'
+          ? patch.reportingCurrency.trim().toUpperCase()
+          : undefined
+      if (isConstituted && rawRep && rawRep !== currentReportingCurrency) {
+        throw new AppError(
+          409,
+          'INVALID_STATE_TRANSITION',
+          'La moneda de reporte consolidado no puede modificarse una vez constituida la empresa.'
+        )
+      }
+
+      if (rawRep && !isConstituted) {
+        if (!/^[A-Z]{3}$/.test(rawRep)) {
+          throw new AppError(400, 'VALIDATION_ERROR', 'La moneda principal debe ser un código ISO-4217 de 3 letras.')
+        }
+        normalizedPatch.reportingCurrency = rawRep
+        await this.repo.syncOrganizationReportingCurrency(ctx.organizationId, rawRep)
+      }
+      const effectiveRep = isConstituted ? currentReportingCurrency : rawRep || currentReportingCurrency
+      const rawCurrenciesCfg =
+        patch.currenciesConfig !== undefined
+          ? patch.currenciesConfig
+          : existing.generalSettings?.currenciesConfig
+      if (rawCurrenciesCfg !== undefined) {
+        normalizedPatch.currenciesConfig = this.normalizeCurrenciesConfig(rawCurrenciesCfg, effectiveRep)
+      }
+    }
+
+    const updated = await this.repo.updateSettingsSection(ctx.organizationId, section, normalizedPatch)
     await this.auditRepo.append({
       organizationId: ctx.organizationId,
       category: 'settings',
@@ -92,6 +186,259 @@ export class ConfiguracionService {
       organizationId: updated.organizationId,
       section,
       data: updated[section],
+      updatedAt: updated.updatedAt,
+    }
+  }
+
+  private static readonly BASE_CURRENCY_CATALOG: ReadonlyArray<{
+    code: string
+    name: string
+    symbol: string
+    rateToMxn: number
+    decimals: 0 | 2 | 4
+    defaultEnabled: boolean
+  }> = [
+    { code: 'MXN', name: 'Peso mexicano', symbol: '$', rateToMxn: 1, decimals: 2, defaultEnabled: true },
+    { code: 'USD', name: 'Dólar estadounidense', symbol: 'US$', rateToMxn: 17.5, decimals: 2, defaultEnabled: true },
+    { code: 'EUR', name: 'Euro', symbol: '€', rateToMxn: 19.1, decimals: 2, defaultEnabled: true },
+    { code: 'VES', name: 'Bolívar venezolano', symbol: 'Bs.', rateToMxn: 0.39, decimals: 2, defaultEnabled: false },
+    { code: 'COP', name: 'Peso colombiano', symbol: 'COL$', rateToMxn: 0.0042, decimals: 0, defaultEnabled: false },
+    { code: 'BRL', name: 'Real brasileño', symbol: 'R$', rateToMxn: 3.05, decimals: 2, defaultEnabled: false },
+    { code: 'GBP', name: 'Libra esterlina', symbol: '£', rateToMxn: 22.15, decimals: 2, defaultEnabled: false },
+    { code: 'CAD', name: 'Dólar canadiense', symbol: 'CA$', rateToMxn: 12.65, decimals: 2, defaultEnabled: false },
+    { code: 'ARS', name: 'Peso argentino', symbol: 'ARS$', rateToMxn: 0.017, decimals: 2, defaultEnabled: false },
+    { code: 'CLP', name: 'Peso chileno', symbol: 'CLP$', rateToMxn: 0.018, decimals: 0, defaultEnabled: false },
+    { code: 'PEN', name: 'Sol peruano', symbol: 'S/', rateToMxn: 4.65, decimals: 2, defaultEnabled: false },
+    { code: 'GTQ', name: 'Quetzal guatemalteco', symbol: 'Q', rateToMxn: 2.26, decimals: 2, defaultEnabled: false },
+    { code: 'CRC', name: 'Colón costarricense', symbol: '₡', rateToMxn: 0.034, decimals: 2, defaultEnabled: false },
+    { code: 'DOP', name: 'Peso dominicano', symbol: 'RD$', rateToMxn: 0.29, decimals: 2, defaultEnabled: false },
+    { code: 'PAB', name: 'Balboa panameño', symbol: 'B/.', rateToMxn: 17.5, decimals: 2, defaultEnabled: false },
+    { code: 'UYU', name: 'Peso uruguayo', symbol: '$U', rateToMxn: 0.41, decimals: 2, defaultEnabled: false },
+    { code: 'PYG', name: 'Guaraní paraguayo', symbol: '₲', rateToMxn: 0.0023, decimals: 0, defaultEnabled: false },
+    { code: 'BOB', name: 'Boliviano', symbol: 'Bs', rateToMxn: 2.53, decimals: 2, defaultEnabled: false },
+    { code: 'HNL', name: 'Lempira hondureño', symbol: 'L', rateToMxn: 0.7, decimals: 2, defaultEnabled: false },
+    { code: 'NIO', name: 'Córdoba nicaragüense', symbol: 'C$', rateToMxn: 0.47, decimals: 2, defaultEnabled: false },
+    { code: 'JMD', name: 'Dólar jamaiquino', symbol: 'J$', rateToMxn: 0.11, decimals: 2, defaultEnabled: false },
+    { code: 'TTD', name: 'Dólar de Trinidad y Tobago', symbol: 'TT$', rateToMxn: 2.58, decimals: 2, defaultEnabled: false },
+    { code: 'CHF', name: 'Franco suizo', symbol: 'CHF', rateToMxn: 19.9, decimals: 2, defaultEnabled: false },
+    { code: 'SEK', name: 'Corona sueca', symbol: 'kr', rateToMxn: 1.66, decimals: 2, defaultEnabled: false },
+    { code: 'NOK', name: 'Corona noruega', symbol: 'kr', rateToMxn: 1.61, decimals: 2, defaultEnabled: false },
+    { code: 'DKK', name: 'Corona danesa', symbol: 'kr', rateToMxn: 2.56, decimals: 2, defaultEnabled: false },
+    { code: 'PLN', name: 'Złoty polaco', symbol: 'zł', rateToMxn: 4.42, decimals: 2, defaultEnabled: false },
+    { code: 'CZK', name: 'Corona checa', symbol: 'Kč', rateToMxn: 0.75, decimals: 2, defaultEnabled: false },
+    { code: 'HUF', name: 'Forinto húngaro', symbol: 'Ft', rateToMxn: 0.047, decimals: 2, defaultEnabled: false },
+    { code: 'RON', name: 'Leu rumano', symbol: 'lei', rateToMxn: 3.84, decimals: 2, defaultEnabled: false },
+    { code: 'TRY', name: 'Lira turca', symbol: '₺', rateToMxn: 0.5, decimals: 2, defaultEnabled: false },
+    { code: 'JPY', name: 'Yen japonés', symbol: '¥', rateToMxn: 0.115, decimals: 0, defaultEnabled: false },
+    { code: 'CNY', name: 'Yuan chino', symbol: '¥', rateToMxn: 2.42, decimals: 2, defaultEnabled: false },
+    { code: 'HKD', name: 'Dólar de Hong Kong', symbol: 'HK$', rateToMxn: 2.25, decimals: 2, defaultEnabled: false },
+    { code: 'SGD', name: 'Dólar de Singapur', symbol: 'S$', rateToMxn: 13.05, decimals: 2, defaultEnabled: false },
+    { code: 'KRW', name: 'Won surcoreano', symbol: '₩', rateToMxn: 0.0126, decimals: 0, defaultEnabled: false },
+    { code: 'TWD', name: 'Nuevo dólar taiwanés', symbol: 'NT$', rateToMxn: 0.54, decimals: 2, defaultEnabled: false },
+    { code: 'INR', name: 'Rupia india', symbol: '₹', rateToMxn: 0.207, decimals: 2, defaultEnabled: false },
+    { code: 'IDR', name: 'Rupia indonesia', symbol: 'Rp', rateToMxn: 0.0011, decimals: 0, defaultEnabled: false },
+    { code: 'THB', name: 'Baht tailandés', symbol: '฿', rateToMxn: 0.51, decimals: 2, defaultEnabled: false },
+    { code: 'PHP', name: 'Peso filipino', symbol: '₱', rateToMxn: 0.3, decimals: 2, defaultEnabled: false },
+    { code: 'MYR', name: 'Ringgit malayo', symbol: 'RM', rateToMxn: 3.95, decimals: 2, defaultEnabled: false },
+    { code: 'VND', name: 'Dong vietnamita', symbol: '₫', rateToMxn: 0.0007, decimals: 0, defaultEnabled: false },
+    { code: 'AUD', name: 'Dólar australiano', symbol: 'A$', rateToMxn: 11.45, decimals: 2, defaultEnabled: false },
+    { code: 'NZD', name: 'Dólar neozelandés', symbol: 'NZ$', rateToMxn: 10.35, decimals: 2, defaultEnabled: false },
+    { code: 'AED', name: 'Dírham de Emiratos Árabes', symbol: 'AED', rateToMxn: 4.76, decimals: 2, defaultEnabled: false },
+    { code: 'SAR', name: 'Riyal saudí', symbol: 'SAR', rateToMxn: 4.66, decimals: 2, defaultEnabled: false },
+    { code: 'ILS', name: 'Nuevo séquel israelí', symbol: '₪', rateToMxn: 4.78, decimals: 2, defaultEnabled: false },
+    { code: 'ZAR', name: 'Rand sudafricano', symbol: 'R', rateToMxn: 0.97, decimals: 2, defaultEnabled: false },
+  ]
+
+  private normalizeCurrenciesConfig(
+    raw: unknown,
+    reportingCurrency: string
+  ): {
+    allowMultiCurrency: boolean
+    autoConvertReports: boolean
+    currencies: Array<{
+      code: string
+      name: string
+      symbol: string
+      rateToMxn: number
+      decimals: 0 | 2 | 4
+      enabled: boolean
+      isCustom: boolean
+      notes?: string
+    }>
+  } {
+    const primaryCode = /^[A-Z]{3}$/.test(reportingCurrency) ? reportingCurrency : 'MXN'
+    const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
+    const allowMultiCurrency = typeof obj.allowMultiCurrency === 'boolean' ? obj.allowMultiCurrency : true
+    const autoConvertReports = typeof obj.autoConvertReports === 'boolean' ? obj.autoConvertReports : true
+
+    const rawList = Array.isArray(obj.currencies) ? obj.currencies : []
+    const byCode = new Map<
+      string,
+      {
+        code: string
+        name: string
+        symbol: string
+        rateToMxn: number
+        decimals: 0 | 2 | 4
+        enabled: boolean
+        isCustom: boolean
+        notes?: string
+      }
+    >()
+
+    if (rawList.length > 0) {
+      for (const item of rawList) {
+        if (!item || typeof item !== 'object') continue
+        const rec = item as Record<string, unknown>
+        const code = String(rec.code || '').trim().toUpperCase()
+        if (!/^[A-Z]{3}$/.test(code) || byCode.has(code)) continue
+        const catalogMatch = ConfiguracionService.BASE_CURRENCY_CATALOG.find((c) => c.code === code)
+        const name = String(rec.name || catalogMatch?.name || code).trim().slice(0, 80) || code
+        const symbol = String(rec.symbol || catalogMatch?.symbol || code).trim().slice(0, 8) || code
+        const rawRate = Number(rec.rateToMxn)
+        const rateToMxn =
+          code === 'MXN'
+            ? 1
+            : Number.isFinite(rawRate) && rawRate > 0 && rawRate <= 1_000_000
+            ? Number(rawRate.toFixed(6))
+            : catalogMatch?.rateToMxn || 1
+        const decimalsRaw = Number(rec.decimals)
+        const decimals: 0 | 2 | 4 =
+          decimalsRaw === 0 || decimalsRaw === 4 ? decimalsRaw : 2
+        const enabled = code === primaryCode ? true : Boolean(rec.enabled)
+        const isCustom = typeof rec.isCustom === 'boolean' ? rec.isCustom : !catalogMatch
+        const notes = typeof rec.notes === 'string' && rec.notes.trim() ? rec.notes.trim().slice(0, 240) : undefined
+        byCode.set(code, {
+          code,
+          name,
+          symbol,
+          rateToMxn,
+          decimals,
+          enabled,
+          isCustom,
+          ...(notes ? { notes } : {}),
+        })
+      }
+    } else {
+      for (const base of ConfiguracionService.BASE_CURRENCY_CATALOG) {
+        if (!base.defaultEnabled && base.code !== primaryCode) continue
+        byCode.set(base.code, {
+          code: base.code,
+          name: base.name,
+          symbol: base.symbol,
+          rateToMxn: base.rateToMxn,
+          decimals: base.decimals,
+          enabled: true,
+          isCustom: false,
+        })
+      }
+    }
+
+    if (!byCode.has(primaryCode)) {
+      const catalogMatch = ConfiguracionService.BASE_CURRENCY_CATALOG.find((c) => c.code === primaryCode)
+      byCode.set(primaryCode, {
+        code: primaryCode,
+        name: catalogMatch?.name || primaryCode,
+        symbol: catalogMatch?.symbol || primaryCode,
+        rateToMxn: catalogMatch?.rateToMxn || 1,
+        decimals: catalogMatch?.decimals || 2,
+        enabled: true,
+        isCustom: !catalogMatch,
+      })
+    } else {
+      const primaryEntry = byCode.get(primaryCode)!
+      byCode.set(primaryCode, { ...primaryEntry, enabled: true })
+    }
+
+    const ordered = Array.from(byCode.values()).sort((a, b) => {
+      if (a.code === primaryCode) return -1
+      if (b.code === primaryCode) return 1
+      if (a.enabled !== b.enabled) return a.enabled ? -1 : 1
+      return a.code.localeCompare(b.code)
+    })
+
+    return {
+      allowMultiCurrency,
+      autoConvertReports,
+      currencies: ordered,
+    }
+  }
+
+  async getOperatingCurrencies(ctx: TenantContext) {
+    const [settings, orgCurrency] = await Promise.all([
+      this.repo.getOrCreateSettings(ctx.organizationId),
+      this.repo.getOrganizationReportingCurrency(ctx.organizationId),
+    ])
+    const general = settings.generalSettings || {}
+    const rawRep =
+      typeof general.reportingCurrency === 'string' && /^[A-Z]{3}$/.test(general.reportingCurrency.trim().toUpperCase())
+        ? general.reportingCurrency.trim().toUpperCase()
+        : orgCurrency
+    const normalized = this.normalizeCurrenciesConfig(general.currenciesConfig, rawRep)
+    return {
+      organizationId: settings.organizationId,
+      reportingCurrency: rawRep,
+      ...normalized,
+      updatedAt: settings.updatedAt,
+    }
+  }
+
+  async updateOperatingCurrencies(
+    ctx: TenantContext,
+    input: {
+      allowMultiCurrency?: boolean
+      autoConvertReports?: boolean
+      currencies: Array<{
+        code: string
+        name: string
+        symbol: string
+        rateToMxn: number
+        decimals: 0 | 2 | 4
+        enabled: boolean
+        isCustom?: boolean
+        notes?: string
+      }>
+    }
+  ) {
+    const seen = new Set<string>()
+    for (const item of input.currencies) {
+      const code = item.code.trim().toUpperCase()
+      if (seen.has(code)) {
+        throw new AppError(400, 'VALIDATION_ERROR', `La moneda '${code}' está duplicada en la lista.`)
+      }
+      seen.add(code)
+    }
+
+    const [existing, orgCurrency] = await Promise.all([
+      this.repo.getOrCreateSettings(ctx.organizationId),
+      this.repo.getOrganizationReportingCurrency(ctx.organizationId),
+    ])
+    const general = existing.generalSettings || {}
+    const reportingCurrency =
+      typeof general.reportingCurrency === 'string' && /^[A-Z]{3}$/.test(general.reportingCurrency.trim().toUpperCase())
+        ? general.reportingCurrency.trim().toUpperCase()
+        : orgCurrency
+
+    const normalized = this.normalizeCurrenciesConfig(input, reportingCurrency)
+    const updated = await this.repo.updateSettingsSection(ctx.organizationId, 'generalSettings', {
+      currenciesConfig: normalized,
+    })
+
+    const activeCodes = normalized.currencies.filter((c) => c.enabled).map((c) => c.code)
+    await this.auditRepo.append({
+      organizationId: ctx.organizationId,
+      category: 'settings',
+      operation: 'update',
+      actorName: ctx.actorName,
+      entityType: 'Configuración · Monedas',
+      entityId: updated.id,
+      summary: `Monedas operativas actualizadas (${activeCodes.join(', ')}; principal: ${reportingCurrency}).`,
+    })
+
+    return {
+      organizationId: updated.organizationId,
+      reportingCurrency,
+      ...normalized,
       updatedAt: updated.updatedAt,
     }
   }
@@ -257,6 +604,83 @@ export class ConfiguracionService {
     })
 
     return updated
+  }
+
+  async resetUserTwoFactor(ctx: TenantContext, targetUserId: string, adminPassword: string) {
+    if (ctx.actorType !== 'user') {
+      throw new AppError(403, 'UNAUTHORIZED', 'Solo un Administrador autenticado puede restablecer 2FA.')
+    }
+
+    const actor = await this.authRepo.findUserById(ctx.actorId)
+    if (!actor || actor.status !== 'active') {
+      throw new AppError(401, 'UNAUTHORIZED', 'Sesión de administrador inválida.')
+    }
+
+    const actorOrgRoles = actor.rolesByOrg[ctx.organizationId] || []
+    if (!actorOrgRoles.includes('Administrador')) {
+      throw new AppError(
+        403,
+        'UNAUTHORIZED',
+        'Solo usuarios con el rol Administrador pueden restablecer el 2FA de otro usuario.'
+      )
+    }
+
+    if (targetUserId === actor.id) {
+      throw new AppError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        'Para administrar o regenerar tu propio 2FA, utiliza Configuración → Seguridad.'
+      )
+    }
+
+    let passwordOk = false
+    if (env.adminBootstrapPasscode) {
+      const pBuf = Buffer.from(adminPassword, 'utf8')
+      const eBuf = Buffer.from(env.adminBootstrapPasscode, 'utf8')
+      passwordOk = pBuf.length === eBuf.length && crypto.timingSafeEqual(pBuf, eBuf)
+    }
+    if (!passwordOk) {
+      const pwCheck = await verifyPassword(adminPassword, actor.passwordHash)
+      passwordOk = pwCheck.valid
+    }
+    if (!passwordOk) {
+      throw new AppError(401, 'UNAUTHORIZED', 'La contraseña de administrador es incorrecta.')
+    }
+
+    const target = await this.getUser(ctx, targetUserId)
+    await this.authRepo.resetUserMfaCredentials(ctx.organizationId, target.id)
+    const updatedUser = await this.getUser(ctx, target.id)
+
+    if (env.resendApiKey) {
+      const org = await this.authRepo.findActiveOrganization(ctx.organizationId)
+      const orgName = org?.name || 'AES Nexus ERP'
+      void notificacionesService
+        .sendEmailViaResend(ctx.organizationId, {
+          to: [target.email],
+          subject: `Tu verificación 2FA fue restablecida · ${orgName}`,
+          html: `<p>Hola <strong>${target.fullName.replace(/[<>&"]/g, '')}</strong>,</p><p>Un administrador de <strong>${orgName.replace(/[<>&"]/g, '')}</strong> restableció tu segundo factor de autenticación (2FA). En tu próximo inicio de sesión se te solicitará vincular una nueva app autenticadora o llave de seguridad.</p>`,
+          text: `Hola ${target.fullName}, un administrador de ${orgName} restableció tu 2FA. En tu próximo inicio de sesión deberás vincular un nuevo 2FA.`,
+          eventType: 'admin_reset_user_2fa',
+          metadata: { userId: target.id, resetBy: actor.id },
+        })
+        .catch(() => {})
+    }
+
+    await this.auditRepo.append({
+      organizationId: ctx.organizationId,
+      category: 'security',
+      operation: 'update',
+      actorName: actor.fullName,
+      entityType: 'Restablecimiento 2FA de Usuario',
+      entityId: target.id,
+      summary: `El administrador ${actor.email} restableció el 2FA (TOTP/FIDO2/códigos) de ${target.email}.`,
+    })
+
+    return {
+      ok: true,
+      user: updatedUser,
+      message: `Se restableció el 2FA de ${target.fullName}. Deberá vincular un nuevo método 2FA en su próximo inicio de sesión.`,
+    }
   }
 
   // --- Roles RBAC ---
@@ -1135,5 +1559,381 @@ export class ConfiguracionService {
       entityId: existing.id,
       summary: `Eliminación de ticket ${existing.code}.`,
     })
+  }
+
+  // --- Account Refresh / Formateo de Cuenta (Solo Administrador general de la cuenta) ---
+  private async findMfaCredentialForUserInOrg(userId: string, orgIds: string[]) {
+    let fallback: { organizationId: string; credential: StoredMfaCredential } | null = null
+    for (const orgId of Array.from(new Set(orgIds.filter(Boolean)))) {
+      const cred = await this.authRepo.getUserMfaCredential(orgId, userId)
+      if (!cred) continue
+      const totpReady = Boolean(
+        cred.encryptedSecret &&
+          (typeof cred.totpVerified === 'boolean' ? cred.totpVerified : Boolean(cred.enrolledAt))
+      )
+      if (totpReady || (cred.fido2Credentials && cred.fido2Credentials.length > 0)) {
+        return { organizationId: orgId, credential: cred, totpReady }
+      }
+      if (!fallback) {
+        fallback = { organizationId: orgId, credential: cred }
+      }
+    }
+    return fallback ? { ...fallback, totpReady: false } : { organizationId: orgIds[0] || '', credential: null, totpReady: false }
+  }
+
+  private async assertAccountGeneralAdmin(ctx: TenantContext) {
+    if (ctx.actorType !== 'user') {
+      throw new AppError(
+        403,
+        'RBAC_FORBIDDEN',
+        'Las llaves de API externas no pueden ejecutar ni autorizar el formateo (Refresh) de la cuenta.'
+      )
+    }
+
+    const [actor, ownerSummary] = await Promise.all([
+      this.authRepo.findUserById(ctx.actorId),
+      this.authRepo.getAccountGeneralAdminSummary(ctx.organizationId),
+    ])
+
+    if (!actor || actor.status !== 'active') {
+      throw new AppError(401, 'UNAUTHORIZED', 'Sesión de usuario inválida o suspendida.')
+    }
+
+    const orgRoles = actor.rolesByOrg[ctx.organizationId] || []
+    const isGeneralAdmin = Boolean(
+      ownerSummary.userId &&
+        actor.id === ownerSummary.userId &&
+        orgRoles.includes('Administrador')
+    )
+
+    if (!isGeneralAdmin) {
+      throw new AppError(
+        403,
+        'RBAC_FORBIDDEN',
+        'Solo el Administrador general titular de la cuenta puede ejecutar el formateo (Refresh) de la base de datos. Los demás administradores no tienen permiso para esta acción.'
+      )
+    }
+
+    return { actor, ownerSummary }
+  }
+
+  async getAccountRefreshPreview(ctx: TenantContext) {
+    const [snapshot, ownerSummary, currentUser] = await Promise.all([
+      this.repo.getAccountRefreshSnapshot(ctx.organizationId),
+      this.authRepo.getAccountGeneralAdminSummary(ctx.organizationId),
+      ctx.actorType === 'user' ? this.authRepo.findUserById(ctx.actorId) : Promise.resolve(undefined),
+    ])
+
+    const isAccountGeneralAdmin = Boolean(
+      ctx.actorType === 'user' &&
+        currentUser &&
+        currentUser.status === 'active' &&
+        ownerSummary.userId &&
+        currentUser.id === ownerSummary.userId &&
+        (currentUser.rolesByOrg[ctx.organizationId] || []).includes('Administrador')
+    )
+
+    let hasTotp = false
+    let fido2KeysCount = 0
+    if (currentUser && isAccountGeneralAdmin) {
+      const mfa = await this.findMfaCredentialForUserInOrg(currentUser.id, [
+        ctx.organizationId,
+        ...currentUser.organizationIds,
+      ])
+      hasTotp = mfa.totpReady
+      fido2KeysCount = mfa.credential?.fido2Credentials?.length || 0
+    }
+
+    return {
+      isAccountGeneralAdmin,
+      generalAdminHolder: {
+        fullName: ownerSummary.fullName,
+        emailHint: maskEmailHint(ownerSummary.email),
+      },
+      securityRequirements: {
+        requiresPasswordConsent: true,
+        requiresSecondFactor: true,
+        hasTotp,
+        fido2KeysCount,
+      },
+      proposalFlow: [
+        {
+          step: 1,
+          title: 'Revisión de alcance y control exclusivo',
+          description:
+            'El sistema audita los registros vivos en base de datos y verifica que el solicitante sea exclusivamente el Administrador general titular de la cuenta (otros administradores quedan bloqueados).',
+        },
+        {
+          step: 2,
+          title: 'Validación 1 · Contraseña de consentimiento',
+          description:
+            'Se exige la contraseña actual del Administrador general y la frase de confirmación FORMATEAR CUENTA como consentimiento explícito e irreversible.',
+        },
+        {
+          step: 3,
+          title: 'Validación 2 · Verificación criptográfica (TOTP y/o FIDO2)',
+          description:
+            'Antes de tocar la base de datos, el titular debe aprobar un desafío con su app autenticadora TOTP (o código de respaldo) y/o su llave física o Passkey FIDO2.',
+        },
+        {
+          step: 4,
+          title: 'Limpieza transaccional atómica y preservación maestra',
+          description:
+            'En una única transacción se eliminan todos los registros operativos/transaccionales en orden seguro, se reinician saldos bancarios y contables a $0.00 y se mantienen intactos todos los datos maestros y configuraciones.',
+        },
+      ],
+      ...snapshot,
+    }
+  }
+
+  async requestAccountRefreshFido2Options(ctx: TenantContext, webauthnCtx: WebAuthnContext) {
+    const { actor } = await this.assertAccountGeneralAdmin(ctx)
+    const { organizationId: credOrgId, credential } = await this.findMfaCredentialForUserInOrg(
+      actor.id,
+      [ctx.organizationId, ...actor.organizationIds]
+    )
+    const keys = credential?.fido2Credentials || []
+    if (!credOrgId || keys.length === 0) {
+      throw new AppError(
+        400,
+        'VALIDATION_ERROR',
+        'No tienes llaves FIDO2 o Passkeys registradas en Seguridad. Utiliza tu código TOTP.'
+      )
+    }
+
+    const options = await generateAuthenticationOptions({
+      rpID: webauthnCtx.rpID,
+      allowCredentials: keys.map((k) => ({
+        id: k.id,
+        transports: k.transports as AuthenticatorTransport[] | undefined,
+      })),
+      userVerification: 'preferred',
+    })
+
+    await this.authRepo.saveUserMfaCredential(credOrgId, actor.id, {
+      pendingWebAuthnChallenge: {
+        challenge: options.challenge,
+        rpID: webauthnCtx.rpID,
+        origin: webauthnCtx.expectedOrigin,
+        expiresAt: new Date(Date.now() + WEBAUTHN_STEPUP_TTL_MS).toISOString(),
+      },
+    })
+
+    return { options }
+  }
+
+  async executeAccountRefresh(
+    ctx: TenantContext,
+    input: {
+      password: string
+      confirmPhrase: string
+      totpCode?: string
+      fido2Credential?: Record<string, unknown>
+    }
+  ) {
+    const { actor } = await this.assertAccountGeneralAdmin(ctx)
+
+    const lockKey = `${ctx.organizationId}:${actor.id}`
+    const lockRecord = accountRefreshFailures.get(lockKey)
+    if (lockRecord && lockRecord.lockedUntil > Date.now()) {
+      throw new AppError(
+        429,
+        'RATE_LIMIT_EXCEEDED',
+        'Demasiados intentos fallidos al validar el formateo de cuenta. Espera 15 minutos antes de reintentar.'
+      )
+    }
+
+    const recordFail = () => {
+      const now = Date.now()
+      const prev = accountRefreshFailures.get(lockKey)
+      const nextCount = prev && prev.lockedUntil <= now ? prev.count + 1 : 1
+      accountRefreshFailures.set(lockKey, {
+        count: nextCount,
+        lockedUntil: nextCount >= ACCOUNT_REFRESH_MAX_FAILURES ? now + ACCOUNT_REFRESH_LOCKOUT_MS : 0,
+      })
+    }
+
+    if (input.confirmPhrase.trim().toUpperCase() !== 'FORMATEAR CUENTA') {
+      throw new AppError(
+        400,
+        'VALIDATION_ERROR',
+        'Debes escribir exactamente la frase de confirmación: FORMATEAR CUENTA.'
+      )
+    }
+
+    // Validación 1: Contraseña del Administrador general para consentimiento
+    let passwordOk = false
+    if (env.adminBootstrapPasscode) {
+      const pBuf = Buffer.from(input.password, 'utf8')
+      const eBuf = Buffer.from(env.adminBootstrapPasscode, 'utf8')
+      passwordOk = pBuf.length === eBuf.length && crypto.timingSafeEqual(pBuf, eBuf)
+    }
+    if (!passwordOk) {
+      const pwCheck = await verifyPassword(input.password, actor.passwordHash)
+      passwordOk = pwCheck.valid
+    }
+    if (!passwordOk) {
+      recordFail()
+      throw new AppError(
+        401,
+        'UNAUTHORIZED',
+        'Validación 1 fallida: la contraseña de consentimiento es incorrecta.'
+      )
+    }
+
+    // Validación 2: TOTP y/o FIDO2
+    const hasTotpInput = Boolean(input.totpCode && input.totpCode.trim())
+    const hasFido2Input = Boolean(input.fido2Credential && typeof input.fido2Credential === 'object')
+    if (!hasTotpInput && !hasFido2Input) {
+      throw new AppError(
+        400,
+        'VALIDATION_ERROR',
+        'Se requiere la segunda validación mediante código TOTP y/o verificación biométrica/llave FIDO2.'
+      )
+    }
+
+    const { organizationId: credOrgId, credential: cred, totpReady } =
+      await this.findMfaCredentialForUserInOrg(actor.id, [
+        ctx.organizationId,
+        ...actor.organizationIds,
+      ])
+
+    if (!credOrgId || !cred) {
+      throw new AppError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        'Tu cuenta titular no tiene un segundo factor (TOTP o FIDO2) configurado. Configúralo en Seguridad antes de formatear.'
+      )
+    }
+
+    const verifiedFactors: string[] = []
+
+    if (hasTotpInput) {
+      const rawCode = input.totpCode!.trim()
+      let totpMatched = false
+      if (totpReady && cred.encryptedSecret) {
+        const plainSecret = decryptMfaSecret(cred.encryptedSecret)
+        totpMatched = verifyTotpCode(plainSecret, rawCode)
+      }
+      if (!totpMatched && Array.isArray(cred.recoveryHashes) && cred.recoveryHashes.length > 0) {
+        const submittedHash = hashRecoveryCode(rawCode)
+        const matchIdx = cred.recoveryHashes.findIndex((h) => timingSafeHexEqual(h, submittedHash))
+        if (matchIdx !== -1) {
+          totpMatched = true
+          const remaining = cred.recoveryHashes.filter((_, idx) => idx !== matchIdx)
+          await this.authRepo.saveUserMfaCredential(credOrgId, actor.id, {
+            recoveryHashes: remaining,
+          })
+        }
+      }
+      if (!totpMatched) {
+        recordFail()
+        throw new AppError(
+          401,
+          'UNAUTHORIZED',
+          'Validación 2 fallida: el código TOTP o código de respaldo es inválido o expiró.'
+        )
+      }
+      verifiedFactors.push('TOTP')
+    }
+
+    if (hasFido2Input) {
+      const pending = cred.pendingWebAuthnChallenge
+      if (!pending) {
+        throw new AppError(
+          401,
+          'UNAUTHORIZED',
+          'No hay un desafío FIDO2 activo para confirmar el formateo. Solicita la verificación FIDO2 nuevamente.'
+        )
+      }
+
+      // Consume single-use challenge immediately before signature verification
+      await this.authRepo.saveUserMfaCredential(credOrgId, actor.id, {
+        pendingWebAuthnChallenge: null,
+      })
+
+      if (Date.parse(pending.expiresAt) < Date.now()) {
+        recordFail()
+        throw new AppError(401, 'UNAUTHORIZED', 'El desafío FIDO2 expiró. Intenta nuevamente.')
+      }
+
+      const assertion = input.fido2Credential as unknown as AuthenticationResponseJSON
+      const keys = cred.fido2Credentials || []
+      const matchedKey = keys.find((k) => k.id === assertion.id)
+      if (!matchedKey) {
+        recordFail()
+        throw new AppError(
+          401,
+          'UNAUTHORIZED',
+          'La llave FIDO2 utilizada no pertenece a esta cuenta titular.'
+        )
+      }
+
+      let verification
+      try {
+        verification = await verifyAuthenticationResponse({
+          response: assertion,
+          expectedChallenge: pending.challenge,
+          expectedOrigin: pending.origin,
+          expectedRPID: pending.rpID,
+          credential: {
+            id: matchedKey.id,
+            publicKey: base64UrlToUint8Array(matchedKey.publicKeyB64),
+            counter: matchedKey.counter,
+            transports: matchedKey.transports as AuthenticatorTransport[] | undefined,
+          },
+          requireUserVerification: false,
+        })
+      } catch (err) {
+        recordFail()
+        throw new AppError(
+          401,
+          'UNAUTHORIZED',
+          err instanceof Error
+            ? `Validación FIDO2 fallida: ${err.message}`
+            : 'Firma criptográfica FIDO2 inválida.'
+        )
+      }
+
+      if (!verification.verified) {
+        recordFail()
+        throw new AppError(401, 'UNAUTHORIZED', 'Autenticación FIDO2 rechazada.')
+      }
+
+      const now = new Date().toISOString()
+      const updatedKeys = keys.map((k) =>
+        k.id === matchedKey.id
+          ? {
+              ...k,
+              counter: verification.authenticationInfo.newCounter,
+              lastUsedAt: now,
+            }
+          : k
+      )
+      await this.authRepo.saveUserMfaCredential(credOrgId, actor.id, {
+        fido2Credentials: updatedKeys,
+        pendingWebAuthnChallenge: null,
+      })
+      verifiedFactors.push('FIDO2')
+    }
+
+    accountRefreshFailures.delete(lockKey)
+
+    const wipeResult = await this.repo.executeAccountRefreshWipe(ctx.organizationId, {
+      actorUserId: actor.id,
+      actorName: actor.fullName,
+      actorEmail: actor.email,
+    })
+
+    return {
+      ok: true,
+      executedBy: {
+        id: actor.id,
+        fullName: actor.fullName,
+        email: actor.email,
+      },
+      verifiedFactors,
+      ...wipeResult,
+    }
   }
 }

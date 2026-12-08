@@ -96,14 +96,14 @@ export interface ReportFilterState {
   locationId: string
   departmentId: string
   statusFilter: 'Todos' | 'Pendiente' | 'Liquidado' | 'Alerta'
-  currencyFilter: 'Todas' | 'MXN' | 'USD'
+  currencyFilter: string
   compareYoY: boolean
 }
 
 interface SupplierSummaryInput {
   company: string
   rfc?: string
-  currency?: 'MXN' | 'USD'
+  currency?: string
   bankName?: string
   clabe?: string
   accountNumber?: string
@@ -466,6 +466,7 @@ export function ReportsSection({
   const {
     countryProfile,
     reportingCurrency,
+    activeOperatingCurrencies,
     convertAmount,
     formatCurrency,
     formatConvertedCurrency,
@@ -2593,11 +2594,13 @@ export function ReportsSection({
 
   return (
     <section className="crm-page reports-page" aria-labelledby="reports-page-title">
-      <div className="finance-header">
+      <div className="crm-heading reports-heading">
         <div>
-          <span className="eyebrow">INTELIGENCIA OPERATIVA Y FINANCIERA · ERP CONSOLIDADO</span>
+          <div className="eyebrow">
+            <span className="eyebrow-line" /> AES NEXUS · INTELIGENCIA OPERATIVA Y FINANCIERA
+          </div>
           <h1 id="reports-page-title">Reportes y Analítica</h1>
-          <p className="module-subtitle">
+          <p>
             Filtra y consulta indicadores cruzados en tiempo real por rango de fechas, sucursal y departamento, con exportación CSV e impresión.
           </p>
         </div>
@@ -2786,7 +2789,12 @@ export function ReportsSection({
             </select>
             <select
               aria-label="Filtrar por moneda"
-              value={filters.currencyFilter}
+              value={
+                filters.currencyFilter === 'Todas' ||
+                activeOperatingCurrencies.some((c) => c.code === filters.currencyFilter)
+                  ? filters.currencyFilter
+                  : 'Todas'
+              }
               onChange={(e) =>
                 setFilters((prev) => ({
                   ...prev,
@@ -2795,8 +2803,11 @@ export function ReportsSection({
               }
             >
               <option value="Todas">Moneda: Todas</option>
-              <option value="MXN">MXN</option>
-              <option value="USD">USD</option>
+              {activeOperatingCurrencies.map((cur) => (
+                <option key={cur.code} value={cur.code}>
+                  {cur.code} · {cur.name}
+                </option>
+              ))}
             </select>
             <button
               type="button"

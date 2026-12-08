@@ -1,9 +1,20 @@
 import { AppError } from '../errors/AppError.ts'
+import type { EmployeeSubsidiaryAssignmentEntity } from '../db/storage.ts'
 import { AuditRepository } from '../repositories/audit.repository.ts'
-import { EmpleadoRepository } from '../repositories/empleado.repository.ts'
+import {
+  EmpleadoRepository,
+  normalizeEmployeeSubsidiaryAssignments,
+} from '../repositories/empleado.repository.ts'
+import { EmpresaRepository } from '../repositories/empresa.repository.ts'
 import { ExternalMappingsRepository } from '../repositories/externalMappings.repository.ts'
 import type { PaginationQuery, TenantContext } from '../types/common.ts'
 import { resolveExternalFields } from './integrations.service.ts'
+
+export interface SubsidiaryAssignmentInput {
+  subsidiaryId: string
+  isPrimary?: boolean
+  assignmentReason?: string | null
+}
 
 export interface CreateEmpleadoInput {
   employeeCode: string
@@ -14,6 +25,8 @@ export interface CreateEmpleadoInput {
   departmentId?: string | null
   locationId?: string | null
   subsidiaryId?: string | null
+  additionalSubsidiaryIds?: string[]
+  subsidiaryAssignments?: SubsidiaryAssignmentInput[]
   status?: 'Activo' | 'Inactivo' | 'Vacaciones'
   contractType?: string
   paymentFrequency?: string
@@ -29,11 +42,45 @@ export type UpdateEmpleadoInput = Partial<CreateEmpleadoInput>
 
 export class EmpleadoService {
   private readonly empleadoRepo = new EmpleadoRepository()
+  private readonly empresaRepo = new EmpresaRepository()
   private readonly mappingsRepo = new ExternalMappingsRepository()
   private readonly auditRepo = new AuditRepository()
 
-  async listEmpleados(ctx: TenantContext, query: PaginationQuery) {
-    return this.empleadoRepo.list(ctx.organizationId, query, ctx.requestId)
+  private async validateTenantSubsidiaryIds(organizationId: string, candidateIds: string[]) {
+    const uniqueIds = Array.from(new Set(candidateIds.filter(Boolean)))
+    if (uniqueIds.length === 0) return
+    await Promise.all(
+      uniqueIds.map(async (subId) => {
+        const sub = await this.empresaRepo.findById(organizationId, subId)
+        if (!sub) {
+          throw new AppError(
+            400,
+            'VALIDATION_ERROR',
+            'Una o más subsidiarias seleccionadas no existen o no pertenecen a la organización.'
+          )
+        }
+      })
+    )
+  }
+
+  private normalizeAssignmentsInput(
+    primarySubsidiaryId: string | null | undefined,
+    additionalSubsidiaryIds?: string[],
+    rawAssignments?: SubsidiaryAssignmentInput[]
+  ) {
+    const mappedRaw: EmployeeSubsidiaryAssignmentEntity[] | undefined = rawAssignments?.map((item) => ({
+      subsidiaryId: item.subsidiaryId,
+      isPrimary: Boolean(item.isPrimary),
+      assignmentReason:
+        typeof item.assignmentReason === 'string' && item.assignmentReason.trim()
+          ? item.assignmentReason.trim().slice(0, 120)
+          : null,
+    }))
+    return normalizeEmployeeSubsidiaryAssignments(primarySubsidiaryId, additionalSubsidiaryIds, mappedRaw)
+  }
+
+  async listEmpleados(ctx: TenantContext, query: PaginationQuery, subsidiaryIdFilter?: string) {
+    return this.empleadoRepo.list(ctx.organizationId, query, ctx.requestId, subsidiaryIdFilter)
   }
 
   async getEmpleado(ctx: TenantContext, id: string) {
@@ -63,6 +110,16 @@ export class EmpleadoService {
       throw new AppError(409, 'DUPLICATE_FOLIO', `Ya existe un empleado con código '${employeeCode}'.`)
     }
 
+    const normalizedSubs = this.normalizeAssignmentsInput(
+      input.subsidiaryId,
+      input.additionalSubsidiaryIds,
+      input.subsidiaryAssignments
+    )
+    await this.validateTenantSubsidiaryIds(
+      ctx.organizationId,
+      normalizedSubs.subsidiaryAssignments.map((a) => a.subsidiaryId)
+    )
+
     const ext = resolveExternalFields(ctx, input)
     if (ext.externalId && ext.externalSource) {
       const extCollision = await this.empleadoRepo.findByExternal(
@@ -87,7 +144,9 @@ export class EmpleadoService {
       position: input.position.trim(),
       departmentId: input.departmentId ?? null,
       locationId: input.locationId ?? null,
-      subsidiaryId: input.subsidiaryId ?? null,
+      subsidiaryId: normalizedSubs.primarySubsidiaryId,
+      additionalSubsidiaryIds: normalizedSubs.additionalSubsidiaryIds,
+      subsidiaryAssignments: normalizedSubs.subsidiaryAssignments,
       status: input.status ?? 'Activo',
       contractType: input.contractType?.trim() || 'Tiempo indeterminado',
       paymentFrequency: input.paymentFrequency?.trim() || 'Quincenal',
@@ -109,6 +168,7 @@ export class EmpleadoService {
       })
     }
 
+    const secondaryCount = created.additionalSubsidiaryIds?.length || 0
     await this.auditRepo.append({
       organizationId: ctx.organizationId,
       category: 'crm',
@@ -116,7 +176,9 @@ export class EmpleadoService {
       actorName: ctx.actorName,
       entityType: 'Empleado',
       entityId: created.id,
-      summary: `Alta de empleado '${created.fullName}' (${created.employeeCode}).`,
+      summary: `Alta de empleado '${created.fullName}' (${created.employeeCode})${
+        secondaryCount > 0 ? ` · ${secondaryCount} subsidiaria(s) adicional(es)` : ''
+      }.`,
       externalId: ext.externalId,
       externalSource: ext.externalSource,
       externalSyncedAt: ext.externalSyncedAt,
@@ -134,6 +196,33 @@ export class EmpleadoService {
       if (codeCollision && codeCollision.id !== id) {
         throw new AppError(409, 'DUPLICATE_FOLIO', `El código '${normCode}' pertenece a otro empleado.`)
       }
+    }
+
+    const hasSubsidiaryChange =
+      input.subsidiaryId !== undefined ||
+      input.additionalSubsidiaryIds !== undefined ||
+      input.subsidiaryAssignments !== undefined
+
+    let normalizedSubs:
+      | ReturnType<typeof normalizeEmployeeSubsidiaryAssignments>
+      | undefined
+    if (hasSubsidiaryChange) {
+      const existingSecondaryIds = existing.additionalSubsidiaryIds || []
+      const baseAssignments =
+        input.subsidiaryAssignments !== undefined
+          ? input.subsidiaryAssignments
+          : existing.subsidiaryAssignments
+      normalizedSubs = this.normalizeAssignmentsInput(
+        input.subsidiaryId !== undefined ? input.subsidiaryId : existing.subsidiaryId,
+        input.additionalSubsidiaryIds !== undefined
+          ? input.additionalSubsidiaryIds
+          : existingSecondaryIds,
+        baseAssignments
+      )
+      await this.validateTenantSubsidiaryIds(
+        ctx.organizationId,
+        normalizedSubs.subsidiaryAssignments.map((a) => a.subsidiaryId)
+      )
     }
 
     let extPatch: { externalId?: string | null; externalSource?: string | null; externalSyncedAt?: string | null } = {}
@@ -183,7 +272,13 @@ export class EmpleadoService {
       ...(input.position !== undefined ? { position: input.position.trim() } : {}),
       ...(input.departmentId !== undefined ? { departmentId: input.departmentId } : {}),
       ...(input.locationId !== undefined ? { locationId: input.locationId } : {}),
-      ...(input.subsidiaryId !== undefined ? { subsidiaryId: input.subsidiaryId } : {}),
+      ...(normalizedSubs
+        ? {
+            subsidiaryId: normalizedSubs.primarySubsidiaryId,
+            additionalSubsidiaryIds: normalizedSubs.additionalSubsidiaryIds,
+            subsidiaryAssignments: normalizedSubs.subsidiaryAssignments,
+          }
+        : {}),
       ...(input.status !== undefined ? { status: input.status } : {}),
       ...(input.contractType !== undefined ? { contractType: input.contractType.trim() } : {}),
       ...(input.paymentFrequency !== undefined ? { paymentFrequency: input.paymentFrequency.trim() } : {}),
@@ -198,6 +293,7 @@ export class EmpleadoService {
       throw new AppError(404, 'RESOURCE_NOT_FOUND', 'Empleado no encontrado.')
     }
 
+    const secondaryCount = updated.additionalSubsidiaryIds?.length || 0
     await this.auditRepo.append({
       organizationId: ctx.organizationId,
       category: 'crm',
@@ -205,7 +301,9 @@ export class EmpleadoService {
       actorName: ctx.actorName,
       entityType: 'Empleado',
       entityId: id,
-      summary: `Actualización de empleado '${updated.fullName}' (${updated.employeeCode}).`,
+      summary: `Actualización de empleado '${updated.fullName}' (${updated.employeeCode})${
+        secondaryCount > 0 ? ` · ${secondaryCount} subsidiaria(s) adicional(es)` : ''
+      }.`,
       externalId: updated.externalId,
       externalSource: updated.externalSource,
       externalSyncedAt: updated.externalSyncedAt,

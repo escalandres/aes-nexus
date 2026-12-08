@@ -11,6 +11,8 @@ export interface PayrollReceiptLine {
   employeeName: string
   roleTitle: string
   departmentName: string
+  primarySubsidiaryId?: string
+  primarySubsidiaryName?: string
   bankName?: string
   clabe?: string
   daysWorked: number
@@ -32,6 +34,8 @@ export interface PayrollRunRecord {
   paymentDate: string
   status: PayrollStatus
   paymentMethod: string
+  subsidiaryId?: string
+  subsidiaryName?: string
   bankAccountId?: string
   employeesCount: number
   totalGross: number
@@ -116,9 +120,18 @@ export interface AutomatePayrollParams {
   frequency: PayrollFrequency
   startDate?: string
   endDate?: string
+  subsidiaryId?: string
   includeAllActive?: boolean
   applyTaxes?: boolean
   overrides?: Record<string, EmployeePayrollOverride>
+}
+
+export function isEmployeePaidBySubsidiary(
+  employee: Pick<EmployeeRecord, 'subsidiaryId'>,
+  subsidiaryId?: string
+): boolean {
+  if (!subsidiaryId || subsidiaryId === 'all') return true
+  return employee.subsidiaryId === subsidiaryId
 }
 
 export interface AutomatedPayrollResult {
@@ -168,6 +181,8 @@ export function calculateEmployeePayrollReceipt(
     employeeName: employee.fullName,
     roleTitle: employee.roleTitle,
     departmentName: employee.departmentName,
+    primarySubsidiaryId: employee.subsidiaryId,
+    primarySubsidiaryName: employee.subsidiaryName,
     bankName: employee.bankName,
     clabe: employee.clabe,
     daysWorked: safeDays,
@@ -188,7 +203,9 @@ export function automatePayrollCalculation(
     params.endDate,
     params.frequency
   )
-  const activeEmployees = params.employees.filter((emp) => emp.status === 'Activo')
+  const activeEmployees = params.employees.filter(
+    (emp) => emp.status === 'Activo' && isEmployeePaidBySubsidiary(emp, params.subsidiaryId)
+  )
 
   const receipts: PayrollReceiptLine[] = []
   for (const emp of activeEmployees) {
@@ -256,13 +273,15 @@ export const initialPayrollRuns: PayrollRunRecord[] = [
     paymentDate: '2026-11-15',
     status: 'Pagada',
     paymentMethod: 'Transferencia SPEI · BBVA México **** 4920',
+    subsidiaryId: 'sub_1',
+    subsidiaryName: 'AES Nexus México (Matriz)',
     bankAccountId: 'bank_1',
     employeesCount: 4,
     totalGross: 93250,
     totalBonuses: 4500,
     totalDeductions: 17125,
     totalNet: 80625,
-    notes: 'Dispersión ordinaria Q21 aplicada sin incidencias.',
+    notes: 'Dispersión ordinaria Q21 aplicada sin incidencias (personal ligado a Matriz CDMX).',
     receipts: [
       {
         id: 'rec_1',
@@ -271,6 +290,8 @@ export const initialPayrollRuns: PayrollRunRecord[] = [
         employeeName: 'Andrea Morales',
         roleTitle: 'Directora General',
         departmentName: 'Dirección General',
+        primarySubsidiaryId: 'sub_1',
+        primarySubsidiaryName: 'AES Nexus México (Matriz)',
         bankName: 'BBVA México',
         clabe: makeValidClabe('01218000192837465'),
         daysWorked: 15,
@@ -288,6 +309,8 @@ export const initialPayrollRuns: PayrollRunRecord[] = [
         employeeName: 'Roberto Santos',
         roleTitle: 'Gerente de Operaciones y Logística',
         departmentName: 'Operaciones y Logística',
+        primarySubsidiaryId: 'sub_1',
+        primarySubsidiaryName: 'AES Nexus México (Matriz)',
         bankName: 'Santander',
         clabe: makeValidClabe('01418000554433221'),
         daysWorked: 15,
@@ -305,6 +328,8 @@ export const initialPayrollRuns: PayrollRunRecord[] = [
         employeeName: 'Gabriela Morales',
         roleTitle: 'Contralora y Tesorería',
         departmentName: 'Finanzas y Tesorería',
+        primarySubsidiaryId: 'sub_1',
+        primarySubsidiaryName: 'AES Nexus México (Matriz)',
         bankName: 'Banorte',
         clabe: makeValidClabe('07218000881234567'),
         daysWorked: 15,
@@ -322,6 +347,8 @@ export const initialPayrollRuns: PayrollRunRecord[] = [
         employeeName: 'Carlos Méndez',
         roleTitle: 'Coordinador Comercial B2B',
         departmentName: 'Ventas y Comercial',
+        primarySubsidiaryId: 'sub_1',
+        primarySubsidiaryName: 'AES Nexus México (Matriz)',
         bankName: 'BBVA México',
         clabe: makeValidClabe('01218000994411223'),
         daysWorked: 15,
@@ -344,13 +371,15 @@ export const initialPayrollRuns: PayrollRunRecord[] = [
     paymentDate: '2026-11-08',
     status: 'Pagada',
     paymentMethod: 'Transferencia SPEI · BBVA México **** 4920',
+    subsidiaryId: 'sub_3',
+    subsidiaryName: 'AES Nexus Occidente Comercial',
     bankAccountId: 'bank_1',
     employeesCount: 1,
     totalGross: 4317,
     totalBonuses: 500,
     totalDeductions: 433,
     totalNet: 4384,
-    notes: 'Nómina semanal de punto de operación Guadalajara.',
+    notes: 'Nómina semanal ligada a subsidiaria principal Guadalajara.',
     receipts: [
       {
         id: 'rec_5',
@@ -359,6 +388,8 @@ export const initialPayrollRuns: PayrollRunRecord[] = [
         employeeName: 'Sofía Herrera',
         roleTitle: 'Especialista de Punto de Operación',
         departmentName: 'Ventas y Comercial',
+        primarySubsidiaryId: 'sub_3',
+        primarySubsidiaryName: 'AES Nexus Occidente Comercial',
         bankName: 'Santander',
         clabe: makeValidClabe('01432000778899001'),
         daysWorked: 7,
@@ -381,13 +412,15 @@ export const initialPayrollRuns: PayrollRunRecord[] = [
     paymentDate: '2026-10-31',
     status: 'Pagada',
     paymentMethod: 'Transferencia SPEI · Banorte **** 8812',
+    subsidiaryId: 'sub_1',
+    subsidiaryName: 'AES Nexus México (Matriz)',
     bankAccountId: 'bank_2',
     employeesCount: 1,
     totalGross: 46000,
     totalBonuses: 2000,
     totalDeductions: 10320,
     totalNet: 37680,
-    notes: 'Pago mensual personal esquema gerencial TI.',
+    notes: 'Pago mensual personal esquema gerencial TI (Matriz).',
     receipts: [
       {
         id: 'rec_6',
@@ -396,6 +429,8 @@ export const initialPayrollRuns: PayrollRunRecord[] = [
         employeeName: 'Laura Ramírez',
         roleTitle: 'Arquitecta de Sistemas ERP',
         departmentName: 'Tecnología y Sistemas',
+        primarySubsidiaryId: 'sub_1',
+        primarySubsidiaryName: 'AES Nexus México (Matriz)',
         bankName: 'HSBC',
         clabe: makeValidClabe('02118000334455667'),
         daysWorked: 30,
@@ -418,13 +453,14 @@ export const initialPayrollRuns: PayrollRunRecord[] = [
     paymentDate: '2026-10-31',
     status: 'Pagada',
     paymentMethod: 'Transferencia SPEI · BBVA México **** 4920',
+    subsidiaryName: 'Consolidada (Multi-subsidiaria)',
     bankAccountId: 'bank_1',
     employeesCount: 5,
     totalGross: 108000,
     totalBonuses: 2500,
     totalDeductions: 20140,
     totalNet: 90360,
-    notes: 'Cierre de quincena octubre con plantilla quincenal completa.',
+    notes: 'Cierre de quincena octubre consolidado; cada recibo imputado a su subsidiaria principal.',
     receipts: [
       {
         id: 'rec_7',
@@ -433,6 +469,8 @@ export const initialPayrollRuns: PayrollRunRecord[] = [
         employeeName: 'Andrea Morales',
         roleTitle: 'Directora General',
         departmentName: 'Dirección General',
+        primarySubsidiaryId: 'sub_1',
+        primarySubsidiaryName: 'AES Nexus México (Matriz)',
         bankName: 'BBVA México',
         clabe: makeValidClabe('01218000192837465'),
         daysWorked: 15,
@@ -450,6 +488,8 @@ export const initialPayrollRuns: PayrollRunRecord[] = [
         employeeName: 'Roberto Santos',
         roleTitle: 'Gerente de Operaciones y Logística',
         departmentName: 'Operaciones y Logística',
+        primarySubsidiaryId: 'sub_1',
+        primarySubsidiaryName: 'AES Nexus México (Matriz)',
         bankName: 'Santander',
         clabe: makeValidClabe('01418000554433221'),
         daysWorked: 15,
@@ -467,6 +507,8 @@ export const initialPayrollRuns: PayrollRunRecord[] = [
         employeeName: 'Gabriela Morales',
         roleTitle: 'Contralora y Tesorería',
         departmentName: 'Finanzas y Tesorería',
+        primarySubsidiaryId: 'sub_1',
+        primarySubsidiaryName: 'AES Nexus México (Matriz)',
         bankName: 'Banorte',
         clabe: makeValidClabe('07218000881234567'),
         daysWorked: 15,
@@ -484,6 +526,8 @@ export const initialPayrollRuns: PayrollRunRecord[] = [
         employeeName: 'Carlos Méndez',
         roleTitle: 'Coordinador Comercial B2B',
         departmentName: 'Ventas y Comercial',
+        primarySubsidiaryId: 'sub_1',
+        primarySubsidiaryName: 'AES Nexus México (Matriz)',
         bankName: 'BBVA México',
         clabe: makeValidClabe('01218000994411223'),
         daysWorked: 15,
@@ -501,6 +545,8 @@ export const initialPayrollRuns: PayrollRunRecord[] = [
         employeeName: 'Mateo Navarro',
         roleTitle: 'Jefe de Sucursal Monterrey',
         departmentName: 'Operaciones y Logística',
+        primarySubsidiaryId: 'sub_2',
+        primarySubsidiaryName: 'AES Nexus Norte Operaciones',
         bankName: 'Banorte',
         clabe: makeValidClabe('07258000445566778'),
         daysWorked: 15,

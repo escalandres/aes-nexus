@@ -28,14 +28,19 @@ function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
   return outputArray
 }
 
-async function getReadyRegistration(): Promise<ServiceWorkerRegistration> {
-  const existing = await navigator.serviceWorker.getRegistration('/sw.js')
-  if (existing) {
-    return existing
+function keysEqual(a: ArrayBuffer | null | undefined, b: Uint8Array): boolean {
+  if (!a) return false
+  const viewA = new Uint8Array(a)
+  if (viewA.byteLength !== b.byteLength) return false
+  for (let i = 0; i < viewA.byteLength; i += 1) {
+    if (viewA[i] !== b[i]) return false
   }
-  const registered = await navigator.serviceWorker.register('/sw.js', { scope: '/' })
-  await navigator.serviceWorker.ready
-  return registered
+  return true
+}
+
+async function getReadyRegistration(): Promise<ServiceWorkerRegistration> {
+  await navigator.serviceWorker.register('/sw.js', { scope: '/' })
+  return navigator.serviceWorker.ready
 }
 
 export async function subscribeBrowserToWebPush(
@@ -46,13 +51,37 @@ export async function subscribeBrowserToWebPush(
   }
 
   const registration = await getReadyRegistration()
+  const applicationServerKey = urlBase64ToUint8Array(vapidPublicKey)
   let subscription = await registration.pushManager.getSubscription()
 
+  if (subscription && !keysEqual(subscription.options?.applicationServerKey, applicationServerKey)) {
+    try {
+      await subscription.unsubscribe()
+    } catch {
+      // ignore stale unsubscribe error before re-subscribing
+    }
+    subscription = null
+  }
+
   if (!subscription) {
-    subscription = await registration.pushManager.subscribe({
-      userVisibleOnly: true,
-      applicationServerKey: urlBase64ToUint8Array(vapidPublicKey),
-    })
+    try {
+      subscription = await registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey,
+      })
+    } catch (err) {
+      // Retry once if browser holds a stale subscription with another applicationServerKey
+      const stale = await registration.pushManager.getSubscription()
+      if (stale) {
+        await stale.unsubscribe().catch(() => {})
+        subscription = await registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey,
+        })
+      } else {
+        throw err
+      }
+    }
   }
 
   const serialized = subscription.toJSON()
@@ -68,14 +97,39 @@ export async function subscribeBrowserToWebPush(
       p256dh,
       auth,
     },
-    userAgent: navigator.userAgent,
+    userAgent: (navigator.userAgent || '').slice(0, 280),
+  }
+}
+
+export async function showLocalServiceWorkerNotification(
+  title: string,
+  options: NotificationOptions
+): Promise<boolean> {
+  if (typeof window === 'undefined' || !('Notification' in window)) return false
+  if (Notification.permission !== 'granted') return false
+
+  if ('serviceWorker' in navigator) {
+    try {
+      const registration = await getReadyRegistration()
+      await registration.showNotification(title, options)
+      return true
+    } catch {
+      // fall through to window.Notification
+    }
+  }
+
+  try {
+    new Notification(title, options)
+    return true
+  } catch {
+    return false
   }
 }
 
 export async function getBrowserPushSubscriptionEndpoint(): Promise<string | null> {
   if (!isWebPushSupported()) return null
   try {
-    const registration = await navigator.serviceWorker.getRegistration('/sw.js')
+    const registration = await navigator.serviceWorker.getRegistration('/')
     if (!registration) return null
     const sub = await registration.pushManager.getSubscription()
     return sub?.endpoint || null
@@ -87,7 +141,7 @@ export async function getBrowserPushSubscriptionEndpoint(): Promise<string | nul
 export async function unsubscribeBrowserWebPush(): Promise<string | null> {
   if (!isWebPushSupported()) return null
   try {
-    const registration = await navigator.serviceWorker.getRegistration('/sw.js')
+    const registration = await navigator.serviceWorker.getRegistration('/')
     if (!registration) return null
     const sub = await registration.pushManager.getSubscription()
     if (!sub) return null

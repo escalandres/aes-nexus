@@ -27,13 +27,17 @@ const TAX_RATES: { label: string; value: TaxRate; multiplier: number }[] = [
   { label: 'Exento de IVA', value: 'Exento', multiplier: 0 },
 ]
 
-const formatMoney = (amount: number, currency: 'MXN' | 'USD' = 'MXN') => {
-  return new Intl.NumberFormat('es-MX', {
-    style: 'currency',
-    currency,
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(amount)
+const formatMoney = (amount: number, currency: string = 'MXN') => {
+  try {
+    return new Intl.NumberFormat('es-MX', {
+      style: 'currency',
+      currency,
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(amount)
+  } catch {
+    return `${currency} ${amount.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+  }
 }
 
 const normalizeSearchText = (value: string) =>
@@ -155,7 +159,7 @@ interface ProductFormData {
   category: ItemCategory
   description: string
   unitPrice: number
-  currency: 'MXN' | 'USD'
+  currency: string
   taxRate: TaxRate
   unitOfMeasure: UnitOfMeasure
   status: 'Activo' | 'Inactivo'

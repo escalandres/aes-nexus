@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect } from 'react'
+import { useState, useMemo, useEffect, useRef } from 'react'
 import {
   CalendarDays,
   ChevronDown,
@@ -97,6 +97,7 @@ import {
 } from '../services/erpApiService'
 import {
   isWebPushSupported,
+  showLocalServiceWorkerNotification,
   subscribeBrowserToWebPush,
 } from '../utils/webPushClient'
 
@@ -166,6 +167,7 @@ interface ExecutiveDashboardProps {
   shipments?: ShipmentDelivery[]
   onUpdateInventory?: (items: InventoryItemLocation[]) => void
   isStockConfigOpen?: boolean
+  onOpenStockConfig?: () => void
   onCloseStockConfig?: () => void
   initialStockConfigTab?: 'thresholds' | 'push' | 'email'
   receivables: InvoiceReceivable[]
@@ -215,6 +217,7 @@ export function ExecutiveDashboard({
   shipments = [],
   onUpdateInventory,
   isStockConfigOpen,
+  onOpenStockConfig,
   onCloseStockConfig,
   initialStockConfigTab,
   receivables,
@@ -291,8 +294,10 @@ export function ExecutiveDashboard({
   const showStockConfigModal = isStockConfigOpen !== undefined ? isStockConfigOpen : internalShowModal
   const setShowStockConfigModal = (open: boolean) => {
     setInternalShowModal(open)
-    if (!open && onCloseStockConfig) {
-      onCloseStockConfig()
+    if (open) {
+      onOpenStockConfig?.()
+    } else {
+      onCloseStockConfig?.()
     }
   }
 
@@ -311,6 +316,16 @@ export function ExecutiveDashboard({
   const [thresholdWarehouseFilter, setThresholdWarehouseFilter] = useState<string>('all')
   const [batchThresholdVal, setBatchThresholdVal] = useState<number>(5)
 
+  const isEmbeddedIframe =
+    typeof window !== 'undefined' &&
+    (() => {
+      try {
+        return window.self !== window.top
+      } catch {
+        return true
+      }
+    })()
+
   // Configuración de Notificaciones Push
   const [pushConfig, setPushConfig] = useState<{
     enabled: boolean
@@ -320,16 +335,22 @@ export function ExecutiveDashboard({
     vibrate: boolean
     highPriority: boolean
   }>(() => {
+    const hasNotif = typeof window !== 'undefined' && 'Notification' in window
+    const livePerm = hasNotif ? (Notification.permission as 'granted' | 'denied' | 'default') : 'default'
     try {
       const saved = localStorage.getItem('nexus_stock_push_alerts_config')
-      if (saved) return JSON.parse(saved)
+      if (saved) {
+        return {
+          ...JSON.parse(saved),
+          permission: livePerm,
+        }
+      }
     } catch {
       // fallback
     }
-    const hasNotif = typeof window !== 'undefined' && 'Notification' in window
     return {
       enabled: true,
-      permission: hasNotif ? (Notification.permission as 'granted' | 'denied' | 'default') : 'default',
+      permission: livePerm,
       notifyOnCritical: true,
       sound: true,
       vibrate: true,
@@ -337,7 +358,7 @@ export function ExecutiveDashboard({
     }
   })
 
-  // Sincronizar estado de notificaciones push si se modifica desde el centro de notificaciones superior
+  // Sincronizar estado de notificaciones push y permiso en vivo del navegador
   useEffect(() => {
     const handlePushEvent = (e: Event) => {
       const custom = e as CustomEvent<{ enabled: boolean }>
@@ -345,8 +366,22 @@ export function ExecutiveDashboard({
         setPushConfig((prev) => ({ ...prev, enabled: custom.detail.enabled }))
       }
     }
+    const syncLiveBrowserPermission = () => {
+      if (typeof window === 'undefined' || !('Notification' in window)) return
+      const livePerm = Notification.permission as 'granted' | 'denied' | 'default'
+      setPushConfig((prev) => {
+        if (prev.permission === livePerm) return prev
+        const updated = { ...prev, permission: livePerm }
+        localStorage.setItem('nexus_stock_push_alerts_config', JSON.stringify(updated))
+        return updated
+      })
+    }
     window.addEventListener('nexus_push_config_changed', handlePushEvent)
-    return () => window.removeEventListener('nexus_push_config_changed', handlePushEvent)
+    window.addEventListener('focus', syncLiveBrowserPermission)
+    return () => {
+      window.removeEventListener('nexus_push_config_changed', handlePushEvent)
+      window.removeEventListener('focus', syncLiveBrowserPermission)
+    }
   }, [])
 
   // Configuración de Alertas por Correo
@@ -380,13 +415,16 @@ export function ExecutiveDashboard({
   const [newEmailError, setNewEmailError] = useState('')
   const [isSendingTest, setIsSendingTest] = useState(false)
   const [isSendingPushTest, setIsSendingPushTest] = useState(false)
+  const [isRegisteringWebPush, setIsRegisteringWebPush] = useState(false)
+  const [webPushSyncError, setWebPushSyncError] = useState<string | null>(null)
+  const webPushSyncInFlightRef = useRef(false)
   const [lastTestSentAt, setLastTestSentAt] = useState<string | null>(null)
   const [showPreviewTemplate, setShowPreviewTemplate] = useState(false)
   const [notifProviderStatus, setNotifProviderStatus] =
     useState<NotificationProviderStatus | null>(null)
 
-  const refreshNotificationStatus = async () => {
-    if (!isApiAuthenticated()) return
+  const refreshNotificationStatus = async (): Promise<NotificationProviderStatus | null> => {
+    if (!isApiAuthenticated()) return null
     try {
       const status = await fetchNotificationStatusApi()
       setNotifProviderStatus(status)
@@ -413,8 +451,59 @@ export function ExecutiveDashboard({
           return merged
         })
       }
+      return status
     } catch {
-      // fallback to local config
+      return null
+    }
+  }
+
+  const ensureBrowserWebPushSubscribed = async (options?: {
+    silent?: boolean
+    nextPushConfig?: typeof pushConfig
+  }): Promise<{ ok: boolean; error?: string }> => {
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      return { ok: false, error: 'Este navegador no soporta la API de notificaciones.' }
+    }
+    if (Notification.permission !== 'granted') {
+      return { ok: false, error: 'El permiso del navegador aún no está concedido.' }
+    }
+    if (!isApiAuthenticated()) {
+      return { ok: false, error: 'Inicia sesión en el ERP para registrar la suscripción Web Push.' }
+    }
+    if (!isWebPushSupported()) {
+      return { ok: false, error: 'Este navegador o contexto no soporta Service Worker / Push API.' }
+    }
+    if (webPushSyncInFlightRef.current) {
+      return { ok: false }
+    }
+
+    webPushSyncInFlightRef.current = true
+    setIsRegisteringWebPush(true)
+    try {
+      const vapid = await fetchVapidPublicKeyApi()
+      const browserSub = await subscribeBrowserToWebPush(vapid.publicKey)
+      await subscribeWebPushApi(browserSub)
+      await saveNotificationPreferencesApi({
+        lowStockAlerts: true,
+        pushAlerts: options?.nextPushConfig || { ...pushConfig, permission: 'granted', enabled: true },
+        audioChime: (options?.nextPushConfig || pushConfig).sound,
+      })
+      setWebPushSyncError(null)
+      await refreshNotificationStatus()
+      return { ok: true }
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'No se pudo registrar el Service Worker de Web Push.'
+      setWebPushSyncError(msg)
+      if (!options?.silent) {
+        toast.warning(msg, 'Error al suscribir dispositivo Web Push')
+      }
+      return { ok: false, error: msg }
+    } finally {
+      webPushSyncInFlightRef.current = false
+      setIsRegisteringWebPush(false)
     }
   }
 
@@ -427,6 +516,17 @@ export function ExecutiveDashboard({
       void refreshNotificationStatus()
     }
   }, [showStockConfigModal])
+
+  useEffect(() => {
+    if (
+      pushConfig.permission === 'granted' &&
+      pushConfig.enabled &&
+      isApiAuthenticated() &&
+      isWebPushSupported()
+    ) {
+      void ensureBrowserWebPushSubscribed({ silent: true })
+    }
+  }, [pushConfig.permission, pushConfig.enabled, showStockConfigModal])
 
   const { effectiveInventory, thresholdMetaById } = useMemo(() => {
     const meta = new Map<
@@ -551,7 +651,10 @@ export function ExecutiveDashboard({
   const handleRequestPushPermission = async () => {
     if (typeof window !== 'undefined' && 'Notification' in window) {
       try {
-        const perm = await Notification.requestPermission()
+        const perm =
+          Notification.permission === 'granted'
+            ? 'granted'
+            : await Notification.requestPermission()
         const next = {
           ...pushConfig,
           permission: perm as 'granted' | 'denied' | 'default',
@@ -560,42 +663,41 @@ export function ExecutiveDashboard({
         setPushConfig(next)
         localStorage.setItem('nexus_stock_push_alerts_config', JSON.stringify(next))
         if (perm === 'granted') {
-          let webPushRegistered = false
-          if (isApiAuthenticated() && isWebPushSupported()) {
-            try {
-              const vapid = await fetchVapidPublicKeyApi()
-              const browserSub = await subscribeBrowserToWebPush(vapid.publicKey)
-              await subscribeWebPushApi(browserSub)
-              await saveNotificationPreferencesApi({
-                lowStockAlerts: true,
-                pushAlerts: next,
-                audioChime: next.sound,
-              })
-              webPushRegistered = true
-              await refreshNotificationStatus()
-            } catch (pushErr) {
-              console.warn('Web Push SW registration fallback:', pushErr)
-            }
-          }
+          const regResult = await ensureBrowserWebPushSubscribed({
+            silent: false,
+            nextPushConfig: next,
+          })
           window.dispatchEvent(
             new CustomEvent('nexus_push_config_changed', { detail: { enabled: true } })
           )
-          toast.success(
-            webPushRegistered
-              ? 'Dispositivo suscrito vía Web Push VAPID. Recibirás alertas en segundo plano cuando un SKU caiga bajo el umbral mínimo.'
-              : 'Permiso de notificaciones concedido. Recibirás alertas instantáneas cuando un producto caiga bajo el umbral mínimo.',
-            'Notificaciones Push activadas'
-          )
+          if (regResult.ok) {
+            await showLocalServiceWorkerNotification('AES Nexus ERP · Notificaciones activadas', {
+              body: 'Este navegador quedó vinculado para recibir alertas operativas en Windows incluso en segundo plano.',
+              tag: 'aes-nexus-push-ready',
+            })
+            toast.success(
+              'Dispositivo suscrito vía Web Push VAPID. Ya recibirás notificaciones nativas en Windows aunque minimices el navegador.',
+              'Notificaciones Push activadas'
+            )
+          } else {
+            toast.warning(
+              regResult.error ||
+                'Permiso concedido en el navegador, pero no se pudo vincular el Service Worker Web Push.',
+              'Suscripción Push pendiente'
+            )
+          }
           if (pushConfig.sound) playNotificationChime()
         } else if (perm === 'denied') {
           toast.warning(
-            'Permiso denegado por el navegador. Puedes habilitarlo en la configuración de permisos del sitio.',
+            isEmbeddedIframe
+              ? 'El navegador bloquea las notificaciones Push dentro del iframe de vista previa. Usa "Abrir en pestaña nueva" para autorizar este navegador.'
+              : 'Permiso denegado por el navegador. Habilítalo en el ícono de ajustes o candado junto a la URL (Notificaciones → Permitir).',
             'Permiso bloqueado'
           )
         }
       } catch (err) {
         console.error(err)
-        toast.info('Modo de notificaciones push de escritorio activo.', 'Notificaciones')
+        toast.warning('No se pudo solicitar el permiso de notificaciones al navegador.', 'Notificaciones')
       }
     } else {
       toast.info('Este navegador admite notificaciones push en pantalla.', 'Notificaciones Push')
@@ -656,43 +758,54 @@ export function ExecutiveDashboard({
     const criticalCount = sampleItems.length
     const sampleItem = sampleItems[0]
 
-    if (
-      typeof window !== 'undefined' &&
-      'Notification' in window &&
-      Notification.permission === 'granted'
-    ) {
-      try {
-        new Notification('AES Nexus ERP · Alerta de Stock Crítico', {
-          body: `⚠️ ${criticalCount} producto(s) bajo umbral mínimo. Reorden necesario para ${sampleItem.sku} (${sampleItem.stock} disp. / umbral mín. ${sampleItem.minStock}).`,
-          icon: '/favicon.ico',
-        })
-      } catch {
-        // iframe fallback
-      }
-    }
-
     if (isApiAuthenticated()) {
       setIsSendingPushTest(true)
       try {
+        if (
+          typeof window !== 'undefined' &&
+          'Notification' in window &&
+          Notification.permission === 'granted' &&
+          (notifProviderStatus?.webPush.activeSubscriptionsCount ?? 0) === 0
+        ) {
+          await ensureBrowserWebPushSubscribed({ silent: true })
+        }
+
         const res = await sendTestWebPushApi({
           vibrate: pushConfig.vibrate,
           highPriority: pushConfig.highPriority,
           items: sampleItems,
         })
         await refreshNotificationStatus()
+
         if (res.sentCount > 0) {
           toast.success(
-            `Web Push entregado a ${res.sentCount}/${res.totalSubscriptions} dispositivo(s) suscrito(s) para ${sampleItem.sku}.`,
+            `Web Push VAPID enviado a ${res.sentCount}/${res.totalSubscriptions} dispositivo(s) para ${sampleItem.sku}.`,
             'Web Push VAPID enviado'
           )
         } else {
+          const shownOsToast = await showLocalServiceWorkerNotification(
+            'AES Nexus ERP · Alerta de Stock Crítico',
+            {
+              body: `⚠️ ${criticalCount} producto(s) bajo umbral mínimo. Reorden necesario para ${sampleItem.sku} (${sampleItem.stock} disp. / umbral mín. ${sampleItem.minStock}).`,
+              tag: 'aes-nexus-stock-alert-test',
+              requireInteraction: pushConfig.highPriority,
+            }
+          )
           toast.warning(
-            `[LOCAL] ⚠️ ${criticalCount} producto(s) bajo umbral (${sampleItem.sku}). No hay dispositivos Web Push suscritos aún en el servidor; haz clic en "Solicitar permiso al navegador" para registrar este dispositivo.`,
-            'Alerta visual emitida · Sin suscripción Push'
+            shownOsToast
+              ? `Se mostró la notificación local en el sistema, pero hay 0 dispositivos Web Push registrados en el servidor${webPushSyncError ? ` (${webPushSyncError})` : ''}.`
+              : isEmbeddedIframe
+              ? `No hay dispositivos Web Push suscritos aún. Abre la app en una pestaña independiente (fuera del iframe) y autoriza las notificaciones para verlas en Windows.`
+              : `No hay dispositivos Web Push suscritos aún en el servidor; autoriza y vincula este navegador primero.`,
+            shownOsToast ? 'Notificación local emitida · Sin registro Web Push' : 'Sin suscripción Web Push activa'
           )
         }
         return
       } catch (err) {
+        await showLocalServiceWorkerNotification('AES Nexus ERP · Alerta de Stock Crítico', {
+          body: `⚠️ ${criticalCount} producto(s) bajo umbral mínimo (${sampleItem.sku}).`,
+          tag: 'aes-nexus-stock-alert-test',
+        })
         toast.warning(
           err instanceof Error ? err.message : 'No se pudo completar el disparo Web Push remoto.',
           'Aviso Push local emitido'
@@ -703,6 +816,10 @@ export function ExecutiveDashboard({
       }
     }
 
+    await showLocalServiceWorkerNotification('AES Nexus ERP · Alerta de Stock Crítico', {
+      body: `⚠️ ${criticalCount} producto(s) bajo umbral mínimo. Reorden necesario para ${sampleItem.sku} (${sampleItem.stock} disp. / umbral mín. ${sampleItem.minStock}).`,
+      tag: 'aes-nexus-stock-alert-test',
+    })
     toast.warning(
       `[PUSH] ⚠️ ${criticalCount} producto(s) bajo umbral de seguridad: ${sampleItem.sku} disponible ${sampleItem.stock} (umbral mín. ${sampleItem.minStock}).`,
       'Notificación Push recibida'
@@ -3680,25 +3797,81 @@ export function ExecutiveDashboard({
 
                   {/* Permission Request Prompt if not granted */}
                   {pushConfig.permission !== 'granted' && (
-                    <div className="push-permission-box">
+                    <div className={`push-permission-box ${pushConfig.permission === 'denied' ? 'is-denied' : ''}`}>
                       <div className="permission-box-content">
-                        <BellRing size={20} className="permission-icon" />
+                        <BellRing size={18} className="permission-icon" />
                         <div>
-                          <strong>Permiso de notificaciones del navegador requerido</strong>
+                          <strong>
+                            {isEmbeddedIframe
+                              ? 'Vista previa embebida: permiso bloqueado por el navegador'
+                              : pushConfig.permission === 'denied'
+                              ? 'Permiso de notificaciones bloqueado en este sitio'
+                              : 'Permiso de notificaciones del navegador requerido'}
+                          </strong>
                           <p>
-                            Para que el navegador pueda emitir alertas cuando minimices el dashboard o trabajes en otros módulos, autoriza las notificaciones push.
+                            {isEmbeddedIframe
+                              ? 'Los navegadores bloquean las notificaciones nativas y Web Push cuando la app corre dentro de un iframe de vista previa. Abre la aplicación en una pestaña independiente para autorizar este dispositivo.'
+                              : pushConfig.permission === 'denied'
+                              ? 'Haz clic en el ícono de ajustes o candado junto a la barra de direcciones → Notificaciones → Permitir, y luego pulsa "Comprobar permiso".'
+                              : 'Para que el navegador pueda emitir alertas cuando minimices el dashboard o trabajes en otros módulos, autoriza las notificaciones push.'}
                           </p>
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        className="button button-primary"
-                        onClick={handleRequestPushPermission}
-                      >
-                        <Bell size={13} /> Solicitar permiso al navegador
-                      </button>
+                      <div className="permission-box-actions">
+                        {isEmbeddedIframe && typeof window !== 'undefined' && (
+                          <a
+                            href={window.location.href}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="button button-primary"
+                          >
+                            <ArrowUpRight size={13} /> Abrir en pestaña nueva
+                          </a>
+                        )}
+                        <button
+                          type="button"
+                          className={`button ${isEmbeddedIframe ? 'button-secondary' : 'button-primary'}`}
+                          onClick={handleRequestPushPermission}
+                        >
+                          <Bell size={13} />{' '}
+                          {pushConfig.permission === 'denied' && !isEmbeddedIframe
+                            ? 'Comprobar permiso'
+                            : isEmbeddedIframe
+                            ? 'Reintentar aquí'
+                            : 'Solicitar permiso al navegador'}
+                        </button>
+                      </div>
                     </div>
                   )}
+
+                  {pushConfig.permission === 'granted' &&
+                    notifProviderStatus &&
+                    notifProviderStatus.webPush.activeSubscriptionsCount === 0 && (
+                      <div className="push-permission-box">
+                        <div className="permission-box-content">
+                          <BellRing size={18} className="permission-icon" />
+                          <div>
+                            <strong>Permiso concedido · Falta vincular este dispositivo a Web Push</strong>
+                            <p>
+                              {webPushSyncError
+                                ? `No se pudo completar el registro automático: ${webPushSyncError}`
+                                : 'Vincula el Service Worker de este navegador para recibir notificaciones nativas en Windows incluso en segundo plano.'}
+                            </p>
+                          </div>
+                        </div>
+                        <div className="permission-box-actions">
+                          <button
+                            type="button"
+                            className="button button-primary"
+                            disabled={isRegisteringWebPush}
+                            onClick={() => void ensureBrowserWebPushSubscribed({ silent: false })}
+                          >
+                            <Bell size={13} />{' '}
+                            {isRegisteringWebPush ? 'Vinculando...' : 'Vincular dispositivo ahora'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
 
                   {/* Push Preferences Cards Grid */}
                   <div className="push-cards-grid">

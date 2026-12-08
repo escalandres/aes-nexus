@@ -9,7 +9,6 @@ import {
   LogIn,
   X,
   LockKeyhole,
-  Layers,
 } from 'lucide-react'
 import {
   getWorkspaceUserRoleIds,
@@ -30,11 +29,11 @@ interface RoleSessionSelectorModalProps {
   roleDefinitions: RoleDefinition[]
   workspaceUsers: WorkspaceUserRecord[]
   currentUserId: string
-  currentRoleId: RoleKey | 'COMBINED'
+  currentRoleId: RoleKey
   onClose?: () => void
   onConfirmSession: (selection: {
     userId: string
-    roleSelection: RoleKey | 'COMBINED'
+    roleSelection: RoleKey
   }) => void
 }
 
@@ -70,13 +69,20 @@ export function RoleSessionSelectorModal({
   }, [activeUsers, workspaceUsers, currentUserId])
 
   const [selectedUserId, setSelectedUserId] = useState<string>(defaultUser?.id || 'usr_1')
-  const [selectedRoleKey, setSelectedRoleKey] = useState<RoleKey | 'COMBINED'>(currentRoleId)
+  const [selectedRoleKey, setSelectedRoleKey] = useState<RoleKey>(currentRoleId)
 
   useEffect(() => {
     if (!isOpen) return
-    setSelectedUserId(defaultUser?.id || 'usr_1')
-    setSelectedRoleKey(currentRoleId)
-  }, [isOpen, defaultUser?.id, currentRoleId])
+    const nextUser = defaultUser
+    setSelectedUserId(nextUser?.id || 'usr_1')
+    const validIds = new Set(roleDefinitions.map((r) => r.id))
+    if (validIds.has(currentRoleId)) {
+      setSelectedRoleKey(currentRoleId)
+    } else {
+      const userRoles = nextUser ? getWorkspaceUserRoleIds(nextUser, validIds) : []
+      setSelectedRoleKey(userRoles[0] || roleDefinitions[0]?.id || 'Administrador')
+    }
+  }, [isOpen, defaultUser, currentRoleId, roleDefinitions])
 
   useEffect(() => {
     if (!isOpen || mode !== 'modal' || !onClose) return
@@ -169,11 +175,7 @@ export function RoleSessionSelectorModal({
               const nextUser = workspaceUsers.find((u) => u.id === nextUserId)
               if (nextUser) {
                 const nextRoles = getWorkspaceUserRoleIds(nextUser, validRoleIds)
-                if (nextRoles.length > 1) {
-                  setSelectedRoleKey('COMBINED')
-                } else if (nextRoles.length === 1) {
-                  setSelectedRoleKey(nextRoles[0])
-                }
+                setSelectedRoleKey(nextRoles[0] || roleDefinitions[0]?.id || 'Administrador')
               }
             }}
           >
@@ -198,38 +200,6 @@ export function RoleSessionSelectorModal({
           </div>
 
           <div className="role-login-options-grid" role="radiogroup" aria-label="Roles disponibles">
-            {selectedUserRoles.length > 1 && (
-              <button
-                type="button"
-                role="radio"
-                aria-checked={selectedRoleKey === 'COMBINED'}
-                className={`role-login-option-card ${selectedRoleKey === 'COMBINED' ? 'active' : ''}`}
-                onClick={() => setSelectedRoleKey('COMBINED')}
-              >
-                <div className="role-login-option-top">
-                  <span className="role-login-option-icon">
-                    <Layers size={15} />
-                  </span>
-                  <div className="role-login-option-title-wrap">
-                    <strong>Todos mis roles asignados ({selectedUserRoles.length})</strong>
-                    <small>
-                      {selectedUserRoles
-                        .map((rid) => roleDefinitions.find((r) => r.id === rid)?.name || rid)
-                        .join(' + ')}
-                    </small>
-                  </div>
-                  {selectedRoleKey === 'COMBINED' && (
-                    <span className="role-login-check">
-                      <Check size={14} />
-                    </span>
-                  )}
-                </div>
-                <span className="role-login-option-scope">
-                  {getAccessibleModulesSummary(selectedUserRoles)}
-                </span>
-              </button>
-            )}
-
             {roleDefinitions.map((role) => {
               const Icon = getRoleIcon(role)
               const isSelected = selectedRoleKey === role.id

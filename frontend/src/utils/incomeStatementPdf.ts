@@ -1,7 +1,7 @@
 import { jsPDF } from 'jspdf'
 import autoTable, { type RowInput } from 'jspdf-autotable'
 import type { ComputedIncomeStatement } from '../components/IncomeStatementReport'
-import { getStoredAccountCountryProfile } from '../data/countryLocalization'
+import { getCountryProfile, getStoredAccountCountryProfile } from '../data/countryLocalization'
 import {
   convertCurrency,
   getRateSummaryLabel,
@@ -15,6 +15,7 @@ export interface CompanyBrandSnapshot {
   legalName: string
   rfc: string
   taxRegime: string
+  fiscalCountry?: string
   fiscalAddress: string
   avatarColor: string
   logoDataUrl: string
@@ -89,6 +90,12 @@ export function loadCompanyBrandSnapshot(): CompanyBrandSnapshot {
     legalName,
     rfc,
     taxRegime,
+    fiscalCountry:
+      typeof orgParsed.fiscalCountry === 'string' && orgParsed.fiscalCountry.trim()
+        ? orgParsed.fiscalCountry.trim()
+        : typeof orgParsed.country === 'string' && orgParsed.country.trim()
+        ? orgParsed.country.trim()
+        : undefined,
     fiscalAddress: addressParts.length > 0 ? addressParts.join(' · ') : DEFAULT_BRAND.fiscalAddress,
     avatarColor:
       typeof genParsed.avatarColor === 'string' && genParsed.avatarColor.trim()
@@ -320,7 +327,9 @@ export async function exportIncomeStatementPdf({
   doc.setFontSize(8.2)
   doc.setTextColor(...mutedText)
   doc.text(brand.legalName, textStartX, cursorY + 23)
-  const taxShortLabel = getStoredAccountCountryProfile().taxId.shortLabel
+  const taxShortLabel = brand.fiscalCountry
+    ? getCountryProfile(brand.fiscalCountry).taxId.shortLabel
+    : getStoredAccountCountryProfile().taxId.shortLabel
   doc.text(`${taxShortLabel}: ${brand.rfc}  ·  ${brand.taxRegime}`, textStartX, cursorY + 34)
   doc.text(brand.fiscalAddress, textStartX, cursorY + 45)
 

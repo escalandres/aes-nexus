@@ -17,7 +17,17 @@ import {
   getCountryProfile,
   type CountryLocalizationProfile,
 } from '../data/countryLocalization'
-import { convertCurrency, normalizeCurrencyCode } from '../services/currencyService'
+import {
+  OPERATING_CURRENCIES_CHANGED_EVENT,
+  convertCurrency,
+  getActiveOperatingCurrencies,
+  getCurrencyDecimals,
+  getStoredCurrenciesConfig,
+  normalizeCurrencyCode,
+  saveStoredCurrenciesConfig,
+  type OperatingCurrencyItem,
+  type WorkspaceCurrenciesSettings,
+} from '../services/currencyService'
 
 interface I18nContextValue {
   locale: SupportedLocale
@@ -26,11 +36,16 @@ interface I18nContextValue {
   mainCountryName: string
   countryProfile: CountryLocalizationProfile
   reportingCurrency: string
+  currenciesConfig: WorkspaceCurrenciesSettings
+  operatingCurrencies: OperatingCurrencyItem[]
+  activeOperatingCurrencies: OperatingCurrencyItem[]
+  allowMultiCurrency: boolean
   countryTimezones: TimezoneOption[]
   t: (key: TranslationKey, vars?: Record<string, string | number>) => string
   updateRegional: (next: RegionalSettings) => void
   updateGeneralLocalization: (mainCountry: string, reportingCurrency?: string) => void
   setReportingCurrencyCode: (currency: string) => void
+  updateCurrenciesConfig: (next: Partial<WorkspaceCurrenciesSettings>) => WorkspaceCurrenciesSettings
   convertAmount: (value: number, fromCurrency?: string) => number
   formatConvertedCurrency: (value: number, fromCurrency?: string, decimals?: number) => string
   formatDate: (date?: Date) => string
@@ -90,6 +105,9 @@ export function I18nProvider({ children }: { children: ReactNode }) {
   const initialGen = loadInitialGeneralLocalization()
   const [mainCountry, setMainCountry] = useState<string>(initialGen.mainCountry)
   const [reportingCurrency, setReportingCurrency] = useState<string>(initialGen.reportingCurrency)
+  const [currenciesConfig, setCurrenciesConfig] = useState<WorkspaceCurrenciesSettings>(() =>
+    getStoredCurrenciesConfig(initialGen.reportingCurrency)
+  )
   const [regional, setRegional] = useState<RegionalSettings>(() =>
     loadInitialRegional(initialGen.mainCountry)
   )
@@ -103,6 +121,23 @@ export function I18nProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     document.documentElement.lang = regional.language
   }, [regional.language])
+
+  useEffect(() => {
+    setCurrenciesConfig((prev) => saveStoredCurrenciesConfig(prev, reportingCurrency))
+  }, [reportingCurrency])
+
+  useEffect(() => {
+    const handleSync = (e: Event) => {
+      const custom = e as CustomEvent<WorkspaceCurrenciesSettings>
+      if (custom.detail && Array.isArray(custom.detail.currencies)) {
+        setCurrenciesConfig(custom.detail)
+      } else {
+        setCurrenciesConfig(getStoredCurrenciesConfig(reportingCurrency))
+      }
+    }
+    window.addEventListener(OPERATING_CURRENCIES_CHANGED_EVENT, handleSync)
+    return () => window.removeEventListener(OPERATING_CURRENCIES_CHANGED_EVENT, handleSync)
+  }, [reportingCurrency])
 
   const updateRegional = (next: RegionalSettings) => {
     const normalized: RegionalSettings = {
@@ -122,7 +157,9 @@ export function I18nProvider({ children }: { children: ReactNode }) {
       countryInput.trim().toUpperCase() === 'GLOBAL' ? 'GLOBAL' : resolveCountryCode(countryInput)
     setMainCountry(resolvedCode)
     if (currencyOverride) {
-      setReportingCurrency(currencyOverride)
+      const nextCurr = normalizeCurrencyCode(currencyOverride)
+      setReportingCurrency(nextCurr)
+      setCurrenciesConfig((prev) => saveStoredCurrenciesConfig(prev, nextCurr))
     }
 
     const nextCountryTzs = getTimezonesForCountry(resolvedCode)
@@ -143,6 +180,7 @@ export function I18nProvider({ children }: { children: ReactNode }) {
   const setReportingCurrencyCode = (currency: string) => {
     const nextCurrency = normalizeCurrencyCode(currency)
     setReportingCurrency(nextCurrency)
+    setCurrenciesConfig((prev) => saveStoredCurrenciesConfig(prev, nextCurrency))
     try {
       const saved = localStorage.getItem('aes_nexus_settings_general')
       const parsed = saved ? JSON.parse(saved) : {}
@@ -156,6 +194,12 @@ export function I18nProvider({ children }: { children: ReactNode }) {
     } catch {
       // ignore storage quota errors
     }
+  }
+
+  const updateCurrenciesConfig = (next: Partial<WorkspaceCurrenciesSettings>) => {
+    const saved = saveStoredCurrenciesConfig(next, reportingCurrency)
+    setCurrenciesConfig(saved)
+    return saved
   }
 
   const value = useMemo<I18nContextValue>(() => {
@@ -198,27 +242,30 @@ export function I18nProvider({ children }: { children: ReactNode }) {
         maximumFractionDigits: decimals,
       }).format(num)
 
-    const formatCurrency = (num: number, currencyOverride?: string, decimals = 2) => {
+    const formatCurrency = (num: number, currencyOverride?: string, decimals?: number) => {
       const targetCurrency = normalizeCurrencyCode(currencyOverride || reportingCurrency || 'MXN')
+      const resolvedDecimals =
+        typeof decimals === 'number' ? decimals : getCurrencyDecimals(targetCurrency)
       try {
         return new Intl.NumberFormat(intlLocale, {
           style: 'currency',
           currency: targetCurrency,
-          minimumFractionDigits: decimals,
-          maximumFractionDigits: decimals,
+          minimumFractionDigits: resolvedDecimals,
+          maximumFractionDigits: resolvedDecimals,
         }).format(num)
       } catch {
-        return `${targetCurrency} ${num.toFixed(decimals)}`
+        return `${targetCurrency} ${num.toFixed(resolvedDecimals)}`
       }
     }
 
     const convertAmount = (num: number, fromCurrency: string = 'MXN') =>
       convertCurrency(num, fromCurrency, reportingCurrency)
 
-    const formatConvertedCurrency = (num: number, fromCurrency: string = 'MXN', decimals = 2) =>
+    const formatConvertedCurrency = (num: number, fromCurrency: string = 'MXN', decimals?: number) =>
       formatCurrency(convertAmount(num, fromCurrency), reportingCurrency, decimals)
 
     const countryProfile = getCountryProfile(mainCountry)
+    const activeOperatingCurrencies = getActiveOperatingCurrencies(reportingCurrency)
 
     return {
       locale: regional.language,
@@ -227,11 +274,16 @@ export function I18nProvider({ children }: { children: ReactNode }) {
       mainCountryName,
       countryProfile,
       reportingCurrency,
+      currenciesConfig,
+      operatingCurrencies: currenciesConfig.currencies,
+      activeOperatingCurrencies,
+      allowMultiCurrency: currenciesConfig.allowMultiCurrency,
       countryTimezones,
       t: (key, vars) => translate(regional.language, key, vars),
       updateRegional,
       updateGeneralLocalization,
       setReportingCurrencyCode,
+      updateCurrenciesConfig,
       convertAmount,
       formatConvertedCurrency,
       formatDate,
@@ -239,7 +291,7 @@ export function I18nProvider({ children }: { children: ReactNode }) {
       formatNumber,
       formatCurrency,
     }
-  }, [regional, mainCountry, mainCountryName, reportingCurrency, countryTimezones])
+  }, [regional, mainCountry, mainCountryName, reportingCurrency, currenciesConfig, countryTimezones])
 
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>
 }

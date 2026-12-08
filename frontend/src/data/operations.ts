@@ -115,7 +115,7 @@ export interface PurchaseOrder {
   subtotal: number
   taxTotal: number
   total: number
-  currency: 'MXN' | 'USD'
+  currency: string
   status: PurchaseOrderStatus
   notes?: string
 }

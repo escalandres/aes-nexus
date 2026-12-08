@@ -86,12 +86,17 @@ interface PurchasesReturnsSectionProps {
   onConfigureWorkflow?: () => void
 }
 
-const money = (val: number, currency: 'MXN' | 'USD' = 'MXN') =>
-  new Intl.NumberFormat('es-MX', {
-    style: 'currency',
-    currency,
-    maximumFractionDigits: 0,
-  }).format(val)
+const money = (val: number, currency: string = 'MXN') => {
+  try {
+    return new Intl.NumberFormat('es-MX', {
+      style: 'currency',
+      currency,
+      maximumFractionDigits: 0,
+    }).format(val)
+  } catch {
+    return `${currency} ${Math.round(val).toLocaleString('es-MX')}`
+  }
+}
 
 const taxRateFactor = (rate: ReturnLineItem['taxRate']) =>
   rate === '16%' ? 0.16 : rate === '8%' ? 0.08 : 0

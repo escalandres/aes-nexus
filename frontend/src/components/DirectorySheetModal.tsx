@@ -28,6 +28,8 @@ import {
 import { SupplierBankAccountsManager } from './SupplierBankAccountsManager'
 import { useI18n } from '../i18n/I18nContext'
 import { getEntityCountryFields } from '../data/countryLocalization'
+import type { SubsidiaryRecord } from './AdministrationSection'
+import type { SupplierSubsidiaryAssignment } from '../services/erpApiService'
 
 export interface DirectoryProfile {
   id?: string
@@ -43,12 +45,16 @@ export interface DirectoryProfile {
   color: string
   rfc?: string
   entityType?: 'company' | 'individual'
-  currency?: 'MXN' | 'USD'
+  currency?: string
   paymentTerms?: string
   city?: string
   state?: string
   country?: string
   notes?: string
+  subsidiaryId?: string
+  subsidiaryName?: string
+  additionalSubsidiaryIds?: string[]
+  subsidiaryAssignments?: SupplierSubsidiaryAssignment[]
   addresses?: ClientAddress[]
   bankName?: string
   clabe?: string
@@ -58,17 +64,23 @@ export interface DirectoryProfile {
   bankAccounts?: SupplierBankAccount[]
 }
 
-const formatMoney = (value: number, currency: 'MXN' | 'USD' = 'MXN') =>
-  new Intl.NumberFormat('es-MX', {
-    style: 'currency',
-    currency,
-    maximumFractionDigits: 0,
-  }).format(value)
+const formatMoney = (value: number, currency: string = 'MXN') => {
+  try {
+    return new Intl.NumberFormat('es-MX', {
+      style: 'currency',
+      currency,
+      maximumFractionDigits: 0,
+    }).format(value)
+  } catch {
+    return `${currency} ${Math.round(value).toLocaleString('es-MX')}`
+  }
+}
 
 interface DirectorySheetModalProps {
   kind: 'client' | 'supplier'
   record: DirectoryProfile
   installedPacks?: BankFormatPack[]
+  subsidiaries?: SubsidiaryRecord[]
   openBalance: number
   totalVolume: number
   documentsCount: number
@@ -82,6 +94,7 @@ export function DirectorySheetModal({
   kind,
   record,
   installedPacks = [],
+  subsidiaries = [],
   openBalance,
   totalVolume,
   documentsCount,
@@ -128,6 +141,41 @@ export function DirectorySheetModal({
         bankPackValues: record.bankPackValues,
         bankAccounts: record.bankAccounts,
       })
+    : []
+
+  const subsidiaryById = new Map(subsidiaries.map((s) => [s.id, s]))
+  const supplierAssignmentsList: SupplierSubsidiaryAssignment[] = isSupplier
+    ? (() => {
+        const list: SupplierSubsidiaryAssignment[] = []
+        const seen = new Set<string>()
+        const primaryId =
+          record.subsidiaryId ||
+          record.subsidiaryAssignments?.find((a) => a.isPrimary)?.subsidiaryId ||
+          ''
+        if (primaryId) {
+          const match = record.subsidiaryAssignments?.find((a) => a.subsidiaryId === primaryId)
+          seen.add(primaryId)
+          list.push({
+            subsidiaryId: primaryId,
+            isPrimary: true,
+            localTaxId: match?.localTaxId ?? null,
+            currency: match?.currency ?? null,
+            paymentTerms: match?.paymentTerms ?? null,
+            notes: match?.notes ?? null,
+          })
+        }
+        ;(record.subsidiaryAssignments || []).forEach((a) => {
+          if (!a.subsidiaryId || seen.has(a.subsidiaryId)) return
+          seen.add(a.subsidiaryId)
+          list.push({ ...a, isPrimary: false })
+        })
+        ;(record.additionalSubsidiaryIds || []).forEach((sid) => {
+          if (!sid || seen.has(sid)) return
+          seen.add(sid)
+          list.push({ subsidiaryId: sid, isPrimary: false })
+        })
+        return list
+      })()
     : []
 
   return (
@@ -292,6 +340,54 @@ export function DirectorySheetModal({
               </div>
             </div>
           </div>
+
+          {isSupplier && (
+            <div className="emp-sheet-section">
+              <div className="emp-sheet-section-title">
+                <Landmark size={13} /> Subsidiarias habilitadas ({supplierAssignmentsList.length})
+              </div>
+              {supplierAssignmentsList.length === 0 ? (
+                <div className="emp-sheet-field">
+                  <strong className="emp-field-val">
+                    Sin subsidiarias asignadas (disponible de forma general). Edita la ficha para vincular una subsidiaria principal o múltiples entidades.
+                  </strong>
+                </div>
+              ) : (
+                <div className="emp-sheet-sub-list">
+                  {supplierAssignmentsList.map((assign) => {
+                    const sub = subsidiaryById.get(assign.subsidiaryId)
+                    const effCurrency = assign.currency || sub?.currency || currency
+                    const effTerms = assign.paymentTerms || record.paymentTerms || 'Contado'
+                    return (
+                      <div
+                        key={assign.subsidiaryId}
+                        className={`emp-sheet-sub-row ${assign.isPrimary ? 'is-primary' : ''}`}
+                      >
+                        <div>
+                          <strong>
+                            {sub ? `${sub.code} · ${sub.name}` : assign.subsidiaryId}
+                          </strong>
+                          <span>
+                            {sub ? `${sub.country} · ` : ''}
+                            Moneda: {effCurrency} · Pago: {effTerms}
+                            {assign.localTaxId ? ` · ID fiscal local: ${assign.localTaxId}` : ''}
+                            {assign.notes ? ` · ${assign.notes}` : ''}
+                          </span>
+                        </div>
+                        <span
+                          className={`emp-sheet-sub-badge ${
+                            assign.isPrimary ? 'is-primary' : 'is-extra'
+                          }`}
+                        >
+                          {assign.isPrimary ? 'Principal' : 'Adicional'}
+                        </span>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Section 3: Direcciones Registradas */}
           <div className="emp-sheet-section">
@@ -518,6 +614,7 @@ interface DirectoryEditModalProps {
   kind: 'client' | 'supplier'
   record: DirectoryProfile
   installedPacks?: BankFormatPack[]
+  subsidiaries?: SubsidiaryRecord[]
   onClose: () => void
   onSave: (updated: DirectoryProfile) => void
   onDelete?: () => void
@@ -527,11 +624,12 @@ export function DirectoryEditModal({
   kind,
   record,
   installedPacks = [],
+  subsidiaries = [],
   onClose,
   onSave,
   onDelete,
 }: DirectoryEditModalProps) {
-  const { countryProfile } = useI18n()
+  const { countryProfile, reportingCurrency, activeOperatingCurrencies } = useI18n()
   const isSupplier = kind === 'supplier'
   const defaultCountryFallback = countryProfile.code === 'GLOBAL' ? 'US' : countryProfile.code
   const [confirmingDelete, setConfirmingDelete] = useState(false)
@@ -546,8 +644,8 @@ export function DirectoryEditModal({
     record.entityType || 'company'
   )
   const [status, setStatus] = useState(record.status || 'Activo')
-  const [currency, setCurrency] = useState<'MXN' | 'USD'>(
-    record.currency || 'MXN'
+  const [currency, setCurrency] = useState<string>(
+    record.currency || reportingCurrency || activeOperatingCurrencies[0]?.code || 'MXN'
   )
   const [paymentTerms, setPaymentTerms] = useState(
     record.paymentTerms || 'Contado'
@@ -559,11 +657,53 @@ export function DirectoryEditModal({
     record.state || record.addresses?.[0]?.state || ''
   )
   const [notes, setNotes] = useState(record.notes || '')
+
+  const [primarySubsidiaryId, setPrimarySubsidiaryId] = useState<string>(
+    record.subsidiaryId ||
+      record.subsidiaryAssignments?.find((a) => a.isPrimary)?.subsidiaryId ||
+      ''
+  )
+  const [additionalSubsidiaryIds, setAdditionalSubsidiaryIds] = useState<string[]>(() => {
+    const primaryId =
+      record.subsidiaryId ||
+      record.subsidiaryAssignments?.find((a) => a.isPrimary)?.subsidiaryId ||
+      ''
+    return Array.from(
+      new Set([
+        ...(record.additionalSubsidiaryIds || []),
+        ...(record.subsidiaryAssignments || [])
+          .filter((a) => !a.isPrimary)
+          .map((a) => a.subsidiaryId),
+      ])
+    ).filter((id) => Boolean(id) && id !== primaryId)
+  })
+  const [subOverrides, setSubOverrides] = useState<
+    Record<
+      string,
+      { localTaxId?: string; currency?: string; paymentTerms?: string; notes?: string }
+    >
+  >(() => {
+    const map: Record<
+      string,
+      { localTaxId?: string; currency?: string; paymentTerms?: string; notes?: string }
+    > = {}
+    ;(record.subsidiaryAssignments || []).forEach((a) => {
+      if (!a.subsidiaryId) return
+      map[a.subsidiaryId] = {
+        localTaxId: a.localTaxId || '',
+        currency: a.currency || '',
+        paymentTerms: a.paymentTerms || '',
+        notes: a.notes || '',
+      }
+    })
+    return map
+  })
+
   const [bankAccounts, setBankAccounts] = useState<SupplierBankAccount[]>(() =>
     isSupplier
       ? normalizeSupplierBankAccounts({
           company: record.company,
-          currency: record.currency || 'MXN',
+          currency: record.currency || reportingCurrency || activeOperatingCurrencies[0]?.code || 'MXN',
           bankName: record.bankName,
           clabe: record.clabe,
           accountNumber: record.accountNumber,
@@ -573,6 +713,34 @@ export function DirectoryEditModal({
         })
       : []
   )
+
+  const handlePrimarySubChange = (nextId: string) => {
+    setPrimarySubsidiaryId(nextId)
+    if (nextId) {
+      setAdditionalSubsidiaryIds((prev) => prev.filter((id) => id !== nextId))
+    }
+  }
+
+  const toggleAdditionalSub = (subId: string) => {
+    if (!subId || subId === primarySubsidiaryId) return
+    setAdditionalSubsidiaryIds((prev) =>
+      prev.includes(subId) ? prev.filter((id) => id !== subId) : [...prev, subId]
+    )
+  }
+
+  const updateSubOverride = (
+    subId: string,
+    field: 'localTaxId' | 'currency' | 'paymentTerms' | 'notes',
+    value: string
+  ) => {
+    setSubOverrides((prev) => ({
+      ...prev,
+      [subId]: {
+        ...(prev[subId] || {}),
+        [field]: value,
+      },
+    }))
+  }
 
   const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
@@ -588,6 +756,35 @@ export function DirectoryEditModal({
     const primaryAcc = isSupplier
       ? getPreferredSupplierBankAccount(bankAccounts, currency)
       : undefined
+
+    const cleanAdditionalSubIds = isSupplier
+      ? Array.from(new Set(additionalSubsidiaryIds.filter((id) => id && id !== primarySubsidiaryId)))
+      : []
+    const nextAssignments: SupplierSubsidiaryAssignment[] = isSupplier
+      ? [
+          ...(primarySubsidiaryId
+            ? [
+                {
+                  subsidiaryId: primarySubsidiaryId,
+                  isPrimary: true,
+                  localTaxId: subOverrides[primarySubsidiaryId]?.localTaxId?.trim() || null,
+                  currency: subOverrides[primarySubsidiaryId]?.currency?.trim() || null,
+                  paymentTerms: subOverrides[primarySubsidiaryId]?.paymentTerms?.trim() || null,
+                  notes: subOverrides[primarySubsidiaryId]?.notes?.trim() || null,
+                },
+              ]
+            : []),
+          ...cleanAdditionalSubIds.map((subId) => ({
+            subsidiaryId: subId,
+            isPrimary: false,
+            localTaxId: subOverrides[subId]?.localTaxId?.trim().toUpperCase() || null,
+            currency: subOverrides[subId]?.currency?.trim().toUpperCase() || null,
+            paymentTerms: subOverrides[subId]?.paymentTerms?.trim() || null,
+            notes: subOverrides[subId]?.notes?.trim() || null,
+          })),
+        ]
+      : []
+    const primarySubObj = subsidiaries.find((s) => s.id === primarySubsidiaryId)
 
     onSave({
       ...record,
@@ -610,6 +807,10 @@ export function DirectoryEditModal({
       lastActivity: 'Ahora',
       ...(isSupplier
         ? {
+            subsidiaryId: primarySubsidiaryId || undefined,
+            subsidiaryName: primarySubObj?.name,
+            additionalSubsidiaryIds: cleanAdditionalSubIds,
+            subsidiaryAssignments: nextAssignments,
             bankAccounts,
             bankName: primaryAcc?.bankName || undefined,
             clabe: primaryAcc?.clabe || undefined,
@@ -755,11 +956,18 @@ export function DirectoryEditModal({
             <label className="form-field">
               <span>Moneda</span>
               <select
-                value={currency}
-                onChange={(e) => setCurrency(e.target.value as 'MXN' | 'USD')}
+                value={
+                  activeOperatingCurrencies.some((c) => c.code === currency)
+                    ? currency
+                    : activeOperatingCurrencies[0]?.code || reportingCurrency
+                }
+                onChange={(e) => setCurrency(e.target.value)}
               >
-                <option value="MXN">MXN</option>
-                <option value="USD">USD</option>
+                {activeOperatingCurrencies.map((cur) => (
+                  <option key={cur.code} value={cur.code}>
+                    {cur.code} · {cur.name}
+                  </option>
+                ))}
               </select>
             </label>
           </div>
@@ -790,6 +998,138 @@ export function DirectoryEditModal({
               label="País"
             />
           </div>
+
+          {isSupplier && subsidiaries.length > 0 && (
+            <>
+              <div className="form-section-divider">
+                Subsidiarias habilitadas (operación multi-entidad)
+              </div>
+              <label className="form-field">
+                <span>Subsidiaria principal</span>
+                <select
+                  value={primarySubsidiaryId}
+                  onChange={(e) => handlePrimarySubChange(e.target.value)}
+                >
+                  <option value="">Sin subsidiaria principal asignada</option>
+                  {subsidiaries.map((sub) => (
+                    <option key={sub.id} value={sub.id}>
+                      {sub.code} · {sub.name} ({sub.country} · {sub.currency})
+                      {sub.isHolding ? ' · Matriz' : ''}
+                      {!sub.active ? ' · Inactiva' : ''}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              {subsidiaries.filter((s) => s.id !== primarySubsidiaryId).length > 0 && (
+                <div className="emp-sub-assignments-block">
+                  <div className="emp-roles-selector-header">
+                    <span>Subsidiarias adicionales autorizadas</span>
+                    <div className="emp-roles-selector-meta">
+                      <small className="tabular-nums">
+                        {additionalSubsidiaryIds.length} adicional(es)
+                      </small>
+                    </div>
+                  </div>
+                  <p className="emp-sub-assignments-hint">
+                    Habilita este mismo proveedor para comprar o recibir facturas en otras subsidiarias o países sin duplicar su registro maestro.
+                  </p>
+                  <div className="emp-sub-grid">
+                    {subsidiaries
+                      .filter((sub) => sub.id !== primarySubsidiaryId)
+                      .map((sub) => {
+                        const checked = additionalSubsidiaryIds.includes(sub.id)
+                        const ov = subOverrides[sub.id] || {}
+                        return (
+                          <div
+                            key={sub.id}
+                            className={`emp-sub-card ${checked ? 'checked' : ''}`}
+                          >
+                            <label className="emp-sub-card-check">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => toggleAdditionalSub(sub.id)}
+                              />
+                              <div className="emp-role-check-copy">
+                                <strong>
+                                  {sub.code} · {sub.name}
+                                </strong>
+                                <small>
+                                  {sub.country} · {sub.currency}
+                                  {!sub.active ? ' · Inactiva' : ''}
+                                </small>
+                              </div>
+                            </label>
+                            {checked && (
+                              <div className="sup-sub-override-fields">
+                                <div className="sup-sub-override-row">
+                                  <select
+                                    className="emp-sub-reason-input"
+                                    value={ov.currency || ''}
+                                    onChange={(e) =>
+                                      updateSubOverride(sub.id, 'currency', e.target.value)
+                                    }
+                                    aria-label={`Moneda específica para ${sub.name}`}
+                                  >
+                                    <option value="">Moneda: heredar ({currency})</option>
+                                    {activeOperatingCurrencies.map((cur) => (
+                                      <option key={cur.code} value={cur.code}>
+                                        Moneda: {cur.code}
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <select
+                                    className="emp-sub-reason-input"
+                                    value={ov.paymentTerms || ''}
+                                    onChange={(e) =>
+                                      updateSubOverride(sub.id, 'paymentTerms', e.target.value)
+                                    }
+                                    aria-label={`Condiciones de pago para ${sub.name}`}
+                                  >
+                                    <option value="">Pago: heredar ({paymentTerms})</option>
+                                    <option value="Contado">Contado</option>
+                                    <option value="Crédito 15 días">Crédito 15 días</option>
+                                    <option value="Crédito 30 días">Crédito 30 días</option>
+                                    <option value="Crédito 60 días">Crédito 60 días</option>
+                                  </select>
+                                </div>
+                                <input
+                                  type="text"
+                                  className="emp-sub-reason-input mono"
+                                  maxLength={32}
+                                  value={ov.localTaxId || ''}
+                                  onChange={(e) =>
+                                    updateSubOverride(
+                                      sub.id,
+                                      'localTaxId',
+                                      e.target.value.toUpperCase()
+                                    )
+                                  }
+                                  placeholder="ID fiscal local opcional (ej. NIF, RNC, EIN)"
+                                  aria-label={`ID fiscal local en ${sub.name}`}
+                                />
+                                <input
+                                  type="text"
+                                  className="emp-sub-reason-input"
+                                  maxLength={200}
+                                  value={ov.notes || ''}
+                                  onChange={(e) =>
+                                    updateSubOverride(sub.id, 'notes', e.target.value)
+                                  }
+                                  placeholder="Alcance o acuerdo específico (ej. entregas región norte)"
+                                  aria-label={`Notas en ${sub.name}`}
+                                />
+                              </div>
+                            )}
+                          </div>
+                        )
+                      })}
+                  </div>
+                </div>
+              )}
+            </>
+          )}
 
           {isSupplier && (
             <>

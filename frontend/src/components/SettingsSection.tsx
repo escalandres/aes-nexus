@@ -53,8 +53,16 @@ import {
   Layers,
   ArrowRight,
   Database,
+  Fingerprint,
+  Usb,
+  QrCode,
+  DollarSign,
+  ArrowLeftRight,
+  AlertCircle,
 } from 'lucide-react'
 import { useToast } from './Toast'
+import { CompanyBuildingLoader } from './AccountSetupWizard'
+import { Fido2SecuritySkeleton, SettingsSectionSkeleton } from './DbSkeletons'
 import CountryDropdown from './CountryDropdown'
 import { CountryFlag } from './CountryFlag'
 import { useI18n } from '../i18n/I18nContext'
@@ -144,29 +152,58 @@ import {
   canEditInSection,
 } from '../data/accessControl'
 import {
+  REGISTERED_LOCALIZATION_PROFILES,
+  getCountryProfile,
+} from '../data/countryLocalization'
+import {
   clearIntegrationLogsApi,
   createCommercialIntegrationApi,
   createCustomIntegrationApi,
+  createWorkspaceUserApi,
   deleteCommercialIntegrationApi,
   deleteCustomIntegrationApi,
   deleteRoleApi,
   deleteStorageAttachmentApi,
   fetchIntegrationsApi,
   fetchNotificationStatusApi,
+  fetchOperatingCurrenciesApi,
   fetchRolesApi,
+  fetchWorkspaceUsersApi,
   isApiAuthenticated,
   isUuid,
+  resetWorkspaceUserMfaApi,
   rotateCustomIntegrationKeyApi,
   saveNotificationPreferencesApi,
+  saveOperatingCurrenciesApi,
   saveRoleApi,
   syncCommercialIntegrationApi,
   testCustomIntegrationApi,
   updateCommercialIntegrationApi,
   updateCustomIntegrationApi,
   updateCustomIntegrationStatusApi,
+  updateGeneralSettingsApi,
+  updateOrganizationSettingsApi,
+  updateWorkspaceUserStatusApi,
   uploadStorageAttachmentApi,
   type NotificationProviderStatus,
 } from '../services/erpApiService'
+import {
+  DEFAULT_CURRENCY_CATALOG,
+  getStoredCurrenciesConfig,
+  type OperatingCurrencyItem,
+  type WorkspaceCurrenciesSettings,
+} from '../services/currencyService'
+import {
+  deleteFido2Credential,
+  fetchMfaStatus,
+  fetchOrRegenerateMfaSetup,
+  isFido2SupportedInBrowser,
+  regenerateRecoveryCodes,
+  registerFido2Credential,
+  verifyInstallMfa,
+  type MfaSetupPayload,
+  type MfaStatusResponse,
+} from '../services/authService'
 
 export interface GeneralSettings {
   workspaceName: string
@@ -257,11 +294,10 @@ export interface SettingsSectionProps {
   activeSectionAccess?: RoleSectionPermissions
   isFullAdmin?: boolean
   isAccountActive?: boolean
+  isHydratingWorkspace?: boolean
   onResetTransactionalData?: () => void
   onResetAllWorkspaceData?: () => void
 }
-
-const WORKSPACE_AVATAR_SWATCHES = ['#456a61', '#3f6f9f', '#7860a6', '#b96e56', '#2d4739'] as const
 
 export function SettingsSection({
   activeSetting,
@@ -289,6 +325,7 @@ export function SettingsSection({
   activeSectionAccess,
   isFullAdmin = true,
   isAccountActive = true,
+  isHydratingWorkspace = false,
   onResetTransactionalData,
   onResetAllWorkspaceData,
 }: SettingsSectionProps) {
@@ -300,8 +337,10 @@ export function SettingsSection({
     mainCountryName,
     countryProfile,
     reportingCurrency,
+    currenciesConfig,
     countryTimezones,
     updateGeneralLocalization,
+    updateCurrenciesConfig,
     t,
     formatCurrency,
     formatDate,
@@ -329,6 +368,19 @@ export function SettingsSection({
     }
   })
 
+  const [showBuildingLoaderPreview, setShowBuildingLoaderPreview] = useState(false)
+
+  useEffect(() => {
+    if (!showBuildingLoaderPreview) return
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setShowBuildingLoaderPreview(false)
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [showBuildingLoaderPreview])
+
   useEffect(() => {
     setGeneral((prev) =>
       prev.reportingCurrency === reportingCurrency
@@ -341,7 +393,31 @@ export function SettingsSection({
   const [org, setOrg] = useState<OrganizationSettings>(() => {
     try {
       const saved = localStorage.getItem('aes_nexus_settings_org')
-      if (saved) return JSON.parse(saved)
+      if (saved) {
+        const parsed = JSON.parse(saved) as Partial<OrganizationSettings> & {
+          taxId?: string
+          fiscalRegime?: string
+          country?: string
+        }
+        return {
+          legalName: parsed.legalName || 'Brújula Arquitectura & Tecnología S.A.P.I. de C.V.',
+          tradeName: parsed.tradeName || 'Brújula Estudio',
+          rfc: parsed.rfc || parsed.taxId || '',
+          taxRegime: parsed.taxRegime || parsed.fiscalRegime || '',
+          fiscalStreet: parsed.fiscalStreet || '',
+          fiscalColony: parsed.fiscalColony || '',
+          fiscalZip: parsed.fiscalZip || '',
+          fiscalCity: parsed.fiscalCity || '',
+          fiscalState: parsed.fiscalState || '',
+          fiscalCountry: parsed.fiscalCountry || parsed.country || 'México',
+          legalRep: parsed.legalRep || '',
+          certificateStatus: parsed.certificateStatus || 'valid',
+          logoDataUrl: parsed.logoDataUrl || '',
+          logoFileName: parsed.logoFileName || '',
+          logoAttachmentId: parsed.logoAttachmentId,
+          branches: Array.isArray(parsed.branches) ? parsed.branches : [],
+        }
+      }
     } catch {
       // fallback
     }
@@ -388,11 +464,49 @@ export function SettingsSection({
       ],
     }
   })
+  const [isSavingOrg, setIsSavingOrg] = useState(false)
+
+  useEffect(() => {
+    if (isHydratingWorkspace) return
+    try {
+      const saved = localStorage.getItem('aes_nexus_settings_org')
+      if (!saved) return
+      const parsed = JSON.parse(saved) as Partial<OrganizationSettings> & {
+        taxId?: string
+        fiscalRegime?: string
+        country?: string
+      }
+      setOrg((prev) => ({
+        ...prev,
+        ...parsed,
+        rfc: parsed.rfc || parsed.taxId || prev.rfc,
+        taxRegime: parsed.taxRegime || parsed.fiscalRegime || prev.taxRegime,
+        fiscalCountry: parsed.fiscalCountry || parsed.country || prev.fiscalCountry || mainCountry,
+      }))
+    } catch {
+      // ignore parse errors
+    }
+  }, [isHydratingWorkspace, mainCountry])
+
+  const orgCountryProfile = useMemo(
+    () => getCountryProfile(org.fiscalCountry || mainCountry),
+    [org.fiscalCountry, mainCountry]
+  )
+
+  const orgTaxValidation = useMemo(() => {
+    if (!org.rfc?.trim()) return null
+    return orgCountryProfile.taxId.validate(org.rfc)
+  }, [orgCountryProfile, org.rfc])
 
   // 3. REGIONAL SETTINGS synced via I18nContext
 
   // 4. USERS & ACCESS
   const [users, setUsers] = useState<UserMember[]>(() => loadStoredWorkspaceUsers())
+  const [isLoadingWorkspaceUsers, setIsLoadingWorkspaceUsers] = useState(false)
+  const [reset2faTargetUser, setReset2faTargetUser] = useState<UserMember | null>(null)
+  const [reset2faAdminPassword, setReset2faAdminPassword] = useState('')
+  const [showReset2faPassword, setShowReset2faPassword] = useState(false)
+  const [isResettingUser2fa, setIsResettingUser2fa] = useState(false)
 
   // 5. SECURITY SETTINGS
   const [security, setSecurity] = useState<SecuritySettings>(() => {
@@ -429,6 +543,84 @@ export function SettingsSection({
     }
   })
 
+  // 5b. FIDO2 / TOTP MFA STATUS (for active authenticated user)
+  const [mfaStatus, setMfaStatus] = useState<MfaStatusResponse | null>(null)
+  const [isLoadingMfaStatus, setIsLoadingMfaStatus] = useState(false)
+  const [mfaStatusError, setMfaStatusError] = useState('')
+  const [fido2LabelInput, setFido2LabelInput] = useState('')
+  const [fido2AttachmentInput, setFido2AttachmentInput] = useState<
+    'any' | 'cross-platform' | 'platform'
+  >('any')
+  const [isRegisteringFido2, setIsRegisteringFido2] = useState(false)
+  const [deletingFido2KeyId, setDeletingFido2KeyId] = useState<string | null>(null)
+  const [settingsRecoveryCodes, setSettingsRecoveryCodes] = useState<string[]>([])
+  const [copiedSettingsRecovery, setCopiedSettingsRecovery] = useState(false)
+  const [showTotpEnrollBox, setShowTotpEnrollBox] = useState(false)
+  const [settingsTotpSetup, setSettingsTotpSetup] = useState<MfaSetupPayload | null>(null)
+  const [settingsTotpCode, setSettingsTotpCode] = useState('')
+  const [isLoadingSettingsTotp, setIsLoadingSettingsTotp] = useState(false)
+  const [isVerifyingSettingsTotp, setIsVerifyingSettingsTotp] = useState(false)
+  const [showRegenRecoveryBox, setShowRegenRecoveryBox] = useState(false)
+  const [regenVerifyMode, setRegenVerifyMode] = useState<'password' | 'totp'>('password')
+  const [regenCurrentPassword, setRegenCurrentPassword] = useState('')
+  const [regenTotpCode, setRegenTotpCode] = useState('')
+  const [isRegeneratingRecovery, setIsRegeneratingRecovery] = useState(false)
+  const fido2BrowserSupported = isFido2SupportedInBrowser()
+
+  useEffect(() => {
+    if (activeSetting !== 'Seguridad' || !isApiAuthenticated()) return
+    let cancelled = false
+    setIsLoadingMfaStatus(true)
+    setMfaStatusError('')
+    void fetchMfaStatus()
+      .then((status) => {
+        if (!cancelled) {
+          setMfaStatus(status)
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setMfaStatusError(
+            err instanceof Error
+              ? err.message
+              : 'No se pudo obtener el estado actual de autenticación 2FA.'
+          )
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingMfaStatus(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [activeSetting])
+
+  useEffect(() => {
+    if (activeSetting !== 'Usuarios' || !isApiAuthenticated()) return
+    let cancelled = false
+    setIsLoadingWorkspaceUsers(true)
+    void fetchWorkspaceUsersApi()
+      .then((res) => {
+        if (cancelled) return
+        if (Array.isArray(res.users) && res.users.length > 0) {
+          persistUsers(res.users)
+        }
+        if (res.defaultNewUserRole) {
+          setDefaultNewUserRole(res.defaultNewUserRole)
+          saveDefaultNewUserRole(res.defaultNewUserRole)
+        }
+      })
+      .catch(() => {
+        // Retain cached workspace users if backend is temporarily unreachable
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingWorkspaceUsers(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [activeSetting])
+
   // 6. NOTIFICATION PREFERENCES (Fully persisted & synchronized with push/email stock config)
   const [notifPreferences, setNotifPreferences] = useState(() => {
     let pushEnabled = true
@@ -464,10 +656,17 @@ export function SettingsSection({
 
   const [notifProviderStatus, setNotifProviderStatus] =
     useState<NotificationProviderStatus | null>(null)
+  const [isLoadingNotificationStatus, setIsLoadingNotificationStatus] = useState<boolean>(() =>
+    isApiAuthenticated()
+  )
 
   useEffect(() => {
-    if (!isApiAuthenticated()) return
+    if (!isApiAuthenticated()) {
+      setIsLoadingNotificationStatus(false)
+      return
+    }
     let cancelled = false
+    setIsLoadingNotificationStatus(true)
     void fetchNotificationStatusApi()
       .then((status) => {
         if (cancelled) return
@@ -511,6 +710,9 @@ export function SettingsSection({
         }))
       })
       .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setIsLoadingNotificationStatus(false)
+      })
     return () => {
       cancelled = true
     }
@@ -765,6 +967,409 @@ export function SettingsSection({
       userId: entry.userId || currentUserId,
     })
     setAuditEvents(next)
+  }
+
+  // Operating Currencies State (Monedas)
+  const [currenciesDraft, setCurrenciesDraft] = useState<WorkspaceCurrenciesSettings>(() =>
+    currenciesConfig || getStoredCurrenciesConfig(reportingCurrency)
+  )
+  const [hasUnsavedCurrencies, setHasUnsavedCurrencies] = useState(false)
+  const [isLoadingCurrencies, setIsLoadingCurrencies] = useState(false)
+  const [isSavingCurrencies, setIsSavingCurrencies] = useState(false)
+  const [pendingCurrencyLeaveTarget, setPendingCurrencyLeaveTarget] = useState<string | null>(null)
+  const [currencySearch, setCurrencySearch] = useState('')
+  const [currencyFilter, setCurrencyFilter] = useState<'all' | 'enabled' | 'disabled' | 'custom'>('all')
+  const [showAddCurrencyModal, setShowAddCurrencyModal] = useState(false)
+  const [newCurrencyCode, setNewCurrencyCode] = useState('')
+  const [newCurrencyName, setNewCurrencyName] = useState('')
+  const [newCurrencySymbol, setNewCurrencySymbol] = useState('')
+  const [newCurrencyRateToBase, setNewCurrencyRateToBase] = useState('1.0000')
+  const [newCurrencyDecimals, setNewCurrencyDecimals] = useState<0 | 2 | 4>(2)
+  const [newCurrencyNotes, setNewCurrencyNotes] = useState('')
+  const [selectedCatalogCode, setSelectedCatalogCode] = useState('')
+  const [catalogPreviewRateVsBase, setCatalogPreviewRateVsBase] = useState('1.0000')
+  const [catalogPreviewDecimals, setCatalogPreviewDecimals] = useState<0 | 2 | 4>(2)
+
+  const canEditCurrencies = canEditInSection(
+    'Configuración',
+    'Monedas',
+    activeSectionAccess,
+    isFullAdmin,
+    isAccountActive
+  )
+
+  useEffect(() => {
+    if (!hasUnsavedCurrencies) {
+      setCurrenciesDraft(currenciesConfig)
+    }
+  }, [currenciesConfig, hasUnsavedCurrencies])
+
+  useEffect(() => {
+    if (activeSetting !== 'Monedas' || !isApiAuthenticated()) return
+    let cancelled = false
+    setIsLoadingCurrencies(true)
+    void fetchOperatingCurrenciesApi()
+      .then((res) => {
+        if (cancelled) return
+        const synced = updateCurrenciesConfig({
+          allowMultiCurrency: res.allowMultiCurrency,
+          autoConvertReports: res.autoConvertReports,
+          currencies: res.currencies,
+          updatedAt: res.updatedAt,
+        })
+        if (!hasUnsavedCurrencies) {
+          setCurrenciesDraft(synced)
+        }
+      })
+      .catch(() => {
+        // Retain cached operating currencies if backend request fails temporarily
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingCurrencies(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [activeSetting])
+
+  const primaryCurrencyCode = (general.reportingCurrency || reportingCurrency || 'MXN').trim().toUpperCase()
+
+  const primaryRateToMxn = useMemo(() => {
+    const found = currenciesDraft.currencies.find((c) => c.code === primaryCurrencyCode)
+    if (found && found.rateToMxn > 0) return found.rateToMxn
+    const cat = DEFAULT_CURRENCY_CATALOG.find((c) => c.code === primaryCurrencyCode)
+    return cat?.rateToMxn ?? 1
+  }, [currenciesDraft.currencies, primaryCurrencyCode])
+
+  const availableQuickAddCurrencies = useMemo(() => {
+    const existingCodes = new Set(currenciesDraft.currencies.map((c) => c.code))
+    return DEFAULT_CURRENCY_CATALOG.filter((c) => !existingCodes.has(c.code)).sort((a, b) =>
+      a.code.localeCompare(b.code)
+    )
+  }, [currenciesDraft.currencies])
+
+  const selectedCatalogCurrency = useMemo(
+    () =>
+      availableQuickAddCurrencies.find((c) => c.code === selectedCatalogCode) ||
+      availableQuickAddCurrencies[0] ||
+      null,
+    [availableQuickAddCurrencies, selectedCatalogCode]
+  )
+
+  useEffect(() => {
+    if (!selectedCatalogCurrency) return
+    const rateVsBase =
+      primaryRateToMxn > 0 ? selectedCatalogCurrency.rateToMxn / primaryRateToMxn : 1
+    setCatalogPreviewRateVsBase(String(Number(rateVsBase.toFixed(4))))
+    setCatalogPreviewDecimals(selectedCatalogCurrency.decimals)
+  }, [selectedCatalogCurrency?.code, primaryRateToMxn])
+
+  const filteredCurrencies = useMemo(() => {
+    const q = currencySearch.trim().toLowerCase()
+    return currenciesDraft.currencies.filter((cur) => {
+      if (currencyFilter === 'enabled' && !cur.enabled) return false
+      if (currencyFilter === 'disabled' && cur.enabled) return false
+      if (currencyFilter === 'custom' && !cur.isCustom) return false
+      if (!q) return true
+      return (
+        cur.code.toLowerCase().includes(q) ||
+        cur.name.toLowerCase().includes(q) ||
+        cur.symbol.toLowerCase().includes(q) ||
+        (cur.notes || '').toLowerCase().includes(q)
+      )
+    })
+  }, [currenciesDraft.currencies, currencySearch, currencyFilter])
+
+  const currenciesKpis = useMemo(() => {
+    const enabledList = currenciesDraft.currencies.filter((c) => c.enabled)
+    const secondaryActive = enabledList.filter((c) => c.code !== primaryCurrencyCode)
+    const primaryItem = currenciesDraft.currencies.find((c) => c.code === primaryCurrencyCode)
+    const benchmarkCode = primaryCurrencyCode === 'USD' ? 'EUR' : 'USD'
+    const benchmarkItem =
+      currenciesDraft.currencies.find((c) => c.code === benchmarkCode) ||
+      DEFAULT_CURRENCY_CATALOG.find((c) => c.code === benchmarkCode)
+    const benchmarkRate =
+      benchmarkItem && primaryRateToMxn > 0 ? benchmarkItem.rateToMxn / primaryRateToMxn : 1
+    return {
+      primaryCode: primaryCurrencyCode,
+      primaryName: primaryItem?.name || primaryCurrencyCode,
+      primarySymbol: primaryItem?.symbol || '$',
+      secondaryActiveCount: secondaryActive.length,
+      totalActiveCount: enabledList.length,
+      totalConfiguredCount: currenciesDraft.currencies.length,
+      benchmarkCode,
+      benchmarkRate,
+    }
+  }, [currenciesDraft.currencies, primaryCurrencyCode, primaryRateToMxn])
+
+  const handleToggleCurrencyEnabled = (code: string) => {
+    if (!canEditCurrencies) return
+    if (code === primaryCurrencyCode) {
+      toast.warning(
+        `La moneda principal (${primaryCurrencyCode}) debe permanecer activa para consolidación y reportes.`,
+        'Moneda principal protegida'
+      )
+      return
+    }
+    setCurrenciesDraft((prev) => ({
+      ...prev,
+      currencies: prev.currencies.map((c) => (c.code === code ? { ...c, enabled: !c.enabled } : c)),
+    }))
+    setHasUnsavedCurrencies(true)
+  }
+
+  const handleChangeCurrencyRateVsBase = (code: string, rawInput: string) => {
+    if (!canEditCurrencies || code === primaryCurrencyCode) return
+    const parsed = Number(rawInput)
+    if (!Number.isFinite(parsed) || parsed <= 0) return
+
+    setCurrenciesDraft((prev) => {
+      if (code === 'MXN' && primaryCurrencyCode !== 'MXN') {
+        const nextPrimaryRateToMxn = Number((1 / parsed).toFixed(6))
+        return {
+          ...prev,
+          currencies: prev.currencies.map((c) =>
+            c.code === primaryCurrencyCode ? { ...c, rateToMxn: nextPrimaryRateToMxn } : c
+          ),
+        }
+      }
+      const nextRateToMxn = Number((parsed * primaryRateToMxn).toFixed(6))
+      return {
+        ...prev,
+        currencies: prev.currencies.map((c) =>
+          c.code === code ? { ...c, rateToMxn: nextRateToMxn } : c
+        ),
+      }
+    })
+    setHasUnsavedCurrencies(true)
+  }
+
+  const handleChangeCurrencyDecimals = (code: string, decimals: 0 | 2 | 4) => {
+    if (!canEditCurrencies) return
+    setCurrenciesDraft((prev) => ({
+      ...prev,
+      currencies: prev.currencies.map((c) => (c.code === code ? { ...c, decimals } : c)),
+    }))
+    setHasUnsavedCurrencies(true)
+  }
+
+  const handleAddSelectedCatalogCurrency = () => {
+    if (!canEditCurrencies || !selectedCatalogCurrency) return
+    const parsedRateVsBase = Number(catalogPreviewRateVsBase)
+    if (!Number.isFinite(parsedRateVsBase) || parsedRateVsBase <= 0) {
+      toast.warning(
+        `Ingresa un tipo de cambio positivo respecto a ${primaryCurrencyCode}.`,
+        'Tipo de cambio inválido'
+      )
+      return
+    }
+
+    const nextRateToMxn =
+      selectedCatalogCurrency.code === 'MXN'
+        ? 1
+        : Number((parsedRateVsBase * primaryRateToMxn).toFixed(6))
+    const nextEntry: OperatingCurrencyItem = {
+      ...selectedCatalogCurrency,
+      rateToMxn: nextRateToMxn,
+      decimals: catalogPreviewDecimals,
+      enabled: true,
+      isCustom: false,
+    }
+
+    const nextAvailableAfterAdd = availableQuickAddCurrencies.filter(
+      (c) => c.code !== selectedCatalogCurrency.code
+    )
+
+    setCurrenciesDraft((prev) => {
+      const updatedPrimary =
+        selectedCatalogCurrency.code === 'MXN' && primaryCurrencyCode !== 'MXN'
+          ? prev.currencies.map((c) =>
+              c.code === primaryCurrencyCode
+                ? { ...c, rateToMxn: Number((1 / parsedRateVsBase).toFixed(6)) }
+                : c
+            )
+          : prev.currencies
+
+      if (updatedPrimary.some((c) => c.code === nextEntry.code)) {
+        return {
+          ...prev,
+          currencies: updatedPrimary.map((c) =>
+            c.code === nextEntry.code ? nextEntry : c
+          ),
+        }
+      }
+      return {
+        ...prev,
+        currencies: [...updatedPrimary, nextEntry],
+      }
+    })
+
+    setSelectedCatalogCode(nextAvailableAfterAdd[0]?.code || '')
+    setHasUnsavedCurrencies(true)
+    toast.success(
+      `${nextEntry.code} (${nextEntry.name}) agregada a las monedas de trabajo.`,
+      'Moneda añadida'
+    )
+  }
+
+  const handleRemoveSecondaryCurrency = (item: OperatingCurrencyItem) => {
+    if (!canEditCurrencies) return
+    if (item.code === primaryCurrencyCode) {
+      toast.warning(
+        `No puedes eliminar ${primaryCurrencyCode} porque es la moneda principal de la empresa.`,
+        'Operación bloqueada'
+      )
+      return
+    }
+    setCurrenciesDraft((prev) => ({
+      ...prev,
+      currencies: prev.currencies.filter((c) => c.code !== item.code),
+    }))
+    setHasUnsavedCurrencies(true)
+    toast.info(`Se quitó ${item.code} de la lista de monedas configuradas.`, 'Moneda eliminada')
+  }
+
+  const handleCreateCustomCurrency = (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!canEditCurrencies) return
+    const code = newCurrencyCode.trim().toUpperCase()
+    if (!/^[A-Z]{3}$/.test(code)) {
+      toast.warning('Ingresa un código ISO-4217 válido de exactamente 3 letras (ej. GBP, CAD, PEN).', 'Código inválido')
+      return
+    }
+    if (currenciesDraft.currencies.some((c) => c.code === code)) {
+      toast.warning(`La moneda ${code} ya está registrada en tu configuración.`, 'Moneda duplicada')
+      return
+    }
+    const cleanName = newCurrencyName.trim()
+    const cleanSymbol = newCurrencySymbol.trim()
+    const parsedRateVsBase = Number(newCurrencyRateToBase)
+    if (!cleanName || cleanName.length < 2) {
+      toast.warning('Indica el nombre descriptivo de la moneda.', 'Nombre requerido')
+      return
+    }
+    if (!cleanSymbol) {
+      toast.warning('Indica el símbolo de visualización (ej. £, S/, CA$).', 'Símbolo requerido')
+      return
+    }
+    if (!Number.isFinite(parsedRateVsBase) || parsedRateVsBase <= 0) {
+      toast.warning(`Ingresa un tipo de cambio positivo respecto a ${primaryCurrencyCode}.`, 'Tipo de cambio inválido')
+      return
+    }
+
+    const rateToMxn =
+      code === 'MXN' ? 1 : Number((parsedRateVsBase * primaryRateToMxn).toFixed(6))
+    const newEntry: OperatingCurrencyItem = {
+      code,
+      name: cleanName,
+      symbol: cleanSymbol,
+      rateToMxn,
+      decimals: newCurrencyDecimals,
+      enabled: true,
+      isCustom: !DEFAULT_CURRENCY_CATALOG.some((c) => c.code === code),
+      ...(newCurrencyNotes.trim() ? { notes: newCurrencyNotes.trim() } : {}),
+    }
+
+    setCurrenciesDraft((prev) => ({
+      ...prev,
+      currencies: [...prev.currencies, newEntry],
+    }))
+    setHasUnsavedCurrencies(true)
+    setShowAddCurrencyModal(false)
+    setNewCurrencyCode('')
+    setNewCurrencyName('')
+    setNewCurrencySymbol('')
+    setNewCurrencyRateToBase('1.0000')
+    setNewCurrencyDecimals(2)
+    setNewCurrencyNotes('')
+    toast.success(
+      `${code} · ${cleanName} agregada y activada. Confirma el guardado en la alerta para sincronizar con el servidor.`,
+      'Nueva moneda'
+    )
+  }
+
+  const handleResetDefaultCurrencies = () => {
+    if (!canEditCurrencies) return
+    const resetList = DEFAULT_CURRENCY_CATALOG.filter(
+      (c) => c.enabled || c.code === primaryCurrencyCode
+    ).map((c) => ({ ...c, enabled: true }))
+    setCurrenciesDraft({
+      allowMultiCurrency: true,
+      autoConvertReports: true,
+      currencies: resetList,
+    })
+    setHasUnsavedCurrencies(true)
+    toast.info(
+      'Catálogo base de monedas restablecido en borrador. Confirma el guardado en la alerta superior.',
+      'Monedas'
+    )
+  }
+
+  const handleDiscardCurrencyChanges = () => {
+    setCurrenciesDraft(currenciesConfig)
+    setHasUnsavedCurrencies(false)
+    setPendingCurrencyLeaveTarget(null)
+    toast.info('Se descartaron los cambios pendientes en monedas.', t('settings.item.Monedas'))
+  }
+
+  const handleRequestSettingSwitch = (nextSetting: string) => {
+    if (
+      activeSetting === 'Monedas' &&
+      nextSetting !== 'Monedas' &&
+      canEditCurrencies &&
+      hasUnsavedCurrencies
+    ) {
+      setPendingCurrencyLeaveTarget(nextSetting)
+      return
+    }
+    onSelectSetting(nextSetting)
+  }
+
+  const handleSaveCurrencies = async (): Promise<boolean> => {
+    if (!canEditCurrencies || isSavingCurrencies) return false
+    setIsSavingCurrencies(true)
+    try {
+      let persisted = updateCurrenciesConfig(currenciesDraft)
+      if (isApiAuthenticated()) {
+        const res = await saveOperatingCurrenciesApi({
+          allowMultiCurrency: persisted.allowMultiCurrency,
+          autoConvertReports: persisted.autoConvertReports,
+          currencies: persisted.currencies,
+        })
+        persisted = updateCurrenciesConfig({
+          allowMultiCurrency: res.allowMultiCurrency,
+          autoConvertReports: res.autoConvertReports,
+          currencies: res.currencies,
+          updatedAt: res.updatedAt,
+        })
+      }
+      setCurrenciesDraft(persisted)
+      setHasUnsavedCurrencies(false)
+      const activeCodes = persisted.currencies.filter((c) => c.enabled).map((c) => c.code)
+      recordAudit({
+        category: 'settings',
+        crudOperation: 'UPDATE',
+        entityType: 'Configuración · Monedas',
+        entityId: 'workspace_currencies',
+        action: 'Actualización de monedas operativas de la empresa',
+        detail: `Principal: ${primaryCurrencyCode} · Activas (${activeCodes.length}): ${activeCodes.join(', ')}`,
+        user: currentUserName,
+      })
+      toast.success(
+        `Monedas operativas guardadas (${activeCodes.join(', ')}).`,
+        t('settings.item.Monedas')
+      )
+      return true
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'No se pudo guardar la configuración de monedas en el servidor.'
+      toast.error(msg, t('settings.item.Monedas'))
+      return false
+    } finally {
+      setIsSavingCurrencies(false)
+    }
   }
 
   // Category Critical Stock Thresholds State
@@ -1193,6 +1798,9 @@ export function SettingsSection({
   const [showInviteModal, setShowInviteModal] = useState(false)
   const [inviteName, setInviteName] = useState('')
   const [inviteEmail, setInviteEmail] = useState('')
+  const [inviteTempPassword, setInviteTempPassword] = useState('')
+  const [showInviteTempPassword, setShowInviteTempPassword] = useState(false)
+  const [isSubmittingInvite, setIsSubmittingInvite] = useState(false)
   const [inviteRoles, setInviteRoles] = useState<RoleKey[]>(() => [
     loadDefaultNewUserRole(loadStoredRoleDefinitions()),
   ])
@@ -1382,18 +1990,37 @@ export function SettingsSection({
   }, [auditEvents, auditSearch, auditCategoryFilter, t])
 
   // SAVE HANDLERS
-  const handleSaveGeneral = () => {
+  const handleSaveGeneral = async () => {
     localStorage.setItem(STORAGE_KEYS.general, JSON.stringify(general))
     updateGeneralLocalization(general.mainCountry, general.reportingCurrency)
     onWorkspaceMetaChange?.({
       workspaceName: general.workspaceName,
       avatarColor: general.avatarColor,
     })
+    if (isApiAuthenticated()) {
+      try {
+        await updateGeneralSettingsApi({
+          workspaceName: general.workspaceName,
+          slug: general.slug,
+          description: general.description,
+          primaryEmail: general.primaryEmail,
+          phone: general.phone,
+          website: general.website,
+          avatarColor: general.avatarColor,
+        })
+      } catch (err) {
+        const msg =
+          err instanceof Error && err.message
+            ? err.message
+            : 'No se pudo sincronizar la configuración general con el servidor.'
+        toast.warning(msg, t('settings.item.General'))
+      }
+    }
     recordAudit({
       category: 'settings',
       action: t('settings.general.heading'),
       detail: `${general.workspaceName} (${mainCountryName} · ${general.reportingCurrency})`,
-      user: 'Andrea Morales',
+      user: currentUserName,
     })
     toast.success(
       t('settings.general.savedToast', {
@@ -1515,13 +2142,64 @@ export function SettingsSection({
     toast.info(t('settings.org.logoRemovedToast'), t('settings.org.logoCardTitle'))
   }
 
-  const handleSaveOrg = () => {
-    persistAndBroadcastOrg(org)
+  const handleOrgLocalizationChange = (nextCode: string) => {
+    const nextProfile = getCountryProfile(nextCode)
+    setOrg((prev) => {
+      const hasMatchingRegime = nextProfile.regimes.some((r) => r.value === prev.taxRegime)
+      return {
+        ...prev,
+        fiscalCountry: nextProfile.countryName,
+        taxRegime: hasMatchingRegime ? prev.taxRegime : nextProfile.regimes[0]?.value || '',
+      }
+    })
+  }
+
+  const handleSaveOrg = async () => {
+    const cleanTaxId = org.rfc.trim().toUpperCase()
+    if (cleanTaxId) {
+      const validation = orgCountryProfile.taxId.validate(cleanTaxId)
+      if (!validation.valid) {
+        toast.warning(
+          validation.reason || `Verifica el formato de ${orgCountryProfile.taxId.label}.`,
+          `${orgCountryProfile.taxId.label} (${orgCountryProfile.taxId.authority})`
+        )
+        return
+      }
+    }
+
+    const normalizedOrg: OrganizationSettings = {
+      ...org,
+      rfc: cleanTaxId,
+      fiscalCountry: org.fiscalCountry?.trim() || orgCountryProfile.countryName,
+    }
+    setOrg(normalizedOrg)
+    persistAndBroadcastOrg(normalizedOrg)
+
+    if (isApiAuthenticated()) {
+      setIsSavingOrg(true)
+      try {
+        await updateOrganizationSettingsApi({
+          ...normalizedOrg,
+          taxId: normalizedOrg.rfc,
+          fiscalRegime: normalizedOrg.taxRegime,
+          country: normalizedOrg.fiscalCountry,
+        })
+      } catch (err) {
+        const msg =
+          err instanceof Error && err.message
+            ? err.message
+            : 'No se pudo sincronizar la información de la organización con el servidor.'
+        toast.warning(msg, t('settings.item.Organización'))
+      } finally {
+        setIsSavingOrg(false)
+      }
+    }
+
     recordAudit({
       category: 'settings',
       action: t('settings.org.heading'),
-      detail: `${org.legalName} · ${org.rfc}${org.logoDataUrl ? ' · Logo actualizado' : ''}`,
-      user: 'Andrea Morales',
+      detail: `${normalizedOrg.legalName} · ${orgCountryProfile.taxId.shortLabel}: ${normalizedOrg.rfc} (${orgCountryProfile.countryName})${normalizedOrg.logoDataUrl ? ' · Logo actualizado' : ''}`,
+      user: currentUserName,
     })
     toast.success(t('settings.org.savedToast'), t('settings.item.Organización'))
   }
@@ -1549,9 +2227,215 @@ export function SettingsSection({
       category: 'security',
       action: t('settings.security.heading'),
       detail: `2FA: ${security.twoFactorEnabled ? 'ON' : 'OFF'} · Timeout: ${security.sessionTimeoutMinutes}m · 90d Rotation: ${security.enforcePasswordExpiry ? 'ON' : 'OFF'}`,
-      user: 'Andrea Morales',
+      user: currentUserName,
     })
     toast.success(t('settings.security.savedToast'), t('settings.item.Seguridad'))
+  }
+
+  const handleRegisterSettingsFido2 = async () => {
+    if (isRegisteringFido2) return
+    setIsRegisteringFido2(true)
+    setMfaStatusError('')
+    try {
+      const res = await registerFido2Credential({
+        label: fido2LabelInput.trim() || undefined,
+        authenticatorAttachment:
+          fido2AttachmentInput === 'any' ? undefined : fido2AttachmentInput,
+      })
+      const refreshed = await fetchMfaStatus().catch(() => null)
+      if (refreshed) {
+        setMfaStatus(refreshed)
+      } else {
+        setMfaStatus((prev) => ({
+          mfaEnrolled: true,
+          hasTotp: prev?.hasTotp ?? false,
+          fido2Keys: [...(prev?.fido2Keys || []), res.credential],
+          recoveryCodesRemaining:
+            res.recoveryCodes.length > 0
+              ? res.recoveryCodes.length
+              : prev?.recoveryCodesRemaining ?? 0,
+        }))
+      }
+      if (res.recoveryCodes && res.recoveryCodes.length > 0) {
+        setSettingsRecoveryCodes(res.recoveryCodes)
+      }
+      setFido2LabelInput('')
+      setSecurity((prev) => ({ ...prev, twoFactorEnabled: true }))
+      recordAudit({
+        category: 'security',
+        action: 'Llave FIDO2 / Passkey vinculada',
+        detail: `Se registró '${res.credential.label}' en la cuenta de ${currentUserName}.`,
+        user: currentUserName,
+      })
+      toast.success(
+        `Llave '${res.credential.label}' registrada correctamente.`,
+        'Autenticación FIDO2'
+      )
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'No se pudo registrar la llave de seguridad FIDO2.'
+      setMfaStatusError(msg)
+      toast.error(msg, 'Autenticación FIDO2')
+    } finally {
+      setIsRegisteringFido2(false)
+    }
+  }
+
+  const handleRevokeSettingsFido2 = async (credentialId: string, label: string) => {
+    if (deletingFido2KeyId) return
+    setDeletingFido2KeyId(credentialId)
+    setMfaStatusError('')
+    try {
+      const updated = await deleteFido2Credential(credentialId)
+      setMfaStatus(updated)
+      recordAudit({
+        category: 'security',
+        action: 'Llave FIDO2 revocada',
+        detail: `Se revocó la llave '${label}' de la cuenta de ${currentUserName}.`,
+        user: currentUserName,
+      })
+      toast.success(`Llave '${label}' revocada.`, 'Autenticación FIDO2')
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'No fue posible revocar la llave FIDO2.'
+      setMfaStatusError(msg)
+      toast.error(msg, 'Autenticación FIDO2')
+    } finally {
+      setDeletingFido2KeyId(null)
+    }
+  }
+
+  const handleOpenSettingsTotpEnroll = async (regenerate = false) => {
+    setShowTotpEnrollBox(true)
+    setIsLoadingSettingsTotp(true)
+    setMfaStatusError('')
+    try {
+      const payload = await fetchOrRegenerateMfaSetup(regenerate)
+      setSettingsTotpSetup(payload)
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'No se pudo generar el código QR TOTP.'
+      setMfaStatusError(msg)
+      toast.error(msg, 'Autenticación 2FA')
+    } finally {
+      setIsLoadingSettingsTotp(false)
+    }
+  }
+
+  const handleVerifySettingsTotp = async () => {
+    const cleanCode = settingsTotpCode.trim().replace(/\s+/g, '')
+    if (!/^\d{6}$/.test(cleanCode)) {
+      toast.error('Ingresa el código de 6 dígitos de tu app autenticadora.', '2FA TOTP')
+      return
+    }
+    setIsVerifyingSettingsTotp(true)
+    setMfaStatusError('')
+    try {
+      const res = await verifyInstallMfa(cleanCode)
+      const refreshed = await fetchMfaStatus().catch(() => null)
+      if (refreshed) {
+        setMfaStatus(refreshed)
+      } else {
+        setMfaStatus((prev) => ({
+          mfaEnrolled: true,
+          hasTotp: true,
+          fido2Keys: prev?.fido2Keys || [],
+          recoveryCodesRemaining:
+            res.recoveryCodes.length > 0
+              ? res.recoveryCodes.length
+              : prev?.recoveryCodesRemaining ?? 0,
+        }))
+      }
+      if (res.recoveryCodes && res.recoveryCodes.length > 0) {
+        setSettingsRecoveryCodes(res.recoveryCodes)
+      }
+      setShowTotpEnrollBox(false)
+      setSettingsTotpCode('')
+      setSecurity((prev) => ({ ...prev, twoFactorEnabled: true }))
+      recordAudit({
+        category: 'security',
+        action: 'App Autenticadora TOTP vinculada',
+        detail: `Autenticador TOTP activado para ${currentUserName}.`,
+        user: currentUserName,
+      })
+      toast.success('App autenticadora TOTP vinculada correctamente.', '2FA TOTP')
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Código TOTP inválido o expirado.'
+      setMfaStatusError(msg)
+      toast.error(msg, '2FA TOTP')
+    } finally {
+      setIsVerifyingSettingsTotp(false)
+    }
+  }
+
+  const handleCopySettingsRecovery = async () => {
+    if (settingsRecoveryCodes.length === 0) return
+    try {
+      await navigator.clipboard.writeText(settingsRecoveryCodes.join('\n'))
+      setCopiedSettingsRecovery(true)
+      window.setTimeout(() => setCopiedSettingsRecovery(false), 2000)
+    } catch {
+      // ignore clipboard errors
+    }
+  }
+
+  const handleRegenerateSettingsRecovery = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (isRegeneratingRecovery) return
+    setMfaStatusError('')
+
+    if (regenVerifyMode === 'totp') {
+      const cleanTotp = regenTotpCode.trim().replace(/\s+/g, '')
+      if (!/^\d{6}$/.test(cleanTotp)) {
+        toast.warning('Ingresa el código actual de 6 dígitos de tu app autenticadora.', 'Verificación 2FA')
+        return
+      }
+    } else if (!regenCurrentPassword.trim()) {
+      toast.warning('Ingresa tu contraseña actual para confirmar la regeneración.', 'Verificación requerida')
+      return
+    }
+
+    setIsRegeneratingRecovery(true)
+    try {
+      const res = await regenerateRecoveryCodes(
+        regenVerifyMode === 'totp'
+          ? { totpCode: regenTotpCode.trim().replace(/\s+/g, '') }
+          : { currentPassword: regenCurrentPassword }
+      )
+      setSettingsRecoveryCodes(res.recoveryCodes)
+      setMfaStatus((prev) =>
+        prev
+          ? { ...prev, recoveryCodesRemaining: res.recoveryCodesRemaining }
+          : {
+              mfaEnrolled: true,
+              hasTotp: regenVerifyMode === 'totp',
+              fido2Keys: [],
+              recoveryCodesRemaining: res.recoveryCodesRemaining,
+            }
+      )
+      setShowRegenRecoveryBox(false)
+      setRegenCurrentPassword('')
+      setRegenTotpCode('')
+      recordAudit({
+        category: 'security',
+        action: 'Códigos de respaldo 2FA regenerados',
+        detail: `Se generaron ${res.recoveryCodesRemaining} nuevos códigos de respaldo para ${currentUserName}.`,
+        user: currentUserName,
+      })
+      toast.success(
+        `Se generaron ${res.recoveryCodesRemaining} nuevos códigos de respaldo. Los anteriores quedaron revocados.`,
+        'Códigos de respaldo'
+      )
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'No fue posible regenerar los códigos de respaldo.'
+      setMfaStatusError(msg)
+      toast.error(msg, 'Códigos de respaldo')
+    } finally {
+      setIsRegeneratingRecovery(false)
+    }
   }
 
   const handleSaveNotifications = async () => {
@@ -1611,8 +2495,9 @@ export function SettingsSection({
   }
 
   // Invite user handler
-  const handleInviteUserSubmit = (e: React.FormEvent) => {
+  const handleInviteUserSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (isSubmittingInvite) return
     if (!inviteName.trim() || !inviteEmail.trim()) {
       toast.warning(t('settings.users.missingFieldsToast'), t('settings.users.missingFieldsTitle'))
       return
@@ -1626,13 +2511,28 @@ export function SettingsSection({
       )
       return
     }
-    const initials = inviteName
-      .split(' ')
-      .slice(0, 2)
-      .map((n) => n[0]?.toUpperCase() || '')
-      .join('') || 'US'
 
-    const newUser: UserMember = {
+    if (isApiAuthenticated() && inviteTempPassword.length < 8) {
+      toast.warning(
+        'Asigna una contraseña temporal inicial de al menos 8 caracteres para crear el acceso.',
+        t('settings.users.missingFieldsTitle')
+      )
+      return
+    }
+
+    const initials =
+      inviteName
+        .split(' ')
+        .slice(0, 2)
+        .map((n) => n[0]?.toUpperCase() || '')
+        .join('') || 'US'
+
+    const roleSummary = selectedRoleIds
+      .map((rId) => getRoleLabel(rId))
+      .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))
+      .join(', ')
+
+    let createdUser: UserMember = {
       id: `usr_${Date.now()}`,
       name: inviteName.trim(),
       email: inviteEmail.trim().toLowerCase(),
@@ -1643,26 +2543,44 @@ export function SettingsSection({
       avatarInitials: initials,
     }
 
-    const roleSummary = selectedRoleIds
-      .map((rId) => getRoleLabel(rId))
-      .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))
-      .join(', ')
+    if (isApiAuthenticated()) {
+      setIsSubmittingInvite(true)
+      try {
+        createdUser = await createWorkspaceUserApi({
+          fullName: inviteName.trim(),
+          email: inviteEmail.trim().toLowerCase(),
+          password: inviteTempPassword,
+          roles: selectedRoleIds,
+        })
+      } catch (err) {
+        toast.error(
+          err instanceof Error ? err.message : 'No fue posible crear el usuario en el servidor.',
+          t('settings.users.invitedTitle')
+        )
+        setIsSubmittingInvite(false)
+        return
+      } finally {
+        setIsSubmittingInvite(false)
+      }
+    }
 
-    const updated = [...users, newUser]
+    const updated = [...users, createdUser]
     persistUsers(updated)
     recordAudit({
       category: 'users',
       action: t('settings.users.invitedTitle'),
-      detail: `${newUser.name} (${newUser.email}) · ${roleSummary}`,
-      user: 'Andrea Morales',
+      detail: `${createdUser.name} (${createdUser.email}) · ${roleSummary}`,
+      user: currentUserName,
     })
     setInviteName('')
     setInviteEmail('')
+    setInviteTempPassword('')
+    setShowInviteTempPassword(false)
     setInviteRoles([loadDefaultNewUserRole(roleDefinitions)])
     setShowInviteModal(false)
     toast.success(
       t('settings.users.invitedToast', {
-        email: newUser.email,
+        email: createdUser.email,
         role: roleSummary,
       }),
       t('settings.users.invitedTitle')
@@ -1672,6 +2590,8 @@ export function SettingsSection({
   const handleOpenInviteModal = () => {
     const resolvedDefault = loadDefaultNewUserRole(roleDefinitions)
     setInviteRoles([resolvedDefault])
+    setInviteTempPassword('')
+    setShowInviteTempPassword(false)
     setShowInviteModal(true)
   }
 
@@ -1693,7 +2613,7 @@ export function SettingsSection({
       category: 'users',
       action: 'Rol predeterminado de registro actualizado',
       detail: `Nuevos usuarios recibirán: ${roleLabel}`,
-      user: 'Andrea Morales',
+      user: currentUserName,
     })
     toast.success(
       `Todo usuario nuevo registrado o invitado recibirá automáticamente el rol "${roleLabel}".`,
@@ -1711,39 +2631,95 @@ export function SettingsSection({
     })
   }
 
-  const handleToggleUserStatus = (userId: string) => {
+  const handleToggleUserStatus = async (userId: string) => {
     const targetUser = users.find((u) => u.id === userId)
-    if (targetUser && targetUser.status === 'active' && isUserAdminRole(targetUser)) {
+    if (!targetUser) return
+    if (targetUser.status === 'active' && isUserAdminRole(targetUser)) {
       toast.warning(
         'Los usuarios con el rol Administrador no pueden ser suspendidos.',
         'Usuario protegido'
       )
       return
     }
-    const updated = users.map((u) => {
-      if (u.id === userId) {
-        const nextStatus = u.status === 'active' ? ('suspended' as const) : ('active' as const)
-        const nextLabel = nextStatus === 'active'
-          ? t('settings.users.statusActive')
-          : t('settings.users.statusSuspended')
-        recordAudit({
-          category: 'users',
-          action: t('settings.users.statusChangedTitle'),
-          detail: `${u.name} → ${nextLabel}`,
-          user: 'Andrea Morales',
-        })
-        toast.info(
-          t('settings.users.statusChangedToast', {
-            name: u.name,
-            status: nextLabel,
-          }),
+    const nextStatus = targetUser.status === 'active' ? ('suspended' as const) : ('active' as const)
+    let syncedUser: UserMember | null = null
+    if (isApiAuthenticated() && isUuid(userId)) {
+      try {
+        syncedUser = await updateWorkspaceUserStatusApi(userId, nextStatus)
+      } catch (err) {
+        toast.error(
+          err instanceof Error ? err.message : 'No se pudo actualizar el estado del usuario.',
           t('settings.users.statusChangedTitle')
         )
-        return { ...u, status: nextStatus }
+        return
+      }
+    }
+    const nextLabel =
+      nextStatus === 'active'
+        ? t('settings.users.statusActive')
+        : t('settings.users.statusSuspended')
+    const updated = users.map((u) => {
+      if (u.id === userId) {
+        return syncedUser ? { ...u, ...syncedUser, status: nextStatus } : { ...u, status: nextStatus }
       }
       return u
     })
     persistUsers(updated)
+    recordAudit({
+      category: 'users',
+      action: t('settings.users.statusChangedTitle'),
+      detail: `${targetUser.name} → ${nextLabel}`,
+      user: currentUserName,
+    })
+    toast.info(
+      t('settings.users.statusChangedToast', {
+        name: targetUser.name,
+        status: nextLabel,
+      }),
+      t('settings.users.statusChangedTitle')
+    )
+  }
+
+  const handleConfirmResetUser2fa = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (isResettingUser2fa || !reset2faTargetUser) return
+    if (!reset2faAdminPassword.trim()) {
+      toast.warning('Ingresa tu contraseña actual de administrador para confirmar.', 'Confirmación requerida')
+      return
+    }
+
+    setIsResettingUser2fa(true)
+    try {
+      const res = await resetWorkspaceUserMfaApi(reset2faTargetUser.id, reset2faAdminPassword)
+      const updated = users.map((u) =>
+        u.id === reset2faTargetUser.id
+          ? {
+              ...u,
+              ...res.user,
+              mfaEnrolled: false,
+              lastLogin: 'Pendiente de vincular 2FA',
+            }
+          : u
+      )
+      persistUsers(updated)
+      recordAudit({
+        category: 'security',
+        action: '2FA restablecido por Administrador',
+        detail: `${reset2faTargetUser.name} (${reset2faTargetUser.email}) deberá vincular un nuevo 2FA en su próximo ingreso.`,
+        user: currentUserName,
+      })
+      toast.success(res.message, '2FA restablecido')
+      setReset2faTargetUser(null)
+      setReset2faAdminPassword('')
+      setShowReset2faPassword(false)
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : 'No fue posible restablecer el 2FA del usuario.',
+        'Restablecer 2FA'
+      )
+    } finally {
+      setIsResettingUser2fa(false)
+    }
   }
 
   const handleAddBranchSubmit = (e: React.FormEvent) => {
@@ -2160,9 +3136,17 @@ export function SettingsSection({
     )
   }
 
+  const [isLoadingRolesAndIntegrations, setIsLoadingRolesAndIntegrations] = useState<boolean>(() =>
+    isApiAuthenticated()
+  )
+
   useEffect(() => {
-    if (!isApiAuthenticated()) return
+    if (!isApiAuthenticated()) {
+      setIsLoadingRolesAndIntegrations(false)
+      return
+    }
     let cancelled = false
+    setIsLoadingRolesAndIntegrations(true)
     const hydrateIntegrations = async () => {
       try {
         const serverRoles = await fetchRolesApi()
@@ -2211,6 +3195,8 @@ export function SettingsSection({
         if (cancelled) return
         const msg = err instanceof Error ? err.message : 'No se pudieron cargar las integraciones del servidor.'
         toast.warning(msg, 'Integraciones')
+      } finally {
+        if (!cancelled) setIsLoadingRolesAndIntegrations(false)
       }
     }
     void hydrateIntegrations()
@@ -3945,9 +4931,9 @@ export function SettingsSection({
       `Estado:            ${inv.status === 'paid' ? 'PAGADA' : 'PENDIENTE'}`,
       '------------------------------------------------------',
       `Receptor:          ${org.legalName}`,
-      `${countryProfile.taxId.shortLabel}:               ${org.rfc}`,
+      `${orgCountryProfile.taxId.shortLabel}:               ${org.rfc}`,
       `Régimen Fiscal:    ${org.taxRegime}`,
-      `Domicilio Fiscal:  ${org.fiscalStreet}, ${countryProfile.territory.postalShortLabel} ${org.fiscalZip}, ${org.fiscalCity}`,
+      `Domicilio Fiscal:  ${org.fiscalStreet}, ${orgCountryProfile.territory.postalShortLabel} ${org.fiscalZip}, ${org.fiscalCity}`,
       `Correo de envío:   ${planSettings.billingEmail}`,
       '------------------------------------------------------',
       `Concepto:          ${inv.concept}`,
@@ -4061,6 +5047,13 @@ export function SettingsSection({
         { name: 'General', label: t('settings.item.General'), icon: Settings2, badge: t('settings.badge.principal') },
         { name: 'Organización', label: t('settings.item.Organización'), icon: Building2, badge: t('settings.badge.fiscal') },
         { name: 'Idioma y región', label: t('settings.item.Idioma y región'), icon: Globe2, badge: t('settings.badge.localization') },
+        {
+          name: 'Monedas',
+          label: t('settings.item.Monedas'),
+          icon: DollarSign,
+          badge: currenciesDraft.allowMultiCurrency ? t('settings.badge.multiCurrency') : undefined,
+          count: currenciesDraft.currencies.filter((c) => c.enabled).length,
+        },
       ],
     },
     {
@@ -4378,7 +5371,7 @@ export function SettingsSection({
                   key={name}
                   className={`settings-nav-item ${activeSetting === name ? 'active' : ''}`}
                   aria-current={activeSetting === name ? 'page' : undefined}
-                  onClick={() => onSelectSetting(name)}
+                  onClick={() => handleRequestSettingSwitch(name)}
                 >
                   <Icon size={16} strokeWidth={1.8} />
                   <span>{label}</span>
@@ -4394,6 +5387,9 @@ export function SettingsSection({
         <div className="settings-panel">
           {/* 1. GENERAL */}
           {activeSetting === 'General' && (
+            isHydratingWorkspace ? (
+              <SettingsSectionSkeleton variant="General" />
+            ) : (
             <div className="settings-form-container">
               <div className="settings-panel-heading">
                 <div>
@@ -4414,27 +5410,6 @@ export function SettingsSection({
                       <p>{t('settings.general.identityDesc')}</p>
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                      <div className="workspace-swatch-picker" role="group" aria-label={t('settings.general.avatarColorLabel')}>
-                        {WORKSPACE_AVATAR_SWATCHES.map((swatch) => (
-                          <button
-                            key={swatch}
-                            type="button"
-                            className={`workspace-swatch-dot ${general.avatarColor === swatch ? 'active' : ''}`}
-                            style={{ backgroundColor: swatch }}
-                            aria-label={swatch}
-                            aria-pressed={general.avatarColor === swatch}
-                            onClick={() => {
-                              const next = { ...general, avatarColor: swatch }
-                              setGeneral(next)
-                              localStorage.setItem(STORAGE_KEYS.general, JSON.stringify(next))
-                              onWorkspaceMetaChange?.({
-                                workspaceName: next.workspaceName,
-                                avatarColor: swatch,
-                              })
-                            }}
-                          />
-                        ))}
-                      </div>
                       {org.logoDataUrl && !logoPreviewError ? (
                         <img
                           className="workspace-avatar-logo-img"
@@ -4518,38 +5493,55 @@ export function SettingsSection({
                     <div className="form-field">
                       <CountryDropdown
                         value={general.mainCountry}
-                        onChange={(code) => {
-                          const updated = { ...general, mainCountry: code }
-                          setGeneral(updated)
-                          localStorage.setItem('aes_nexus_settings_general', JSON.stringify(updated))
-                          updateGeneralLocalization(code, updated.reportingCurrency)
-                        }}
+                        onChange={() => {}}
+                        disabled
                         id="settings-main-country"
                         label={t('settings.general.mainCountry')}
                       />
-                      <small>{t('settings.general.mainCountryHint')}</small>
+                      <small className="settings-locked-field-hint">
+                        <LockKeyhole size={11} /> No editable una vez constituida la empresa.
+                      </small>
                     </div>
 
                     <div className="form-field">
-                      <label>{t('settings.general.reportingCurrency')}</label>
+                      <label htmlFor="settings-reporting-currency">
+                        {t('settings.general.reportingCurrency')}
+                      </label>
                       <select
+                        id="settings-reporting-currency"
                         value={general.reportingCurrency}
-                        onChange={(e) => {
-                          const updated = { ...general, reportingCurrency: e.target.value }
-                          setGeneral(updated)
-                          localStorage.setItem('aes_nexus_settings_general', JSON.stringify(updated))
-                          updateGeneralLocalization(updated.mainCountry, e.target.value)
-                        }}
+                        disabled
+                        aria-disabled="true"
+                        onChange={() => {}}
                       >
-                        <option value="MXN">{t('settings.general.currency.MXN')}</option>
-                        <option value="USD">{t('settings.general.currency.USD')}</option>
-                        <option value="EUR">{t('settings.general.currency.EUR')}</option>
-                        <option value="VES">VES — Bolívar venezolano</option>
-                        <option value="COP">{t('settings.general.currency.COP')}</option>
-                        <option value="BRL">{t('settings.general.currency.BRL')}</option>
+                        {Array.from(
+                          new Map(
+                            [...DEFAULT_CURRENCY_CATALOG, ...currenciesDraft.currencies].map((c) => [
+                              c.code,
+                              c,
+                            ])
+                          ).values()
+                        ).map((cur) => (
+                          <option key={cur.code} value={cur.code}>
+                            {cur.code} · {cur.name} ({cur.symbol})
+                          </option>
+                        ))}
                       </select>
-                      <small>{t('settings.general.reportingCurrencyHint')}</small>
+                      <small className="settings-locked-field-hint">
+                        <LockKeyhole size={11} /> No editable una vez constituida la empresa.
+                      </small>
                     </div>
+                  </div>
+
+                  <div className="settings-general-card-footer">
+                    <span>¿Operas con divisas secundarias o tipos de cambio personalizados?</span>
+                    <button
+                      type="button"
+                      className="timezone-change-country-btn"
+                      onClick={() => onSelectSetting('Monedas')}
+                    >
+                      Configurar monedas operativas →
+                    </button>
                   </div>
                 </div>
 
@@ -4643,6 +5635,13 @@ export function SettingsSection({
                       <button
                         type="button"
                         className="button button-secondary"
+                        onClick={() => setShowBuildingLoaderPreview(true)}
+                      >
+                        <Eye size={14} /> Probar loader de empresa
+                      </button>
+                      <button
+                        type="button"
+                        className="button button-secondary"
                         disabled={!canResetWorkspace || !onResetTransactionalData}
                         onClick={() => setConfirmResetMode('transactional')}
                       >
@@ -4710,10 +5709,14 @@ export function SettingsSection({
                 </div>
               </div>
             </div>
+            )
           )}
 
           {/* 2. ORGANIZACIÓN */}
           {activeSetting === 'Organización' && (
+            isHydratingWorkspace ? (
+              <SettingsSectionSkeleton variant="Organización" headerActionWidth="260px" />
+            ) : (
             <div className="settings-form-container">
               <div className="settings-panel-heading">
                 <div>
@@ -4724,8 +5727,9 @@ export function SettingsSection({
                   <button className="button button-secondary" onClick={() => setShowBranchModal(true)}>
                     <Plus size={14} /> {t('settings.org.newBranchBtn')}
                   </button>
-                  <button className="button button-primary" onClick={handleSaveOrg}>
-                    <Check size={14} /> {t('settings.org.saveBtn')}
+                  <button className="button button-primary" onClick={() => void handleSaveOrg()} disabled={isSavingOrg}>
+                    {isSavingOrg ? <Loader2 size={14} className="spin" /> : <Check size={14} />}{' '}
+                    {isSavingOrg ? 'Guardando...' : t('settings.org.saveBtn')}
                   </button>
                 </div>
               </div>
@@ -4823,7 +5827,7 @@ export function SettingsSection({
                   </div>
                 </div>
 
-                {/* Entidad Legal & RFC */}
+                {/* Entidad Legal e Identificación Tributaria */}
                 <div className="settings-section-card">
                   <div className="card-header-row">
                     <div>
@@ -4831,56 +5835,110 @@ export function SettingsSection({
                       <p>{t('settings.org.legalCardDesc')}</p>
                     </div>
                     <span className="org-tax-badge">
-                      <CheckCircle2 size={12} /> {t('settings.org.csdBadge')}
+                      <CheckCircle2 size={12} /> {orgCountryProfile.taxCertificateBadge}
                     </span>
                   </div>
 
                   <div className="form-grid-2">
                     <div className="form-field">
-                      <label>{t('settings.org.legalNameLabel')}</label>
+                      <label htmlFor="org-fiscal-localization">Localización Fiscal (País / Autoridad Tributaria)</label>
+                      <select
+                        id="org-fiscal-localization"
+                        value={orgCountryProfile.code}
+                        onChange={(e) => handleOrgLocalizationChange(e.target.value)}
+                      >
+                        {REGISTERED_LOCALIZATION_PROFILES.map((loc) => (
+                          <option key={loc.code} value={loc.code}>
+                            {loc.code === 'GLOBAL'
+                              ? `Global (otros países) · ${loc.taxId.shortLabel}`
+                              : `${loc.countryName} · ${loc.taxId.authority} (${loc.taxId.shortLabel})`}
+                          </option>
+                        ))}
+                      </select>
+                      <small>
+                        Aplica esquema de {orgCountryProfile.taxId.authority} ({orgCountryProfile.taxId.shortLabel} y catálogo de regímenes fiscales locales).
+                      </small>
+                    </div>
+
+                    <div className="form-field">
+                      <label htmlFor="org-legal-name">{t('settings.org.legalNameLabel')}</label>
                       <input
+                        id="org-legal-name"
                         type="text"
                         value={org.legalName}
                         onChange={(e) => setOrg({ ...org, legalName: e.target.value })}
                       />
                     </div>
-
-                    <div className="form-field">
-                      <label>{countryProfile.taxId.label}</label>
-                      <input
-                        type="text"
-                        value={org.rfc}
-                        placeholder={countryProfile.taxId.placeholder}
-                        onChange={(e) => setOrg({ ...org, rfc: e.target.value.toUpperCase() })}
-                      />
-                      <small>{countryProfile.taxId.formatHint}</small>
-                    </div>
                   </div>
 
                   <div className="form-grid-2" style={{ marginTop: '12px' }}>
                     <div className="form-field">
-                      <label>{t('settings.org.taxRegimeLabel')}</label>
+                      <label htmlFor="org-tax-id">{orgCountryProfile.taxId.label}</label>
+                      <input
+                        id="org-tax-id"
+                        type="text"
+                        value={org.rfc}
+                        placeholder={orgCountryProfile.taxId.placeholder}
+                        onChange={(e) => setOrg({ ...org, rfc: e.target.value.toUpperCase() })}
+                      />
+                      {orgTaxValidation ? (
+                        <small
+                          className={`org-tax-validation-hint ${
+                            orgTaxValidation.valid ? 'is-valid' : 'is-invalid'
+                          }`}
+                        >
+                          {orgTaxValidation.valid ? (
+                            <>
+                              <CheckCircle2 size={12} /> Válido ({orgTaxValidation.kindLabel}) · {orgCountryProfile.taxId.formatHint}
+                            </>
+                          ) : (
+                            <>
+                              <AlertCircle size={12} /> {orgTaxValidation.reason}
+                            </>
+                          )}
+                        </small>
+                      ) : (
+                        <small>{orgCountryProfile.taxId.formatHint}</small>
+                      )}
+                    </div>
+
+                    <div className="form-field">
+                      <label htmlFor="org-tax-regime">{orgCountryProfile.taxRegimeLabel}</label>
                       <select
+                        id="org-tax-regime"
                         value={org.taxRegime}
                         onChange={(e) => setOrg({ ...org, taxRegime: e.target.value })}
                       >
-                        {!countryProfile.regimes.some((r) => r.value === org.taxRegime) && org.taxRegime && (
-                          <option value={org.taxRegime}>{org.taxRegime}</option>
+                        {!orgCountryProfile.regimes.some((r) => r.value === org.taxRegime) && org.taxRegime && (
+                          <option value={org.taxRegime}>{org.taxRegime} (Personalizado)</option>
                         )}
-                        {countryProfile.regimes.map((reg) => (
+                        {orgCountryProfile.regimes.map((reg) => (
                           <option key={reg.value} value={reg.value}>
                             {reg.label}
                           </option>
                         ))}
                       </select>
                     </div>
+                  </div>
 
+                  <div className="form-grid-2" style={{ marginTop: '12px' }}>
                     <div className="form-field">
-                      <label>{t('settings.org.legalRepLabel')}</label>
+                      <label htmlFor="org-legal-rep">{t('settings.org.legalRepLabel')}</label>
                       <input
+                        id="org-legal-rep"
                         type="text"
                         value={org.legalRep}
                         onChange={(e) => setOrg({ ...org, legalRep: e.target.value })}
+                      />
+                    </div>
+
+                    <div className="form-field">
+                      <label htmlFor="org-trade-name">Nombre Comercial / Marca Operativa</label>
+                      <input
+                        id="org-trade-name"
+                        type="text"
+                        value={org.tradeName}
+                        onChange={(e) => setOrg({ ...org, tradeName: e.target.value })}
                       />
                     </div>
                   </div>
@@ -4901,15 +5959,17 @@ export function SettingsSection({
                       <input
                         type="text"
                         value={org.fiscalStreet}
+                        placeholder={orgCountryProfile.territory.streetPlaceholder}
                         onChange={(e) => setOrg({ ...org, fiscalStreet: e.target.value })}
                       />
                     </div>
 
                     <div className="form-field">
-                      <label>{countryProfile.territory.districtLabel}</label>
+                      <label>{orgCountryProfile.territory.districtLabel}</label>
                       <input
                         type="text"
                         value={org.fiscalColony}
+                        placeholder={orgCountryProfile.territory.districtPlaceholder}
                         onChange={(e) => setOrg({ ...org, fiscalColony: e.target.value })}
                       />
                     </div>
@@ -4917,11 +5977,11 @@ export function SettingsSection({
 
                   <div className="form-grid-3" style={{ marginTop: '12px' }}>
                     <div className="form-field">
-                      <label>{countryProfile.territory.postalLabel}</label>
+                      <label>{orgCountryProfile.territory.postalLabel}</label>
                       <input
                         type="text"
                         value={org.fiscalZip}
-                        placeholder={countryProfile.territory.postalPlaceholder}
+                        placeholder={orgCountryProfile.territory.postalPlaceholder}
                         onChange={(e) => setOrg({ ...org, fiscalZip: e.target.value })}
                       />
                     </div>
@@ -4931,15 +5991,17 @@ export function SettingsSection({
                       <input
                         type="text"
                         value={org.fiscalCity}
+                        placeholder={orgCountryProfile.territory.cityPlaceholder}
                         onChange={(e) => setOrg({ ...org, fiscalCity: e.target.value })}
                       />
                     </div>
 
                     <div className="form-field">
-                      <label>{countryProfile.territory.stateLabel}</label>
+                      <label>{orgCountryProfile.territory.stateLabel}</label>
                       <input
                         type="text"
                         value={org.fiscalState}
+                        placeholder={orgCountryProfile.territory.statePlaceholder}
                         onChange={(e) => setOrg({ ...org, fiscalState: e.target.value })}
                       />
                     </div>
@@ -5019,10 +6081,14 @@ export function SettingsSection({
                 </div>
               </div>
             </div>
+            )
           )}
 
           {/* 3. IDIOMA Y REGIÓN */}
           {activeSetting === 'Idioma y región' && (
+            isHydratingWorkspace ? (
+              <SettingsSectionSkeleton variant="Idioma y región" />
+            ) : (
             <div className="settings-form-container">
               <div className="settings-panel-heading">
                 <div>
@@ -5280,6 +6346,590 @@ export function SettingsSection({
                 </div>
               </div>
             </div>
+            )
+          )}
+
+          {/* 3B. MONEDAS OPERATIVAS */}
+          {activeSetting === 'Monedas' && (
+            isHydratingWorkspace || (isLoadingCurrencies && currenciesDraft.currencies.length === 0) ? (
+              <SettingsSectionSkeleton variant="Monedas" headerActionWidth="210px" />
+            ) : (
+            <div className="settings-form-container">
+              <div className="settings-panel-heading">
+                <div>
+                  <h2>Monedas Operativas y Tipos de Cambio</h2>
+                  <p>
+                    Configura las divisas secundarias con las que factura, compra y concilia la empresa adicionalmente a la moneda principal de consolidación.
+                  </p>
+                </div>
+                <div className="settings-cat-thr-header-actions">
+                  {canEditCurrencies && (
+                    <>
+                      <button
+                        type="button"
+                        className="button button-secondary"
+                        onClick={() => setShowAddCurrencyModal(true)}
+                      >
+                        <Plus size={14} /> Agregar moneda personalizada
+                      </button>
+                      <button
+                        type="button"
+                        className="button button-ghost"
+                        onClick={handleResetDefaultCurrencies}
+                        title="Restablecer catálogo base recomendado"
+                      >
+                        <RotateCcw size={14} /> Restablecer
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {canEditCurrencies && hasUnsavedCurrencies && (
+                <div
+                  className="settings-currency-save-alert"
+                  role="alert"
+                  aria-live="polite"
+                >
+                  <div className="settings-currency-save-alert-copy">
+                    <span className="settings-currency-save-alert-icon" aria-hidden="true">
+                      <AlertTriangle size={16} />
+                    </span>
+                    <div>
+                      <strong>Confirmar guardado de monedas</strong>
+                      <p>
+                        Tienes cambios pendientes por confirmar. Se guardarán{' '}
+                        {currenciesKpis.totalActiveCount} monedas habilitadas (
+                        {currenciesDraft.currencies
+                          .filter((c) => c.enabled)
+                          .map((c) => c.code)
+                          .join(', ')}
+                        ) en la base de datos.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="settings-currency-save-alert-actions">
+                    <button
+                      type="button"
+                      className="button button-ghost button-sm"
+                      disabled={isSavingCurrencies}
+                      onClick={handleDiscardCurrencyChanges}
+                    >
+                      Descartar
+                    </button>
+                    <button
+                      type="button"
+                      className="button button-primary button-sm"
+                      disabled={isSavingCurrencies}
+                      onClick={() => {
+                        void handleSaveCurrencies()
+                      }}
+                    >
+                      {isSavingCurrencies ? (
+                        <Loader2 size={14} className="spin" />
+                      ) : (
+                        <Check size={14} />
+                      )}{' '}
+                      {isSavingCurrencies ? 'Guardando...' : 'Confirmar y guardar'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="settings-cat-thr-kpis">
+                <article className="settings-cat-thr-kpi">
+                  <span className="settings-cat-thr-kpi-label">MONEDA PRINCIPAL</span>
+                  <strong className="settings-cat-thr-kpi-value tabular-nums">
+                    {currenciesKpis.primaryCode} · {currenciesKpis.primarySymbol}
+                  </strong>
+                  <small>{currenciesKpis.primaryName} (consolidación base)</small>
+                </article>
+                <article className="settings-cat-thr-kpi">
+                  <span className="settings-cat-thr-kpi-label">MONEDAS SECUNDARIAS</span>
+                  <strong className="settings-cat-thr-kpi-value is-safe tabular-nums">
+                    {currenciesDraft.allowMultiCurrency ? currenciesKpis.secondaryActiveCount : 0}
+                  </strong>
+                  <small>
+                    {currenciesDraft.allowMultiCurrency
+                      ? 'Activas además de la principal'
+                      : 'Operación multimoneda desactivada'}
+                  </small>
+                </article>
+                <article className="settings-cat-thr-kpi">
+                  <span className="settings-cat-thr-kpi-label">TOTAL HABILITADAS</span>
+                  <strong className="settings-cat-thr-kpi-value tabular-nums">
+                    {currenciesKpis.totalActiveCount} / {currenciesKpis.totalConfiguredCount}
+                  </strong>
+                  <small>Disponibles en catálogos y documentos</small>
+                </article>
+                <article className="settings-cat-thr-kpi">
+                  <span className="settings-cat-thr-kpi-label">TIPO DE CAMBIO BASE</span>
+                  <strong className="settings-cat-thr-kpi-value tabular-nums">
+                    1 {currenciesKpis.benchmarkCode} = {currenciesKpis.benchmarkRate.toFixed(2)} {currenciesKpis.primaryCode}
+                  </strong>
+                  <small>Paridad frente a moneda principal</small>
+                </article>
+              </div>
+
+              {/* Moneda Principal y Gobernanza Multimoneda */}
+              <div className="settings-section-card">
+                <div className="card-header-row">
+                  <div>
+                    <h3>Moneda Principal y Reglas Multimoneda</h3>
+                    <p>
+                      La moneda principal define la contabilidad consolidada del espacio; aquí controlas el soporte de divisas operativas adicionales.
+                    </p>
+                  </div>
+                  <span className="settings-cat-thr-meta-line">
+                    <LockKeyhole size={12} style={{ display: 'inline', marginRight: 4 }} />
+                    Fija desde constitución
+                  </span>
+                </div>
+
+                <div className="settings-currency-primary-banner">
+                  <div className="settings-currency-primary-info">
+                    <span className="settings-currency-code-tag is-primary">{currenciesKpis.primaryCode}</span>
+                    <div>
+                      <strong>
+                        {currenciesKpis.primaryName} ({currenciesKpis.primarySymbol})
+                      </strong>
+                      <p>
+                        Moneda principal de consolidación · Siempre permanece activa y protegida contra eliminación.
+                      </p>
+                    </div>
+                  </div>
+                  <span className="settings-cat-thr-status is-safe">
+                    <LockKeyhole size={12} /> Base 1.0000
+                  </span>
+                </div>
+
+                <div className="notif-toggles-list" style={{ marginTop: '14px' }}>
+                  <div className="notif-toggle-row">
+                    <div>
+                      <strong>Operación multimoneda habilitada</strong>
+                      <p>
+                        Permite emitir cotizaciones, órdenes de compra, facturas y cuentas bancarias en las monedas secundarias activas.
+                      </p>
+                    </div>
+                    <label className="switch">
+                      <input
+                        type="checkbox"
+                        checked={currenciesDraft.allowMultiCurrency}
+                        disabled={!canEditCurrencies}
+                        onChange={(e) => {
+                          setCurrenciesDraft((prev) => ({
+                            ...prev,
+                            allowMultiCurrency: e.target.checked,
+                          }))
+                          setHasUnsavedCurrencies(true)
+                        }}
+                      />
+                      <span className="slider round" />
+                    </label>
+                  </div>
+
+                  <div className="notif-toggle-row">
+                    <div>
+                      <strong>Conversión automática en reportes ejecutivos</strong>
+                      <p>
+                        Convierte saldos y ventas en divisas secundarias hacia {currenciesKpis.primaryCode} usando los tipos de cambio configurados.
+                      </p>
+                    </div>
+                    <label className="switch">
+                      <input
+                        type="checkbox"
+                        checked={currenciesDraft.autoConvertReports}
+                        disabled={!canEditCurrencies}
+                        onChange={(e) => {
+                          setCurrenciesDraft((prev) => ({
+                            ...prev,
+                            autoConvertReports: e.target.checked,
+                          }))
+                          setHasUnsavedCurrencies(true)
+                        }}
+                      />
+                      <span className="slider round" />
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              {/* Catálogo ISO-4217 con selector y vista previa */}
+              {canEditCurrencies && (
+                <div className="settings-section-card">
+                  <div className="card-header-row">
+                    <div>
+                      <h3>Agregar Divisa desde Catálogo ISO-4217</h3>
+                      <p>
+                        Selecciona una moneda internacional no registrada en la empresa, revisa o ajusta su tasa y decimales en la vista previa y agrégala.
+                      </p>
+                    </div>
+                    <span className="settings-cat-thr-meta-line">
+                      {availableQuickAddCurrencies.length} disponibles en catálogo
+                    </span>
+                  </div>
+
+                  {availableQuickAddCurrencies.length === 0 || !selectedCatalogCurrency ? (
+                    <div className="settings-currency-catalog-empty">
+                      Todas las divisas del catálogo ISO-4217 ya están agregadas a la empresa. Puedes registrar cualquier otra moneda con el botón <strong>Agregar moneda personalizada</strong>.
+                    </div>
+                  ) : (
+                    <>
+                      <div className="settings-currency-catalog-picker">
+                        <label htmlFor="catalog-currency-select">Divisa del catálogo</label>
+                        <select
+                          id="catalog-currency-select"
+                          className="settings-cat-thr-mode-select settings-currency-catalog-select"
+                          value={selectedCatalogCurrency.code}
+                          onChange={(e) => setSelectedCatalogCode(e.target.value)}
+                          aria-label="Seleccionar divisa desde catálogo ISO-4217"
+                        >
+                          {availableQuickAddCurrencies.map((item) => (
+                            <option key={item.code} value={item.code}>
+                              {item.code} · {item.name} ({item.symbol})
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          className="button button-primary button-sm"
+                          onClick={handleAddSelectedCatalogCurrency}
+                        >
+                          <Plus size={13} /> Agregar moneda
+                        </button>
+                      </div>
+
+                      {(() => {
+                        const parsedPreviewRate = Number(catalogPreviewRateVsBase)
+                        const safePreviewRate =
+                          Number.isFinite(parsedPreviewRate) && parsedPreviewRate > 0
+                            ? parsedPreviewRate
+                            : primaryRateToMxn > 0
+                            ? selectedCatalogCurrency.rateToMxn / primaryRateToMxn
+                            : 1
+                        const previewInverseRate = safePreviewRate > 0 ? 1 / safePreviewRate : 1
+
+                        return (
+                          <div className="settings-cat-thr-table-wrap">
+                            <table className="settings-cat-thr-table">
+                              <thead>
+                                <tr>
+                                  <th>Moneda</th>
+                                  <th>Equivalencia vs {currenciesKpis.primaryCode}</th>
+                                  <th>Decimales</th>
+                                  <th>Vista previa</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                <tr>
+                                  <td>
+                                    <div className="settings-currency-cell-head">
+                                      <span className="settings-currency-code-tag">
+                                        {selectedCatalogCurrency.code}
+                                      </span>
+                                      <div className="settings-cat-thr-name-cell">
+                                        <div className="settings-cat-thr-title-line">
+                                          <strong>
+                                            {selectedCatalogCurrency.name} ({selectedCatalogCurrency.symbol})
+                                          </strong>
+                                          <span className="settings-cat-thr-meta-sep">
+                                            · Catálogo ISO-4217
+                                          </span>
+                                        </div>
+                                      </div>
+                                    </div>
+                                  </td>
+                                  <td>
+                                    <div className="settings-currency-rate-editor">
+                                      <div className="settings-currency-rate-row">
+                                        <span>1 {selectedCatalogCurrency.code} =</span>
+                                        <input
+                                          type="number"
+                                          step="0.0001"
+                                          min="0.0001"
+                                          className="settings-currency-rate-input"
+                                          value={catalogPreviewRateVsBase}
+                                          aria-label={`Tipo de cambio de ${selectedCatalogCurrency.code} frente a ${currenciesKpis.primaryCode}`}
+                                          onChange={(e) => setCatalogPreviewRateVsBase(e.target.value)}
+                                        />
+                                        <span>{currenciesKpis.primaryCode}</span>
+                                      </div>
+                                      <small className="settings-cat-thr-meta-line">
+                                        <ArrowLeftRight
+                                          size={11}
+                                          style={{ display: 'inline', marginRight: 4 }}
+                                        />
+                                        1 {currenciesKpis.primaryCode} = {previewInverseRate.toFixed(4)}{' '}
+                                        {selectedCatalogCurrency.code}
+                                      </small>
+                                    </div>
+                                  </td>
+                                  <td>
+                                    <select
+                                      className="settings-cat-thr-mode-select"
+                                      value={catalogPreviewDecimals}
+                                      aria-label={`Decimales para ${selectedCatalogCurrency.code}`}
+                                      onChange={(e) =>
+                                        setCatalogPreviewDecimals(Number(e.target.value) as 0 | 2 | 4)
+                                      }
+                                    >
+                                      <option value={2}>2 decimales (0.00)</option>
+                                      <option value={0}>0 decimales (entero)</option>
+                                      <option value={4}>4 decimales (0.0000)</option>
+                                    </select>
+                                  </td>
+                                  <td>
+                                    <strong className="tabular-nums">
+                                      {formatCurrency(
+                                        12500.5,
+                                        selectedCatalogCurrency.code,
+                                        catalogPreviewDecimals
+                                      )}
+                                    </strong>
+                                  </td>
+                                </tr>
+                              </tbody>
+                            </table>
+                          </div>
+                        )
+                      })()}
+                    </>
+                  )}
+                </div>
+              )}
+
+              {/* Tabla de monedas configuradas */}
+              <div className="settings-section-card">
+                <div className="card-header-row">
+                  <div>
+                    <h3>Monedas de Trabajo de la Empresa</h3>
+                    <p>
+                      Activa o desactiva divisas secundarias y ajusta su equivalencia respecto a 1 unidad en {currenciesKpis.primaryCode}.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="settings-cat-thr-toolbar">
+                  <div className="settings-cat-thr-search">
+                    <Search size={14} />
+                    <input
+                      type="text"
+                      value={currencySearch}
+                      onChange={(e) => setCurrencySearch(e.target.value)}
+                      placeholder="Buscar código ISO, nombre o símbolo (ej. USD, EUR, £)..."
+                      aria-label="Buscar moneda"
+                    />
+                    {currencySearch && (
+                      <button
+                        type="button"
+                        className="search-clear-btn"
+                        onClick={() => setCurrencySearch('')}
+                        aria-label="Limpiar búsqueda"
+                      >
+                        <X size={13} />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="audit-filter-tabs" role="tablist" aria-label="Filtrar monedas">
+                    {(
+                      [
+                        { id: 'all', label: `Todas (${currenciesDraft.currencies.length})` },
+                        {
+                          id: 'enabled',
+                          label: `Activas (${currenciesDraft.currencies.filter((c) => c.enabled).length})`,
+                        },
+                        {
+                          id: 'disabled',
+                          label: `Inactivas (${currenciesDraft.currencies.filter((c) => !c.enabled).length})`,
+                        },
+                        {
+                          id: 'custom',
+                          label: `Personalizadas (${currenciesDraft.currencies.filter((c) => c.isCustom).length})`,
+                        },
+                      ] as const
+                    ).map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={currencyFilter === tab.id}
+                        className={`audit-filter-btn ${currencyFilter === tab.id ? 'active' : ''}`}
+                        onClick={() => setCurrencyFilter(tab.id)}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="settings-cat-thr-table-wrap">
+                  <table className="settings-cat-thr-table">
+                    <thead>
+                      <tr>
+                        <th>Moneda</th>
+                        <th>Equivalencia vs {currenciesKpis.primaryCode}</th>
+                        <th>Decimales</th>
+                        <th>Vista previa</th>
+                        <th>Estado</th>
+                        <th style={{ textAlign: 'right' }}>Acciones</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredCurrencies.length === 0 ? (
+                        <tr>
+                          <td colSpan={6} className="settings-cat-thr-empty">
+                            No hay monedas que coincidan con el filtro aplicado.
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredCurrencies.map((item) => {
+                          const isPrimary = item.code === primaryCurrencyCode
+                          const rateVsBase =
+                            isPrimary || primaryRateToMxn <= 0
+                              ? 1
+                              : item.rateToMxn / primaryRateToMxn
+                          const inverseRate = rateVsBase > 0 ? 1 / rateVsBase : 1
+
+                          return (
+                            <tr key={item.code} className={!item.enabled ? 'is-muted-row' : undefined}>
+                              <td>
+                                <div className="settings-currency-cell-head">
+                                  <span
+                                    className={`settings-currency-code-tag ${
+                                      isPrimary ? 'is-primary' : ''
+                                    }`}
+                                  >
+                                    {item.code}
+                                  </span>
+                                  <div className="settings-cat-thr-name-cell">
+                                    <div className="settings-cat-thr-title-line">
+                                      <strong>
+                                        {item.name} ({item.symbol})
+                                      </strong>
+                                      {isPrimary ? (
+                                        <span className="settings-cat-thr-status is-safe">
+                                          Principal
+                                        </span>
+                                      ) : item.isCustom ? (
+                                        <span className="settings-cat-thr-meta-sep">
+                                          · Personalizada
+                                        </span>
+                                      ) : (
+                                        <span className="settings-cat-thr-meta-sep">
+                                          · Secundaria
+                                        </span>
+                                      )}
+                                    </div>
+                                    {item.notes && <p>{item.notes}</p>}
+                                  </div>
+                                </div>
+                              </td>
+                              <td>
+                                {isPrimary ? (
+                                  <div className="settings-currency-rate-fixed">
+                                    <strong>1.0000 {currenciesKpis.primaryCode}</strong>
+                                    <small>Moneda ancla de consolidación</small>
+                                  </div>
+                                ) : (
+                                  <div className="settings-currency-rate-editor">
+                                    <div className="settings-currency-rate-row">
+                                      <span>1 {item.code} =</span>
+                                      <input
+                                        type="number"
+                                        step="0.0001"
+                                        min="0.0001"
+                                        className="settings-currency-rate-input"
+                                        value={Number(rateVsBase.toFixed(4))}
+                                        disabled={!canEditCurrencies}
+                                        aria-label={`Tipo de cambio de ${item.code} frente a ${currenciesKpis.primaryCode}`}
+                                        onChange={(e) =>
+                                          handleChangeCurrencyRateVsBase(item.code, e.target.value)
+                                        }
+                                      />
+                                      <span>{currenciesKpis.primaryCode}</span>
+                                    </div>
+                                    <small className="settings-cat-thr-meta-line">
+                                      <ArrowLeftRight size={11} style={{ display: 'inline', marginRight: 4 }} />
+                                      1 {currenciesKpis.primaryCode} = {inverseRate.toFixed(4)} {item.code}
+                                    </small>
+                                  </div>
+                                )}
+                              </td>
+                              <td>
+                                <select
+                                  className="settings-cat-thr-mode-select"
+                                  value={item.decimals}
+                                  disabled={!canEditCurrencies}
+                                  aria-label={`Decimales para ${item.code}`}
+                                  onChange={(e) =>
+                                    handleChangeCurrencyDecimals(
+                                      item.code,
+                                      Number(e.target.value) as 0 | 2 | 4
+                                    )
+                                  }
+                                >
+                                  <option value={2}>2 decimales (0.00)</option>
+                                  <option value={0}>0 decimales (entero)</option>
+                                  <option value={4}>4 decimales (0.0000)</option>
+                                </select>
+                              </td>
+                              <td>
+                                <strong className="tabular-nums">
+                                  {formatCurrency(12500.5, item.code, item.decimals)}
+                                </strong>
+                              </td>
+                              <td>
+                                <label
+                                  className="switch"
+                                  title={
+                                    isPrimary
+                                      ? 'La moneda principal no puede desactivarse'
+                                      : item.enabled
+                                      ? `Desactivar ${item.code}`
+                                      : `Activar ${item.code}`
+                                  }
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={item.enabled}
+                                    disabled={!canEditCurrencies || isPrimary}
+                                    onChange={() => handleToggleCurrencyEnabled(item.code)}
+                                  />
+                                  <span className="slider round" />
+                                </label>
+                              </td>
+                              <td style={{ textAlign: 'right' }}>
+                                <div className="settings-cat-thr-row-actions">
+                                  {isPrimary ? (
+                                    <span className="settings-cat-thr-meta-line">
+                                      <LockKeyhole size={12} style={{ display: 'inline', marginRight: 4 }} />
+                                      Fija
+                                    </span>
+                                  ) : (
+                                    canEditCurrencies && (
+                                      <button
+                                        type="button"
+                                        className="button button-ghost button-sm"
+                                        title={`Quitar ${item.code}`}
+                                        onClick={() => handleRemoveSecondaryCurrency(item)}
+                                      >
+                                        <Trash2 size={13} />
+                                      </button>
+                                    )
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          )
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+            )
           )}
 
           {/* 4. APARIENCIA */}
@@ -5309,6 +6959,13 @@ export function SettingsSection({
                       aria-pressed={accentTheme === option.id}
                       onClick={() => {
                         onSelectAccentTheme(option.id)
+                        const nextGeneral = { ...general, avatarColor: option.color }
+                        setGeneral(nextGeneral)
+                        localStorage.setItem(STORAGE_KEYS.general, JSON.stringify(nextGeneral))
+                        onWorkspaceMetaChange?.({
+                          workspaceName: nextGeneral.workspaceName,
+                          avatarColor: option.color,
+                        })
                         toast.info(
                           t('settings.appearance.accentToast', { label: optionLabel }),
                           t('settings.item.Apariencia')
@@ -5383,6 +7040,9 @@ export function SettingsSection({
 
           {/* 5. USUARIOS */}
           {activeSetting === 'Usuarios' && (
+            isHydratingWorkspace || (isApiAuthenticated() && isLoadingWorkspaceUsers) ? (
+              <SettingsSectionSkeleton variant="Usuarios" />
+            ) : (
             <div className="settings-form-container">
               <div className="settings-panel-heading">
                 <div>
@@ -5491,7 +7151,7 @@ export function SettingsSection({
                 </div>
 
                 <div className="table-responsive">
-                  <table className="settings-users-table">
+                  <table className="settings-users-table settings-users-directory-table">
                     <thead>
                       <tr>
                         <th>{t('settings.users.colMember')}</th>
@@ -5535,13 +7195,10 @@ export function SettingsSection({
                         return (
                           <tr key={user.id}>
                             <td>
-                              <div className="user-table-cell">
-                                <span className="user-avatar-badge">{user.avatarInitials}</span>
-                                <strong>{user.name}</strong>
-                              </div>
+                              <strong className="user-member-name">{user.name}</strong>
                             </td>
                             <td>
-                              <span className="user-email-text">{user.email}</span>
+                              <span className="user-email-text" title={user.email}>{user.email}</span>
                             </td>
                             <td>
                               <div className="user-roles-inline-wrap">
@@ -5583,30 +7240,60 @@ export function SettingsSection({
                               </span>
                             </td>
                             <td>
-                              <span className="user-last-login">{user.lastLogin}</span>
+                              <div className="user-access-meta-cell">
+                                <span className="user-last-login">{user.lastLogin}</span>
+                                {typeof user.mfaEnrolled === 'boolean' && (
+                                  <span
+                                    className={`user-mfa-tag ${
+                                      user.mfaEnrolled ? 'is-enrolled' : 'is-pending'
+                                    }`}
+                                  >
+                                    {user.mfaEnrolled ? '2FA activo' : '2FA pendiente'}
+                                  </span>
+                                )}
+                              </div>
                             </td>
                             <td style={{ textAlign: 'right' }}>
-                              {isAdminUser && user.status === 'active' ? (
-                                <button
-                                  type="button"
-                                  className="button button-ghost button-sm user-admin-protected-btn"
-                                  disabled
-                                  title="Los usuarios con el rol Administrador no pueden ser suspendidos"
-                                  aria-label="Usuario Administrador protegido contra suspensión"
-                                >
-                                  <LockKeyhole size={12} /> Protegido
-                                </button>
-                              ) : (
-                                <button
-                                  type="button"
-                                  className="button button-ghost button-sm"
-                                  onClick={() => handleToggleUserStatus(user.id)}
-                                >
-                                  {user.status === 'active'
-                                    ? t('settings.users.actionSuspend')
-                                    : t('settings.users.actionReactivate')}
-                                </button>
-                              )}
+                              <div className="settings-users-actions-group">
+                                {isFullAdmin &&
+                                  isApiAuthenticated() &&
+                                  user.id !== currentUserId &&
+                                  isUuid(user.id) && (
+                                    <button
+                                      type="button"
+                                      className="button button-secondary button-sm"
+                                      onClick={() => {
+                                        setReset2faTargetUser(user)
+                                        setReset2faAdminPassword('')
+                                        setShowReset2faPassword(false)
+                                      }}
+                                      title="Revocar TOTP/FIDO2 de este usuario y forzar nuevo vínculo en su próximo acceso"
+                                    >
+                                      <RotateCcw size={12} /> Restablecer 2FA
+                                    </button>
+                                  )}
+                                {isAdminUser && user.status === 'active' ? (
+                                  <button
+                                    type="button"
+                                    className="button button-ghost button-sm user-admin-protected-btn"
+                                    disabled
+                                    title="Los usuarios con el rol Administrador no pueden ser suspendidos"
+                                    aria-label="Usuario Administrador protegido contra suspensión"
+                                  >
+                                    <LockKeyhole size={12} /> Protegido
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    className="button button-ghost button-sm"
+                                    onClick={() => void handleToggleUserStatus(user.id)}
+                                  >
+                                    {user.status === 'active'
+                                      ? t('settings.users.actionSuspend')
+                                      : t('settings.users.actionReactivate')}
+                                  </button>
+                                )}
+                              </div>
                             </td>
                           </tr>
                         )
@@ -5655,10 +7342,13 @@ export function SettingsSection({
                 </div>
               )}
             </div>
+            )
           )}
 
           {/* 6. ROLES Y PERMISOS */}
-          {activeSetting === 'Roles y permisos' && (() => {
+          {activeSetting === 'Roles y permisos' && ((isHydratingWorkspace || isLoadingRolesAndIntegrations) ? (
+            <SettingsSectionSkeleton variant="Roles y permisos" />
+          ) : (() => {
             const canCreateRoles = canCreateInSection(
               'Configuración',
               'Roles y permisos',
@@ -5817,7 +7507,7 @@ export function SettingsSection({
                 </div>
               </div>
             )
-          })()}
+          })())}
 
           {/* 7. SEGURIDAD */}
           {activeSetting === 'Seguridad' && (
@@ -5856,6 +7546,467 @@ export function SettingsSection({
                         : t('settings.security.twoFaDisabledTip')}
                     </span>
                   </div>
+                </div>
+
+                <div className="settings-section-card settings-fido2-card">
+                  <div className="card-header-row">
+                    <div>
+                      <h3>Métodos 2FA y Llaves FIDO2 / Passkeys</h3>
+                      <p>
+                        Administra tus llaves físicas USB/NFC, autenticadores biométricos (Windows
+                        Hello / Touch ID) y app TOTP vinculados a tu cuenta.
+                      </p>
+                    </div>
+                    {isApiAuthenticated() && (
+                      isLoadingMfaStatus ? (
+                        <div className="settings-fido2-summary-badges" aria-hidden="true">
+                          <span className="erp-skel-box" style={{ width: '108px', height: '26px' }} />
+                          <span className="erp-skel-box" style={{ width: '98px', height: '26px' }} />
+                          <span className="erp-skel-box" style={{ width: '132px', height: '26px' }} />
+                        </div>
+                      ) : (
+                      <div className="settings-fido2-summary-badges">
+                        <span
+                          className={`settings-fido2-badge${
+                            mfaStatus?.hasTotp ? ' is-active' : ''
+                          }`}
+                        >
+                          <QrCode size={13} />
+                          <span>{mfaStatus?.hasTotp ? 'App TOTP activa' : 'Sin TOTP'}</span>
+                        </span>
+                        <span
+                          className={`settings-fido2-badge${
+                            (mfaStatus?.fido2Keys.length || 0) > 0 ? ' is-active' : ''
+                          }`}
+                        >
+                          <Fingerprint size={13} />
+                          <span>
+                            {mfaStatus?.fido2Keys.length || 0}{' '}
+                            {(mfaStatus?.fido2Keys.length || 0) === 1
+                              ? 'llave FIDO2'
+                              : 'llaves FIDO2'}
+                          </span>
+                        </span>
+                        <span className="settings-fido2-badge">
+                          <KeyRound size={13} />
+                          <span>{mfaStatus?.recoveryCodesRemaining ?? 0} códigos de respaldo</span>
+                        </span>
+                      </div>
+                      )
+                    )}
+                  </div>
+
+                  {!isApiAuthenticated() ? (
+                    <div className="security-status-tip">
+                      <AlertTriangle size={14} style={{ color: '#b47b34' }} />
+                      <span>
+                        Inicia sesión con el backend activo para registrar o revocar llaves FIDO2 y
+                        credenciales 2FA reales.
+                      </span>
+                    </div>
+                  ) : isLoadingMfaStatus ? (
+                    <Fido2SecuritySkeleton />
+                  ) : (
+                    <div className="settings-fido2-body">
+                      {mfaStatusError && (
+                        <div className="settings-fido2-alert is-error" role="alert">
+                          <ShieldAlert size={15} />
+                          <span>{mfaStatusError}</span>
+                        </div>
+                      )}
+
+                      {settingsRecoveryCodes.length > 0 && (
+                        <div className="settings-fido2-recovery-box">
+                          <div className="settings-fido2-recovery-head">
+                            <div>
+                              <strong>Nuevos códigos de recuperación de un solo uso</strong>
+                              <span>
+                                Guárdalos en un lugar seguro; no volverán a mostrarse al cerrar este
+                                aviso.
+                              </span>
+                            </div>
+                            <div className="settings-fido2-recovery-actions">
+                              <button
+                                type="button"
+                                className="button button-secondary button-sm"
+                                onClick={() => void handleCopySettingsRecovery()}
+                              >
+                                {copiedSettingsRecovery ? <Check size={13} /> : <Copy size={13} />}
+                                <span>{copiedSettingsRecovery ? 'Copiados' : 'Copiar'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                className="button button-ghost button-sm"
+                                onClick={() => setSettingsRecoveryCodes([])}
+                              >
+                                <X size={13} />
+                              </button>
+                            </div>
+                          </div>
+                          <div className="install-recovery-grid">
+                            {settingsRecoveryCodes.map((code) => (
+                              <code key={code} className="install-recovery-code">
+                                {code}
+                              </code>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="settings-fido2-list">
+                        {mfaStatus && mfaStatus.fido2Keys.length > 0 ? (
+                          mfaStatus.fido2Keys.map((key) => {
+                            const isLastMethod =
+                              !mfaStatus.hasTotp && mfaStatus.fido2Keys.length <= 1
+                            return (
+                              <div key={key.id} className="settings-fido2-key-row">
+                                <div className="settings-fido2-key-icon">
+                                  {key.deviceType === 'multiDevice' ? (
+                                    <Fingerprint size={17} />
+                                  ) : (
+                                    <Usb size={17} />
+                                  )}
+                                </div>
+                                <div className="settings-fido2-key-info">
+                                  <div className="settings-fido2-key-title">
+                                    <strong>{key.label}</strong>
+                                    <span className="settings-fido2-type-tag">
+                                      {key.deviceType === 'multiDevice'
+                                        ? 'Passkey / Biométrica'
+                                        : 'Llave física FIDO2'}
+                                    </span>
+                                  </div>
+                                  <span className="settings-fido2-key-meta">
+                                    Registrada el {formatDate(new Date(key.createdAt))}
+                                    {key.lastUsedAt
+                                      ? ` · Último uso: ${formatDate(new Date(key.lastUsedAt))}`
+                                      : ''}
+                                  </span>
+                                </div>
+                                <button
+                                  type="button"
+                                  className="button button-secondary button-sm"
+                                  disabled={isLastMethod || deletingFido2KeyId === key.id}
+                                  title={
+                                    isLastMethod
+                                      ? 'Vincula otra llave o App TOTP antes de revocar tu único método 2FA.'
+                                      : 'Revocar llave FIDO2'
+                                  }
+                                  onClick={() => void handleRevokeSettingsFido2(key.id, key.label)}
+                                >
+                                  <Trash2 size={13} />
+                                  <span>
+                                    {deletingFido2KeyId === key.id ? 'Revocando...' : 'Revocar'}
+                                  </span>
+                                </button>
+                              </div>
+                            )
+                          })
+                        ) : (
+                          <div className="settings-fido2-empty">
+                            <Usb size={16} />
+                            <span>
+                              Aún no tienes llaves físicas FIDO2 o Passkeys registradas en esta
+                              cuenta.
+                            </span>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="settings-fido2-register-box">
+                        <div className="settings-fido2-register-head">
+                          <strong>Registrar nueva llave FIDO2 / Passkey</strong>
+                          <span>
+                            Añade una llave de respaldo USB/NFC o el sensor biométrico de este equipo.
+                          </span>
+                        </div>
+
+                        {!fido2BrowserSupported && (
+                          <div className="settings-fido2-alert" role="status">
+                            <AlertTriangle size={14} />
+                            <span>
+                              Este navegador o marco embebido no expone WebAuthn/HTTPS. Ábrelo en una
+                              pestaña segura independiente para registrar llaves FIDO2.
+                            </span>
+                          </div>
+                        )}
+
+                        <div className="settings-fido2-register-grid">
+                          <div className="form-field">
+                            <label>Etiqueta de la llave</label>
+                            <input
+                              type="text"
+                              placeholder="Ej. YubiKey Respaldo o Windows Hello"
+                              value={fido2LabelInput}
+                              onChange={(e) => setFido2LabelInput(e.target.value)}
+                              maxLength={80}
+                              disabled={isRegisteringFido2}
+                            />
+                          </div>
+                          <div className="form-field">
+                            <label>Tipo de autenticador</label>
+                            <select
+                              value={fido2AttachmentInput}
+                              onChange={(e) =>
+                                setFido2AttachmentInput(
+                                  e.target.value as 'any' | 'cross-platform' | 'platform'
+                                )
+                              }
+                              disabled={isRegisteringFido2}
+                            >
+                              <option value="any">Cualquiera (Llave física o Passkey)</option>
+                              <option value="cross-platform">Llave externa (USB / NFC)</option>
+                              <option value="platform">
+                                Sensor del equipo (Windows Hello / Touch ID)
+                              </option>
+                            </select>
+                          </div>
+                          <div className="settings-fido2-register-cta">
+                            <button
+                              type="button"
+                              className="button button-primary"
+                              disabled={isRegisteringFido2 || !fido2BrowserSupported}
+                              onClick={() => void handleRegisterSettingsFido2()}
+                            >
+                              <Fingerprint size={14} />
+                              <span>
+                                {isRegisteringFido2 ? 'Esperando llave...' : 'Registrar llave FIDO2'}
+                              </span>
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="settings-recovery-panel">
+                        <div className="settings-recovery-head">
+                          <div>
+                            <strong>Códigos de respaldo 2FA (un solo uso)</strong>
+                            <span>
+                              Tienes{' '}
+                              <strong>{mfaStatus?.recoveryCodesRemaining ?? 0}</strong>{' '}
+                              {(mfaStatus?.recoveryCodesRemaining ?? 0) === 1
+                                ? 'código disponible'
+                                : 'códigos disponibles'}
+                              . Si pierdes tu app autenticadora o vas a cambiar de teléfono,
+                              regenera un lote nuevo aquí.
+                            </span>
+                          </div>
+                          {!showRegenRecoveryBox && (
+                            <button
+                              type="button"
+                              className="button button-secondary button-sm"
+                              onClick={() => {
+                                setShowRegenRecoveryBox(true)
+                                setRegenVerifyMode(mfaStatus?.hasTotp ? 'password' : 'password')
+                                setRegenCurrentPassword('')
+                                setRegenTotpCode('')
+                              }}
+                            >
+                              <RefreshCw size={13} />
+                              <span>Regenerar códigos de respaldo</span>
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="settings-recovery-tip">
+                          <Fingerprint size={14} />
+                          <span>
+                            Recomendación: además de tus códigos de respaldo, registra una{' '}
+                            <strong>Passkey o llave FIDO2</strong> arriba como respaldo paralelo por
+                            si cambias de celular.
+                          </span>
+                        </div>
+
+                        {showRegenRecoveryBox && (
+                          <form
+                            className="settings-recovery-stepup-box"
+                            onSubmit={(e) => void handleRegenerateSettingsRecovery(e)}
+                          >
+                            <div className="settings-recovery-mode-row">
+                              <span className="settings-recovery-mode-label">
+                                Confirma tu identidad para reemplazar los códigos anteriores:
+                              </span>
+                              <div className="settings-recovery-mode-switch">
+                                <button
+                                  type="button"
+                                  className={`button button-sm ${
+                                    regenVerifyMode === 'password'
+                                      ? 'button-primary'
+                                      : 'button-secondary'
+                                  }`}
+                                  onClick={() => setRegenVerifyMode('password')}
+                                  disabled={isRegeneratingRecovery}
+                                >
+                                  Contraseña actual
+                                </button>
+                                {mfaStatus?.hasTotp && (
+                                  <button
+                                    type="button"
+                                    className={`button button-sm ${
+                                      regenVerifyMode === 'totp'
+                                        ? 'button-primary'
+                                        : 'button-secondary'
+                                    }`}
+                                    onClick={() => setRegenVerifyMode('totp')}
+                                    disabled={isRegeneratingRecovery}
+                                  >
+                                    Código TOTP (6 dígitos)
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="settings-recovery-form-row">
+                              {regenVerifyMode === 'totp' && mfaStatus?.hasTotp ? (
+                                <input
+                                  type="text"
+                                  inputMode="numeric"
+                                  maxLength={6}
+                                  placeholder="Código TOTP (6 dígitos)"
+                                  value={regenTotpCode}
+                                  onChange={(e) =>
+                                    setRegenTotpCode(e.target.value.replace(/\D/g, '').slice(0, 6))
+                                  }
+                                  className="install-totp-input"
+                                  disabled={isRegeneratingRecovery}
+                                  autoFocus
+                                />
+                              ) : (
+                                <input
+                                  type="password"
+                                  autoComplete="current-password"
+                                  placeholder="Ingresa tu contraseña actual"
+                                  value={regenCurrentPassword}
+                                  onChange={(e) => setRegenCurrentPassword(e.target.value)}
+                                  className="settings-recovery-pw-input"
+                                  disabled={isRegeneratingRecovery}
+                                  autoFocus
+                                />
+                              )}
+
+                              <button
+                                type="submit"
+                                className="button button-primary button-sm"
+                                disabled={isRegeneratingRecovery}
+                              >
+                                <KeyRound size={13} />
+                                <span>
+                                  {isRegeneratingRecovery
+                                    ? 'Generando...'
+                                    : 'Confirmar y generar 6 códigos'}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                className="button button-ghost button-sm"
+                                onClick={() => {
+                                  setShowRegenRecoveryBox(false)
+                                  setRegenCurrentPassword('')
+                                  setRegenTotpCode('')
+                                }}
+                                disabled={isRegeneratingRecovery}
+                              >
+                                Cancelar
+                              </button>
+                            </div>
+                          </form>
+                        )}
+                      </div>
+
+                      {!mfaStatus?.hasTotp && (
+                        <div className="settings-fido2-totp-section">
+                          {!showTotpEnrollBox ? (
+                            <div className="settings-fido2-totp-prompt">
+                              <div>
+                                <strong>App Autenticadora TOTP (respaldo QR)</strong>
+                                <span>
+                                  También puedes vincular Google / Microsoft Authenticator como
+                                  segundo método disponible al iniciar sesión.
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                className="button button-secondary button-sm"
+                                onClick={() => void handleOpenSettingsTotpEnroll(false)}
+                              >
+                                <QrCode size={14} />
+                                <span>Vincular App TOTP (QR)</span>
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="settings-fido2-totp-enroll">
+                              <div className="settings-fido2-totp-qr">
+                                {isLoadingSettingsTotp || !settingsTotpSetup?.qrDataUrl ? (
+                                  <div className="install-qr-loading">
+                                    <Loader2 size={20} className="spin" />
+                                    <span>Generando QR...</span>
+                                  </div>
+                                ) : (
+                                  <img
+                                    src={settingsTotpSetup.qrDataUrl}
+                                    alt="Código QR TOTP"
+                                    width={148}
+                                    height={148}
+                                  />
+                                )}
+                              </div>
+                              <div className="settings-fido2-totp-controls">
+                                <strong>Escanea el código QR e ingresa el código de 6 dígitos</strong>
+                                {settingsTotpSetup?.manualSecret && (
+                                  <div className="install-secret-row">
+                                    <code>{settingsTotpSetup.manualSecret}</code>
+                                    <button
+                                      type="button"
+                                      className="button button-secondary button-sm"
+                                      onClick={() => void handleOpenSettingsTotpEnroll(true)}
+                                      disabled={isLoadingSettingsTotp || isVerifyingSettingsTotp}
+                                    >
+                                      <RefreshCw size={12} />
+                                    </button>
+                                  </div>
+                                )}
+                                <div className="settings-fido2-totp-verify-row">
+                                  <input
+                                    type="text"
+                                    inputMode="numeric"
+                                    maxLength={6}
+                                    placeholder="000000"
+                                    value={settingsTotpCode}
+                                    onChange={(e) =>
+                                      setSettingsTotpCode(
+                                        e.target.value.replace(/\D/g, '').slice(0, 6)
+                                      )
+                                    }
+                                    className="install-totp-input"
+                                  />
+                                  <button
+                                    type="button"
+                                    className="button button-primary button-sm"
+                                    disabled={
+                                      isVerifyingSettingsTotp || settingsTotpCode.length !== 6
+                                    }
+                                    onClick={() => void handleVerifySettingsTotp()}
+                                  >
+                                    {isVerifyingSettingsTotp ? 'Verificando...' : 'Activar TOTP'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="button button-ghost button-sm"
+                                    onClick={() => {
+                                      setShowTotpEnrollBox(false)
+                                      setSettingsTotpCode('')
+                                    }}
+                                  >
+                                    Cancelar
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div className="settings-section-card">
@@ -5989,6 +8140,9 @@ export function SettingsSection({
 
           {/* 8. NOTIFICACIONES */}
           {activeSetting === 'Notificaciones' && (
+            (isHydratingWorkspace || isLoadingNotificationStatus) ? (
+              <SettingsSectionSkeleton variant="Notificaciones" />
+            ) : (
             <div className="settings-form-container">
               <div className="settings-panel-heading">
                 <div>
@@ -6132,7 +8286,9 @@ export function SettingsSection({
                           : 'Pendiente: define RESEND_API_KEY y RESEND_FROM_EMAIL en .env para enviar correos reales.'}
                       </p>
                     </div>
-                    <span className={`badge ${notifProviderStatus.email.configured ? 'badge-success' : 'badge-warning'}`}>
+                    <span
+                      className={`notif-provider-status ${notifProviderStatus.email.configured ? 'is-success' : 'is-warning'}`}
+                    >
                       {notifProviderStatus.email.configured ? 'Configurado' : 'Pendiente .env'}
                     </span>
                   </div>
@@ -6143,15 +8299,19 @@ export function SettingsSection({
                         Dispositivos activos en esta organización: <strong>{notifProviderStatus.webPush.activeSubscriptionsCount}</strong> · Origen VAPID: {notifProviderStatus.webPush.vapidSource === 'env' ? 'Variables .env' : 'Llave efímera dev'}
                       </p>
                     </div>
-                    <span className="badge badge-success">Activo</span>
+                    <span className="notif-provider-status is-success">Activo</span>
                   </div>
                 </div>
               )}
             </div>
+            )
           )}
 
           {/* 8B. UMBRALES DE STOCK CRÍTICO POR CATEGORÍA */}
           {activeSetting === 'Umbrales de stock' && (
+            isHydratingWorkspace ? (
+              <SettingsSectionSkeleton variant="Umbrales de stock" headerActionWidth="290px" />
+            ) : (
             <div className="settings-form-container">
               <div className="settings-panel-heading">
                 <div>
@@ -6755,10 +8915,18 @@ export function SettingsSection({
                 </div>
               )}
             </div>
+            )
           )}
 
           {/* 9. INTEGRACIONES & DEMÁS */}
           {(activeSetting === 'Integraciones' || activeSetting === 'Auditoría' || activeSetting === 'Plan y facturación') && (
+            activeSetting === 'Integraciones' && isLoadingRolesAndIntegrations ? (
+              <SettingsSectionSkeleton variant="Integraciones" headerActionWidth="290px" />
+            ) : activeSetting === 'Auditoría' && isHydratingWorkspace ? (
+              <SettingsSectionSkeleton variant="Auditoría" />
+            ) : activeSetting === 'Plan y facturación' && isHydratingWorkspace ? (
+              <SettingsSectionSkeleton variant="Plan y facturación" headerActionWidth="210px" />
+            ) : (
             <div className="settings-form-container">
               <div className="settings-panel-heading">
                 <div>
@@ -9037,6 +11205,7 @@ export function SettingsSection({
                 </div>
               )}
             </div>
+            )
           )}
         </div>
       </div>
@@ -9073,7 +11242,7 @@ export function SettingsSection({
               </button>
             </div>
 
-            <form onSubmit={handleInviteUserSubmit}>
+            <form onSubmit={(e) => void handleInviteUserSubmit(e)}>
               <div className="form-field">
                 <label htmlFor="invite-name-input">{t('settings.modal.invite.nameLabel')}</label>
                 <input
@@ -9083,6 +11252,7 @@ export function SettingsSection({
                   value={inviteName}
                   onChange={(e) => setInviteName(e.target.value)}
                   required
+                  disabled={isSubmittingInvite}
                 />
               </div>
 
@@ -9095,8 +11265,40 @@ export function SettingsSection({
                   value={inviteEmail}
                   onChange={(e) => setInviteEmail(e.target.value)}
                   required
+                  disabled={isSubmittingInvite}
                 />
               </div>
+
+              {isApiAuthenticated() && (
+                <div className="form-field">
+                  <label htmlFor="invite-temp-password-input">
+                    Contraseña temporal inicial (mín. 8 caracteres)
+                  </label>
+                  <div className="settings-password-input-wrap">
+                    <input
+                      id="invite-temp-password-input"
+                      type={showInviteTempPassword ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      placeholder="Ej. AccesoTemporal2026!"
+                      value={inviteTempPassword}
+                      onChange={(e) => setInviteTempPassword(e.target.value)}
+                      required
+                      minLength={8}
+                      disabled={isSubmittingInvite}
+                    />
+                    <button
+                      type="button"
+                      className="button button-ghost button-sm"
+                      onClick={() => setShowInviteTempPassword((prev) => !prev)}
+                      aria-label={
+                        showInviteTempPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'
+                      }
+                    >
+                      {showInviteTempPassword ? <EyeOff size={14} /> : <Eye size={14} />}
+                    </button>
+                  </div>
+                </div>
+              )}
 
               <div className="form-field">
                 <label>{t('settings.modal.invite.roleLabel')} ({inviteRoles.length})</label>
@@ -9129,6 +11331,7 @@ export function SettingsSection({
                                 : [...prev, r.id]
                             )
                           }
+                          disabled={isSubmittingInvite}
                         />
                         <span>{labelText}</span>
                         {isDefault && (
@@ -9145,11 +11348,116 @@ export function SettingsSection({
                   type="button"
                   className="button button-secondary"
                   onClick={() => setShowInviteModal(false)}
+                  disabled={isSubmittingInvite}
                 >
                   {t('common.cancel')}
                 </button>
-                <button type="submit" className="button button-primary">
-                  <UserCheck size={14} /> {t('settings.modal.invite.submitBtn')}
+                <button
+                  type="submit"
+                  className="button button-primary"
+                  disabled={isSubmittingInvite}
+                >
+                  <UserCheck size={14} />{' '}
+                  {isSubmittingInvite
+                    ? 'Creando acceso...'
+                    : t('settings.modal.invite.submitBtn')}
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
+      )}
+
+      {/* MODAL: RESTABLECER 2FA DE USUARIO */}
+      {reset2faTargetUser && (
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget && !isResettingUser2fa) {
+              setReset2faTargetUser(null)
+              setReset2faAdminPassword('')
+            }
+          }}
+        >
+          <section
+            className="create-modal"
+            style={{ maxWidth: '460px' }}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="reset-2fa-modal-title"
+          >
+            <div className="create-modal-heading">
+              <div>
+                <div className="panel-kicker">SEGURIDAD DE CUENTA</div>
+                <h2 id="reset-2fa-modal-title">Restablecer 2FA de colaborador</h2>
+                <p>
+                  Se revocarán la app TOTP, llaves FIDO2, códigos de respaldo y sesiones activas de{' '}
+                  <strong>{reset2faTargetUser.name}</strong> ({reset2faTargetUser.email}). En su
+                  próximo inicio de sesión deberá configurar un nuevo 2FA obligatorio.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="modal-close-btn"
+                onClick={() => {
+                  if (isResettingUser2fa) return
+                  setReset2faTargetUser(null)
+                  setReset2faAdminPassword('')
+                }}
+                aria-label={t('settings.modal.closeAria')}
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <form onSubmit={(e) => void handleConfirmResetUser2fa(e)}>
+              <div className="form-field">
+                <label htmlFor="reset-2fa-admin-password">
+                  Tu contraseña de Administrador para autorizar
+                </label>
+                <div className="settings-password-input-wrap">
+                  <input
+                    id="reset-2fa-admin-password"
+                    type={showReset2faPassword ? 'text' : 'password'}
+                    autoComplete="current-password"
+                    placeholder="Ingresa tu contraseña actual"
+                    value={reset2faAdminPassword}
+                    onChange={(e) => setReset2faAdminPassword(e.target.value)}
+                    required
+                    disabled={isResettingUser2fa}
+                    autoFocus
+                  />
+                  <button
+                    type="button"
+                    className="button button-ghost button-sm"
+                    onClick={() => setShowReset2faPassword((prev) => !prev)}
+                    aria-label={showReset2faPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                  >
+                    {showReset2faPassword ? <EyeOff size={14} /> : <Eye size={14} />}
+                  </button>
+                </div>
+              </div>
+
+              <div className="create-modal-actions">
+                <button
+                  type="button"
+                  className="button button-secondary"
+                  onClick={() => {
+                    setReset2faTargetUser(null)
+                    setReset2faAdminPassword('')
+                  }}
+                  disabled={isResettingUser2fa}
+                >
+                  {t('common.cancel')}
+                </button>
+                <button
+                  type="submit"
+                  className="button button-primary"
+                  disabled={isResettingUser2fa || !reset2faAdminPassword.trim()}
+                >
+                  <RotateCcw size={14} />{' '}
+                  {isResettingUser2fa ? 'Restableciendo...' : 'Confirmar y restablecer 2FA'}
                 </button>
               </div>
             </form>
@@ -10589,6 +12897,243 @@ export function SettingsSection({
           </div>
         )
       })()}
+
+      {showAddCurrencyModal && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="add-currency-modal-title"
+          onClick={() => setShowAddCurrencyModal(false)}
+        >
+          <section
+            className="create-modal settings-cat-thr-modal"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="create-modal-head">
+              <div>
+                <p className="eyebrow">CONFIGURACIÓN · MONEDAS OPERATIVAS</p>
+                <h3 id="add-currency-modal-title">Agregar moneda de trabajo</h3>
+              </div>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => setShowAddCurrencyModal(false)}
+                aria-label="Cerrar"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateCustomCurrency} className="create-modal-form">
+              <div className="form-grid-2">
+                <div className="form-field">
+                  <label htmlFor="custom-currency-code">Código ISO-4217 (3 letras) *</label>
+                  <input
+                    id="custom-currency-code"
+                    type="text"
+                    maxLength={3}
+                    value={newCurrencyCode}
+                    onChange={(e) =>
+                      setNewCurrencyCode(e.target.value.toUpperCase().replace(/[^A-Z]/g, ''))
+                    }
+                    placeholder="Ej. GBP, CAD, PEN, DOP"
+                    required
+                  />
+                  <small>Estándar internacional de 3 letras en mayúsculas.</small>
+                </div>
+
+                <div className="form-field">
+                  <label htmlFor="custom-currency-symbol">Símbolo *</label>
+                  <input
+                    id="custom-currency-symbol"
+                    type="text"
+                    maxLength={8}
+                    value={newCurrencySymbol}
+                    onChange={(e) => setNewCurrencySymbol(e.target.value)}
+                    placeholder="Ej. £, CA$, S/, RD$"
+                    required
+                  />
+                </div>
+              </div>
+
+              <div className="form-field">
+                <label htmlFor="custom-currency-name">Nombre de la moneda *</label>
+                <input
+                  id="custom-currency-name"
+                  type="text"
+                  maxLength={80}
+                  value={newCurrencyName}
+                  onChange={(e) => setNewCurrencyName(e.target.value)}
+                  placeholder="Ej. Libra esterlina / Sol peruano / Peso dominicano"
+                  required
+                />
+              </div>
+
+              <div className="form-grid-2">
+                <div className="form-field">
+                  <label htmlFor="custom-currency-rate">
+                    Equivalencia (1 moneda = ? {primaryCurrencyCode}) *
+                  </label>
+                  <input
+                    id="custom-currency-rate"
+                    type="number"
+                    step="0.0001"
+                    min="0.0001"
+                    value={newCurrencyRateToBase}
+                    onChange={(e) => setNewCurrencyRateToBase(e.target.value)}
+                    required
+                  />
+                  <small>Cuántas unidades de {primaryCurrencyCode} equivalen a 1 unidad.</small>
+                </div>
+
+                <div className="form-field">
+                  <label htmlFor="custom-currency-decimals">Decimales</label>
+                  <select
+                    id="custom-currency-decimals"
+                    value={newCurrencyDecimals}
+                    onChange={(e) => setNewCurrencyDecimals(Number(e.target.value) as 0 | 2 | 4)}
+                  >
+                    <option value={2}>2 decimales (0.00)</option>
+                    <option value={0}>0 decimales (entero)</option>
+                    <option value={4}>4 decimales (0.0000)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="form-field">
+                <label htmlFor="custom-currency-notes">Notas operativas (opcional)</label>
+                <input
+                  id="custom-currency-notes"
+                  type="text"
+                  maxLength={240}
+                  value={newCurrencyNotes}
+                  onChange={(e) => setNewCurrencyNotes(e.target.value)}
+                  placeholder="Ej. Operaciones de importación UK / clientes Norteamérica"
+                />
+              </div>
+
+              <div className="create-modal-actions">
+                <button
+                  type="button"
+                  className="button button-ghost"
+                  onClick={() => setShowAddCurrencyModal(false)}
+                >
+                  Cancelar
+                </button>
+                <button type="submit" className="button button-primary">
+                  <Plus size={14} /> Agregar moneda
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
+      )}
+
+      {pendingCurrencyLeaveTarget && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="currency-leave-confirm-title"
+          onClick={() => {
+            if (!isSavingCurrencies) setPendingCurrencyLeaveTarget(null)
+          }}
+        >
+          <section
+            className="create-modal settings-cat-thr-modal"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="create-modal-head">
+              <div>
+                <p className="eyebrow">CONFIGURACIÓN · MONEDAS OPERATIVAS</p>
+                <h3 id="currency-leave-confirm-title">¿Confirmar cambios en monedas antes de salir?</h3>
+              </div>
+              <button
+                type="button"
+                className="icon-btn"
+                disabled={isSavingCurrencies}
+                onClick={() => setPendingCurrencyLeaveTarget(null)}
+                aria-label="Cerrar"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className="settings-currency-leave-body">
+              <div className="settings-currency-save-alert-copy">
+                <span className="settings-currency-save-alert-icon" aria-hidden="true">
+                  <AlertTriangle size={16} />
+                </span>
+                <div>
+                  <strong>Tienes modificaciones pendientes por guardar</strong>
+                  <p>
+                    Si cambias de sección sin confirmar, se perderán los ajustes realizados en{' '}
+                    {currenciesKpis.totalActiveCount} monedas habilitadas (
+                    {currenciesDraft.currencies
+                      .filter((c) => c.enabled)
+                      .map((c) => c.code)
+                      .join(', ')}
+                    ).
+                  </p>
+                </div>
+              </div>
+            </div>
+            <div className="create-modal-actions settings-currency-leave-actions">
+              <button
+                type="button"
+                className="button button-ghost"
+                disabled={isSavingCurrencies}
+                onClick={() => {
+                  const target = pendingCurrencyLeaveTarget
+                  handleDiscardCurrencyChanges()
+                  onSelectSetting(target)
+                }}
+              >
+                Descartar y salir
+              </button>
+              <div className="settings-currency-save-alert-actions">
+                <button
+                  type="button"
+                  className="button button-secondary"
+                  disabled={isSavingCurrencies}
+                  onClick={() => setPendingCurrencyLeaveTarget(null)}
+                >
+                  Seguir editando
+                </button>
+                <button
+                  type="button"
+                  className="button button-primary"
+                  disabled={isSavingCurrencies}
+                  onClick={async () => {
+                    const target = pendingCurrencyLeaveTarget
+                    const ok = await handleSaveCurrencies()
+                    if (ok) {
+                      setPendingCurrencyLeaveTarget(null)
+                      onSelectSetting(target)
+                    }
+                  }}
+                >
+                  {isSavingCurrencies ? (
+                    <Loader2 size={14} className="spin" />
+                  ) : (
+                    <Check size={14} />
+                  )}{' '}
+                  {isSavingCurrencies ? 'Guardando...' : 'Confirmar y guardar'}
+                </button>
+              </div>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {showBuildingLoaderPreview && (
+        <CompanyBuildingLoader
+          companyName={general.workspaceName || org.tradeName || org.legalName}
+          reportingCurrency={general.reportingCurrency}
+          isPreview
+          onClosePreview={() => setShowBuildingLoaderPreview(false)}
+        />
+      )}
     </section>
   )
 }

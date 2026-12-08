@@ -66,7 +66,8 @@ export interface DatabaseConnectionStatus {
 
 function cleanEnvValue(value: string | undefined): string {
   const trimmed = value?.trim() || ''
-  return trimmed === 'a' ? '' : trimmed
+  if (trimmed.length === 1 && !/^\d$/.test(trimmed)) return ''
+  return trimmed
 }
 
 function hasOnlyContainerPlaceholders(sourceEnv: Record<string, string | undefined>): boolean {

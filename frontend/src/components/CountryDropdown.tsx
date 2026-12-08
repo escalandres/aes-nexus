@@ -160,9 +160,18 @@ export default function CountryDropdown({
     return () => document.removeEventListener('mousedown', handleClickOutside)
   }, [])
 
+  useEffect(() => {
+    if (disabled && isOpen) {
+      setIsOpen(false)
+      setSearchTerm('')
+      setHighlightedIndex(-1)
+    }
+  }, [disabled, isOpen])
+
   // Navegación con teclado
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (disabled) return
       if (!isOpen) {
         const activeElement = document.activeElement
         const isInput =

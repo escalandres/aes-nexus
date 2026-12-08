@@ -7,6 +7,7 @@ import {
   normalizeExternalPayload,
   parsePaginationQuery,
 } from '../validators/common.validator.ts'
+import { resolveWebAuthnContext } from '../utils/webauthn.ts'
 
 const SECTION_ACCESS_ENUM = z.enum(['none', 'view', 'create', 'edit', 'full'])
 
@@ -23,6 +24,10 @@ const updateUserSchema = z.object({
   password: z.string().min(8).max(128).optional(),
   roles: z.array(z.string().trim().min(1).max(80)).min(1).optional(),
   status: z.enum(['active', 'suspended']).optional(),
+})
+
+const resetUserTwoFactorSchema = z.object({
+  adminPassword: z.string().min(1).max(128),
 })
 
 const defaultNewUserRoleSchema = z.object({
@@ -142,11 +147,60 @@ const addTicketNoteSchema = z.object({
   message: z.string().trim().min(2).max(2000),
 })
 
+const operatingCurrencyItemSchema = z.object({
+  code: z
+    .string()
+    .trim()
+    .toUpperCase()
+    .regex(/^[A-Z]{3}$/, 'El código de moneda debe seguir el formato ISO-4217 de 3 letras (ej. USD, EUR, GBP).'),
+  name: z.string().trim().min(2).max(80),
+  symbol: z.string().trim().min(1).max(8),
+  rateToMxn: z.number().finite().positive().max(1_000_000),
+  decimals: z.union([z.literal(0), z.literal(2), z.literal(4)]).default(2),
+  enabled: z.boolean(),
+  isCustom: z.boolean().optional(),
+  notes: z.string().trim().max(240).optional(),
+})
+
+const updateOperatingCurrenciesSchema = z.object({
+  allowMultiCurrency: z.boolean().optional(),
+  autoConvertReports: z.boolean().optional(),
+  currencies: z.array(operatingCurrencyItemSchema).min(1).max(120),
+})
+
+const executeAccountRefreshSchema = z
+  .object({
+    password: z.string().min(1).max(128),
+    confirmPhrase: z.string().trim().min(1).max(40),
+    totpCode: z.string().trim().max(24).optional(),
+    fido2Credential: z.record(z.string(), z.unknown()).optional(),
+  })
+  .refine(
+    (d) => {
+      const code = d.totpCode?.trim() || ''
+      if (code.length > 0 && code.length < 6) return false
+      return Boolean(code.length >= 6 || d.fido2Credential)
+    },
+    {
+      message:
+        'Debes proporcionar un código TOTP válido (mínimo 6 caracteres) y/o completar la verificación FIDO2.',
+    }
+  )
+
 export class ConfiguracionController {
   private readonly service = new ConfiguracionService()
 
   getSummary = async (req: Request, res: Response): Promise<void> => {
     res.json(await this.service.getAllSettings(req.tenantContext!))
+  }
+
+  getOperatingCurrencies = async (req: Request, res: Response): Promise<void> => {
+    res.json(await this.service.getOperatingCurrencies(req.tenantContext!))
+  }
+
+  updateOperatingCurrencies = async (req: Request, res: Response): Promise<void> => {
+    const body = updateOperatingCurrenciesSchema.parse(req.body)
+    res.json(await this.service.updateOperatingCurrencies(req.tenantContext!, body))
   }
 
   getSectionHandler =
@@ -201,6 +255,17 @@ export class ConfiguracionController {
   updateUser = async (req: Request, res: Response): Promise<void> => {
     const body = updateUserSchema.parse(req.body)
     res.json(await this.service.updateUser(req.tenantContext!, String(req.params.id), body))
+  }
+
+  resetUserTwoFactor = async (req: Request, res: Response): Promise<void> => {
+    const body = resetUserTwoFactorSchema.parse(req.body)
+    res.json(
+      await this.service.resetUserTwoFactor(
+        req.tenantContext!,
+        String(req.params.id),
+        body.adminPassword
+      )
+    )
   }
 
   updateDefaultNewUserRole = async (req: Request, res: Response): Promise<void> => {
@@ -411,5 +476,20 @@ export class ConfiguracionController {
   deleteTicket = async (req: Request, res: Response): Promise<void> => {
     await this.service.deleteTicket(req.tenantContext!, String(req.params.id))
     res.status(204).send()
+  }
+
+  // --- Account Refresh / Formateo de Cuenta ---
+  getAccountRefreshPreview = async (req: Request, res: Response): Promise<void> => {
+    res.json(await this.service.getAccountRefreshPreview(req.tenantContext!))
+  }
+
+  requestAccountRefreshFido2Options = async (req: Request, res: Response): Promise<void> => {
+    const webauthnCtx = resolveWebAuthnContext(req)
+    res.json(await this.service.requestAccountRefreshFido2Options(req.tenantContext!, webauthnCtx))
+  }
+
+  executeAccountRefresh = async (req: Request, res: Response): Promise<void> => {
+    const body = executeAccountRefreshSchema.parse(req.body)
+    res.json(await this.service.executeAccountRefresh(req.tenantContext!, body))
   }
 }

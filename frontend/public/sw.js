@@ -36,6 +36,7 @@ self.addEventListener('push', (event) => {
     self.registration.showNotification(payload.title, {
       body: payload.body,
       tag: payload.tag,
+      renotify: Boolean(payload.tag),
       requireInteraction: Boolean(payload.requireInteraction),
       vibrate: Array.isArray(payload.vibrate) ? payload.vibrate : undefined,
       data: { url: payload.url || '/' },

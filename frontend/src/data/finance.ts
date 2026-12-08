@@ -17,7 +17,7 @@ export interface InvoiceReceivable {
   paidAmount: number
   balance: number
   status: 'Pendiente' | 'Pagada' | 'Parcial' | 'Vencida'
-  currency: 'MXN' | 'USD'
+  currency: string
   paymentMethod?: string
   paymentTerms?: string
   cfdiUse?: string
@@ -40,7 +40,7 @@ export interface BillPayable {
   paidAmount: number
   balance: number
   status: 'Pendiente' | 'Pagada' | 'Parcial' | 'Vencida'
-  currency: 'MXN' | 'USD'
+  currency: string
   paymentMethod?: string
 }
 
@@ -212,7 +212,7 @@ export interface BankAccount {
   accountNumber: string
   clabe: string
   balance: number
-  currency: 'MXN' | 'USD'
+  currency: string
   type: 'Cheques / Operativa' | 'Concentradora' | 'Caja chica'
   bankPackValues?: Record<string, Record<string, string>>
 }

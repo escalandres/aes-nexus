@@ -87,6 +87,7 @@ const SECTION_CAPABILITY_REQUIREMENTS: Record<string, Record<string, RoleCapabil
     General: ['sysConfig'],
     Organización: ['sysConfig'],
     'Idioma y región': [],
+    Monedas: ['sysConfig', 'balanceReports'],
     Usuarios: ['manageUsers', 'sysConfig'],
     'Roles y permisos': ['manageUsers', 'sysConfig'],
     Seguridad: ['sysConfig'],

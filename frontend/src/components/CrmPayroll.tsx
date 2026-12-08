@@ -2,6 +2,7 @@ import { useState, useMemo, type FormEvent } from 'react'
 import {
   BadgeCheck,
   Banknote,
+  Building2,
   Calculator,
   CalendarDays,
   CheckCircle2,
@@ -19,12 +20,14 @@ import {
   Wallet,
   X,
 } from 'lucide-react'
+import type { SubsidiaryRecord } from './AdministrationSection'
 import type { EmployeeRecord } from '../data/employees'
 import type { BankAccount } from '../data/finance'
 import {
   automatePayrollCalculation,
   calculateEmployeePayrollReceipt,
   calculatePeriodDays,
+  isEmployeePaidBySubsidiary,
   type PayrollFrequency,
   type PayrollRunRecord,
   type PayrollStatus,
@@ -36,6 +39,7 @@ interface CrmPayrollProps {
   employees: EmployeeRecord[]
   payrollRuns: PayrollRunRecord[]
   bankAccounts: BankAccount[]
+  subsidiaries?: SubsidiaryRecord[]
   onAddPayrollRun: (run: PayrollRunRecord) => void
   onUpdatePayrollRun: (run: PayrollRunRecord) => void
   onDeletePayrollRun?: (runId: string) => void
@@ -62,6 +66,7 @@ export function CrmPayroll({
   employees,
   payrollRuns,
   bankAccounts,
+  subsidiaries = [],
   onAddPayrollRun,
   onUpdatePayrollRun,
   onDeletePayrollRun,
@@ -70,19 +75,13 @@ export function CrmPayroll({
 }: CrmPayrollProps) {
   const toast = useToast()
   const { countryProfile } = useI18n()
-  const payrollTaxLabel =
-    countryProfile.code === 'MX'
-      ? 'ISR / IMSS'
-      : countryProfile.code === 'ES'
-      ? 'IRPF / Seg. Social'
-      : countryProfile.code === 'VE'
-      ? 'ISLR / IVSS'
-      : 'Retenciones / Seg. Soc.'
+  const payrollTaxLabel = countryProfile.hr.payrollTaxSummaryLabel
 
   // Filters
   const [searchQuery, setSearchQuery] = useState('')
   const [frequencyFilter, setFrequencyFilter] = useState<'Todas' | PayrollFrequency>('Todas')
   const [statusFilter, setStatusFilter] = useState<'Todos' | PayrollStatus>('Todos')
+  const [subsidiaryFilter, setSubsidiaryFilter] = useState<string>('Todas')
 
   // Modals
   const [isNewModalOpen, setIsNewModalOpen] = useState(false)
@@ -96,6 +95,7 @@ export function CrmPayroll({
   const [startDate, setStartDate] = useState('2026-11-16')
   const [endDate, setEndDate] = useState('2026-11-30')
   const [paymentDate, setPaymentDate] = useState('2026-11-30')
+  const [selectedSubsidiaryId, setSelectedSubsidiaryId] = useState<string>('all')
   const [bankAccountId, setBankAccountId] = useState<string>(
     () => bankAccounts[0]?.id || ''
   )
@@ -109,6 +109,34 @@ export function CrmPayroll({
     () => employees.filter((e) => e.status === 'Activo'),
     [employees]
   )
+
+  const activeSubsidiaries = useMemo(
+    () => subsidiaries.filter((s) => s.active),
+    [subsidiaries]
+  )
+
+  const subsidiaryById = useMemo(
+    () => new Map(subsidiaries.map((s) => [s.id, s])),
+    [subsidiaries]
+  )
+
+  const employeeById = useMemo(
+    () => new Map(employees.map((e) => [e.id, e])),
+    [employees]
+  )
+
+  const getDefaultPayrollSubsidiaryId = (): string => {
+    const holding = subsidiaries.find((s) => s.active && s.isHolding)
+    return holding?.id || activeSubsidiaries[0]?.id || 'all'
+  }
+
+  const getRunSubsidiaryLabel = (run: PayrollRunRecord): string => {
+    if (run.subsidiaryId) {
+      const sub = subsidiaryById.get(run.subsidiaryId)
+      if (sub) return `${sub.code} · ${sub.name}`
+    }
+    return run.subsidiaryName || 'Consolidada (Multi-subsidiaria)'
+  }
 
   // KPI metrics
   const totalPaidAmount = useMemo(
@@ -134,39 +162,53 @@ export function CrmPayroll({
     return payrollRuns.filter((run) => {
       const matchFreq = frequencyFilter === 'Todas' || run.frequency === frequencyFilter
       const matchStatus = statusFilter === 'Todos' || run.status === statusFilter
+      const matchSub =
+        subsidiaryFilter === 'Todas' ||
+        run.subsidiaryId === subsidiaryFilter ||
+        run.receipts.some(
+          (rec) =>
+            (rec.primarySubsidiaryId || employeeById.get(rec.employeeId)?.subsidiaryId) ===
+            subsidiaryFilter
+        )
+      const runSubLabel = getRunSubsidiaryLabel(run).toLowerCase()
       const matchQuery =
         !q ||
         run.folio.toLowerCase().includes(q) ||
         run.periodLabel.toLowerCase().includes(q) ||
         run.paymentMethod.toLowerCase().includes(q) ||
+        runSubLabel.includes(q) ||
         run.receipts.some((rec) => rec.employeeName.toLowerCase().includes(q))
-      return matchFreq && matchStatus && matchQuery
+      return matchFreq && matchStatus && matchSub && matchQuery
     })
-  }, [payrollRuns, searchQuery, frequencyFilter, statusFilter])
+  }, [payrollRuns, searchQuery, frequencyFilter, statusFilter, subsidiaryFilter, employeeById, subsidiaryById])
 
   const buildDraftRowsForFrequency = (
     freq: PayrollFrequency,
     forceAll: boolean,
     periodStart: string = startDate,
-    periodEnd: string = endDate
+    periodEnd: string = endDate,
+    targetSubId: string = selectedSubsidiaryId
   ) => {
     const periodDays = calculatePeriodDays(periodStart, periodEnd, freq)
-    return activeEmployees.map((emp) => ({
-      included:
-        forceAll || freq === 'Extraordinaria'
-          ? true
-          : emp.paymentFrequency === freq,
-      employee: emp,
-      daysWorked: periodDays,
-      bonuses: 0,
-      otherDeductions: 0,
-    }))
+    return activeEmployees
+      .filter((emp) => isEmployeePaidBySubsidiary(emp, targetSubId))
+      .map((emp) => ({
+        included:
+          forceAll || freq === 'Extraordinaria'
+            ? true
+            : emp.paymentFrequency === freq,
+        employee: emp,
+        daysWorked: periodDays,
+        bonuses: 0,
+        otherDeductions: 0,
+      }))
   }
 
   const openNewPayrollModal = () => {
     const defaultFreq: PayrollFrequency = 'Quincenal'
     const defaultStart = '2026-11-16'
     const defaultEnd = '2026-11-30'
+    const defaultSubId = getDefaultPayrollSubsidiaryId()
     setEditingRunId(null)
     setConfirmingDeleteRun(false)
     setFrequency(defaultFreq)
@@ -174,16 +216,18 @@ export function CrmPayroll({
     setStartDate(defaultStart)
     setEndDate(defaultEnd)
     setPaymentDate(defaultEnd)
+    setSelectedSubsidiaryId(defaultSubId)
     setBankAccountId(bankAccounts[0]?.id || '')
     setInitialStatus('Pagada')
     setNotes('')
     setIncludeAllActive(false)
     setApplyAutomaticTaxes(true)
-    setDraftRows(buildDraftRowsForFrequency(defaultFreq, false, defaultStart, defaultEnd))
+    setDraftRows(buildDraftRowsForFrequency(defaultFreq, false, defaultStart, defaultEnd, defaultSubId))
     setIsNewModalOpen(true)
   }
 
   const openEditPayrollModal = (run: PayrollRunRecord) => {
+    const runSubId = run.subsidiaryId || 'all'
     setEditingRunId(run.id)
     setConfirmingDeleteRun(false)
     setFrequency(run.frequency)
@@ -191,13 +235,17 @@ export function CrmPayroll({
     setStartDate(run.startDate)
     setEndDate(run.endDate)
     setPaymentDate(run.paymentDate)
+    setSelectedSubsidiaryId(runSubId)
     setBankAccountId(run.bankAccountId || bankAccounts[0]?.id || '')
     setInitialStatus(run.status)
     setNotes(run.notes || '')
     const includedIds = new Set(run.receipts.map((rec) => rec.employeeId))
     const receiptByEmpId = new Map(run.receipts.map((rec) => [rec.employeeId, rec]))
     const periodDays = calculatePeriodDays(run.startDate, run.endDate, run.frequency)
-    const rows: DraftReceiptRow[] = employees.map((emp) => {
+    const eligibleEmployees = employees.filter(
+      (emp) => isEmployeePaidBySubsidiary(emp, runSubId) || includedIds.has(emp.id)
+    )
+    const rows: DraftReceiptRow[] = eligibleEmployees.map((emp) => {
       const existingRec = receiptByEmpId.get(emp.id)
       return {
         included: includedIds.has(emp.id),
@@ -207,10 +255,17 @@ export function CrmPayroll({
         otherDeductions: existingRec?.otherDeductions ?? 0,
       }
     })
-    setIncludeAllActive(rows.every((r) => r.included))
+    setIncludeAllActive(rows.length > 0 && rows.every((r) => r.included))
     setApplyAutomaticTaxes(true)
     setDraftRows(rows)
     setIsNewModalOpen(true)
+  }
+
+  const handleSubsidiarySelectionChange = (nextSubId: string) => {
+    setSelectedSubsidiaryId(nextSubId)
+    setDraftRows(
+      buildDraftRowsForFrequency(frequency, includeAllActive, startDate, endDate, nextSubId)
+    )
   }
 
   const handleFrequencyChange = (nextFreq: PayrollFrequency) => {
@@ -237,7 +292,9 @@ export function CrmPayroll({
     setStartDate(nextStart)
     setEndDate(nextEnd)
     setPaymentDate(nextEnd)
-    setDraftRows(buildDraftRowsForFrequency(nextFreq, includeAllActive, nextStart, nextEnd))
+    setDraftRows(
+      buildDraftRowsForFrequency(nextFreq, includeAllActive, nextStart, nextEnd, selectedSubsidiaryId)
+    )
   }
 
   const handleSyncDaysFromRange = (nextStart = startDate, nextEnd = endDate) => {
@@ -276,7 +333,20 @@ export function CrmPayroll({
     )
   }
 
+  const secondaryAssignedCountInSelectedSub = useMemo(() => {
+    if (!selectedSubsidiaryId || selectedSubsidiaryId === 'all') return 0
+    return activeEmployees.filter(
+      (emp) =>
+        emp.subsidiaryId !== selectedSubsidiaryId &&
+        ((emp.additionalSubsidiaryIds || []).includes(selectedSubsidiaryId) ||
+          (emp.subsidiaryAssignments || []).some(
+            (a) => !a.isPrimary && a.subsidiaryId === selectedSubsidiaryId
+          ))
+    ).length
+  }, [activeEmployees, selectedSubsidiaryId])
+
   // Automated payroll calculation from employee profiles, days worked & deductions
+  // Strictly scoped to the employee's primary subsidiary when a subsidiary is selected
   const automatedCalculation = useMemo(() => {
     const overrides = Object.fromEntries(
       draftRows.map((row) => [
@@ -294,11 +364,12 @@ export function CrmPayroll({
       frequency,
       startDate,
       endDate,
+      subsidiaryId: selectedSubsidiaryId === 'all' ? undefined : selectedSubsidiaryId,
       includeAllActive,
       applyTaxes: applyAutomaticTaxes,
       overrides,
     })
-  }, [employees, draftRows, frequency, startDate, endDate, includeAllActive, applyAutomaticTaxes])
+  }, [employees, draftRows, frequency, startDate, endDate, selectedSubsidiaryId, includeAllActive, applyAutomaticTaxes])
 
   const computedDraftLines = automatedCalculation.receipts
   const draftTotals = {
@@ -330,6 +401,12 @@ export function CrmPayroll({
         : 'EXT'
     const folio = `NOM-2026-${prefix}${String(payrollRuns.length + 22).padStart(2, '0')}`
     const bankObj = bankAccounts.find((b) => b.id === bankAccountId)
+    const selectedSubObj =
+      selectedSubsidiaryId !== 'all' ? subsidiaryById.get(selectedSubsidiaryId) : undefined
+    const resolvedSubsidiaryId = selectedSubObj?.id
+    const resolvedSubsidiaryName = selectedSubObj
+      ? selectedSubObj.name
+      : 'Consolidada (Multi-subsidiaria)'
     const paymentMethodLabel = bankObj
       ? `${countryProfile.bank.defaultTransferMethod} · ${bankObj.bankName} ${bankObj.accountNumber}`
       : countryProfile.bank.defaultTransferMethod
@@ -346,6 +423,8 @@ export function CrmPayroll({
         paymentDate,
         status: initialStatus,
         paymentMethod: paymentMethodLabel,
+        subsidiaryId: resolvedSubsidiaryId,
+        subsidiaryName: resolvedSubsidiaryName,
         bankAccountId: bankObj?.id,
         employeesCount: computedDraftLines.length,
         totalGross: draftTotals.gross,
@@ -381,6 +460,8 @@ export function CrmPayroll({
       paymentDate,
       status: initialStatus,
       paymentMethod: paymentMethodLabel,
+      subsidiaryId: resolvedSubsidiaryId,
+      subsidiaryName: resolvedSubsidiaryName,
       bankAccountId: bankObj?.id,
       employeesCount: computedDraftLines.length,
       totalGross: draftTotals.gross,
@@ -432,6 +513,7 @@ export function CrmPayroll({
     const headers = [
       'FOLIO',
       'PERIODO',
+      'SUBSIDIARIA',
       'PERIODICIDAD',
       'INICIO',
       'FIN',
@@ -448,6 +530,7 @@ export function CrmPayroll({
       [
         esc(r.folio),
         esc(r.periodLabel),
+        esc(getRunSubsidiaryLabel(r)),
         esc(r.frequency),
         esc(r.startDate),
         esc(r.endDate),
@@ -480,6 +563,7 @@ export function CrmPayroll({
       'FOLIO NOMINA',
       'CODIGO EMPLEADO',
       'NOMBRE',
+      'SUBSIDIARIA PRINCIPAL',
       'PUESTO',
       'DEPARTAMENTO',
       'BANCO',
@@ -487,16 +571,22 @@ export function CrmPayroll({
       'DIAS',
       'SUELDO BRUTO',
       'BONOS',
-      countryProfile.code === 'MX' ? 'ISR' : countryProfile.code === 'ES' ? 'IRPF' : countryProfile.code === 'VE' ? 'ISLR' : 'IMP. RENTA',
+      countryProfile.hr.incomeTaxShortLabel,
       countryProfile.hr.socialSecurityLabel.toUpperCase(),
       'OTRAS DEDUCCIONES',
       'NETO A PAGAR',
     ]
-    const rows = run.receipts.map((rec) =>
-      [
+    const rows = run.receipts.map((rec) => {
+      const primarySub =
+        rec.primarySubsidiaryName ||
+        (rec.primarySubsidiaryId ? subsidiaryById.get(rec.primarySubsidiaryId)?.name : undefined) ||
+        employeeById.get(rec.employeeId)?.subsidiaryName ||
+        getRunSubsidiaryLabel(run)
+      return [
         esc(run.folio),
         esc(rec.employeeCode),
         esc(rec.employeeName),
+        esc(primarySub),
         esc(rec.roleTitle),
         esc(rec.departmentName),
         esc(rec.bankName || '—'),
@@ -509,7 +599,7 @@ export function CrmPayroll({
         esc(rec.otherDeductions.toFixed(2)),
         esc(rec.netPay.toFixed(2)),
       ].join(',')
-    )
+    })
     const csv = '\uFEFF' + [headers.map(esc).join(','), ...rows].join('\r\n')
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
     const url = URL.createObjectURL(blob)
@@ -604,9 +694,23 @@ export function CrmPayroll({
             aria-label="Buscar periodos de nómina"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Buscar por folio, periodo, empleado o cuenta bancaria..."
+            placeholder="Buscar por folio, periodo, subsidiaria, empleado o cuenta bancaria..."
           />
         </label>
+        {subsidiaries.length > 0 && (
+          <select
+            aria-label="Filtrar por subsidiaria"
+            value={subsidiaryFilter}
+            onChange={(e) => setSubsidiaryFilter(e.target.value)}
+          >
+            <option value="Todas">Todas las subsidiarias</option>
+            {subsidiaries.map((sub) => (
+              <option key={sub.id} value={sub.id}>
+                {sub.code} · {sub.name}
+              </option>
+            ))}
+          </select>
+        )}
         <select
           aria-label="Filtrar por periodicidad"
           value={frequencyFilter}
@@ -634,7 +738,7 @@ export function CrmPayroll({
         <span>
           <strong>{filteredRuns.length}</strong> de {payrollRuns.length} periodos de nómina visibles
         </span>
-        <span>Cálculo integrado con plantilla de Empleados y cuentas de Finanzas</span>
+        <span>Ligada estrictamente a la subsidiaria principal de cada empleado · Cuentas en Finanzas</span>
       </div>
 
       {/* Main Payroll Runs Table */}
@@ -643,7 +747,7 @@ export function CrmPayroll({
           <thead>
             <tr>
               <th>FOLIO / TIPO</th>
-              <th>PERIODO DE NÓMINA</th>
+              <th>PERIODO Y SUBSIDIARIA</th>
               <th>FECHA Y DISPERSIÓN</th>
               <th style={{ textAlign: 'center' }}>EMPLEADOS</th>
               <th style={{ textAlign: 'right' }}>PERCEPCIONES / DED.</th>
@@ -667,6 +771,9 @@ export function CrmPayroll({
                     <small>
                       <CalendarDays size={10} /> {run.startDate} al {run.endDate}
                     </small>
+                    <span className="payroll-sub-pill">
+                      <Building2 size={10} /> {getRunSubsidiaryLabel(run)}
+                    </span>
                   </div>
                 </td>
                 <td>
@@ -788,6 +895,22 @@ export function CrmPayroll({
             <form onSubmit={handleSubmitNewPayroll}>
               <div className="form-grid-3">
                 <label className="form-field">
+                  <span>Subsidiaria pagadora *</span>
+                  <select
+                    aria-label="Subsidiaria pagadora de nómina"
+                    value={selectedSubsidiaryId}
+                    onChange={(e) => handleSubsidiarySelectionChange(e.target.value)}
+                  >
+                    <option value="all">Consolidada (Cada empleado en su principal)</option>
+                    {activeSubsidiaries.map((sub) => (
+                      <option key={sub.id} value={sub.id}>
+                        {sub.code} · {sub.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="form-field">
                   <span>Periodicidad *</span>
                   <select
                     value={frequency}
@@ -800,7 +923,7 @@ export function CrmPayroll({
                   </select>
                 </label>
 
-                <label className="form-field" style={{ gridColumn: 'span 2' }}>
+                <label className="form-field">
                   <span>Nombre del periodo de nómina *</span>
                   <input
                     required
@@ -925,6 +1048,18 @@ export function CrmPayroll({
                   </div>
                 </div>
 
+                {selectedSubsidiaryId !== 'all' && (
+                  <div className="payroll-rule-banner">
+                    <Building2 size={13} />
+                    <span>
+                      Nómina vinculada estrictamente a la <strong>subsidiaria principal</strong> del empleado ({subsidiaryById.get(selectedSubsidiaryId)?.code || 'Subsidiaria'}).
+                      {secondaryAssignedCountInSelectedSub > 0
+                        ? ` ${secondaryAssignedCountInSelectedSub} colaborador(es) en comisión/asignación secundaria aquí cobran en su oficina principal.`
+                        : ''}
+                    </span>
+                  </div>
+                )}
+
                 <div className="payroll-draft-table-wrap">
                   <table className="po-builder-table">
                     <thead>
@@ -940,6 +1075,13 @@ export function CrmPayroll({
                       </tr>
                     </thead>
                     <tbody>
+                      {draftRows.length === 0 && (
+                        <tr>
+                          <td colSpan={8} style={{ textAlign: 'center', padding: '14px 10px', color: '#7b8a81' }}>
+                            Sin colaboradores activos cuya subsidiaria principal sea la seleccionada.
+                          </td>
+                        </tr>
+                      )}
                       {draftRows.map((row) => {
                         const calc = calculateEmployeePayrollReceipt(row.employee, {
                           frequency,
@@ -949,6 +1091,15 @@ export function CrmPayroll({
                           applyTaxes: applyAutomaticTaxes,
                         })
                         const dailySalary = Math.round(row.employee.baseSalaryMonthly / 30)
+                        const secondaryCount = (row.employee.additionalSubsidiaryIds || []).filter(
+                          (id) => id && id !== row.employee.subsidiaryId
+                        ).length
+                        const primarySub = row.employee.subsidiaryId
+                          ? subsidiaryById.get(row.employee.subsidiaryId)
+                          : undefined
+                        const primaryLabel = primarySub
+                          ? `${primarySub.code} · ${primarySub.name}`
+                          : row.employee.subsidiaryName || 'Sin subsidiaria asignada'
                         return (
                           <tr
                             key={row.employee.id}
@@ -968,8 +1119,12 @@ export function CrmPayroll({
                             <td>
                               <div>
                                 <strong>{row.employee.fullName}</strong>
-                                <div style={{ fontSize: 8, color: '#7b8a81' }}>
+                                <div className="payroll-sub-note">
                                   {row.employee.employeeCode} · Base {money(row.employee.baseSalaryMonthly)}/mes ({money(dailySalary)}/día)
+                                </div>
+                                <div className="payroll-sub-note">
+                                  Principal: <strong>{primaryLabel}</strong>
+                                  {secondaryCount > 0 ? ` · Comisión en +${secondaryCount} sub. adicional(es)` : ''}
                                 </div>
                               </div>
                             </td>
@@ -1142,7 +1297,7 @@ export function CrmPayroll({
                   </span>
                 </div>
                 <p>
-                  {detailRun.periodLabel} · Del {detailRun.startDate} al {detailRun.endDate} · Fecha pago: {detailRun.paymentDate}
+                  {detailRun.periodLabel} · {getRunSubsidiaryLabel(detailRun)} · Del {detailRun.startDate} al {detailRun.endDate} · Fecha pago: {detailRun.paymentDate}
                 </p>
               </div>
               <button
@@ -1181,7 +1336,7 @@ export function CrmPayroll({
               <table className="data-table ops-data-table">
                 <thead>
                   <tr>
-                    <th>COLABORADOR</th>
+                    <th>COLABORADOR / PRINCIPAL</th>
                     <th>BANCO / {countryProfile.bank.routingShortLabel.toUpperCase()}</th>
                     <th style={{ textAlign: 'center' }}>DÍAS</th>
                     <th style={{ textAlign: 'right' }}>SUELDO BASE</th>
@@ -1192,13 +1347,27 @@ export function CrmPayroll({
                   </tr>
                 </thead>
                 <tbody>
-                  {detailRun.receipts.map((rec) => (
+                  {detailRun.receipts.map((rec) => {
+                    const recSub =
+                      (rec.primarySubsidiaryId ? subsidiaryById.get(rec.primarySubsidiaryId) : undefined) ||
+                      (employeeById.get(rec.employeeId)?.subsidiaryId
+                        ? subsidiaryById.get(employeeById.get(rec.employeeId)!.subsidiaryId!)
+                        : undefined)
+                    const recSubLabel = recSub
+                      ? `${recSub.code} · ${recSub.name}`
+                      : rec.primarySubsidiaryName || employeeById.get(rec.employeeId)?.subsidiaryName
+                    return (
                     <tr key={rec.id}>
                       <td>
                         <div className="prod-cell">
                           <span className="sku-badge-small">{rec.employeeCode}</span>
                           <strong>{rec.employeeName}</strong>
                           <small>{rec.roleTitle}</small>
+                          {recSubLabel && (
+                            <small className="payroll-sub-pill" style={{ marginTop: 2 }}>
+                              <Building2 size={10} /> {recSubLabel}
+                            </small>
+                          )}
                         </div>
                       </td>
                       <td>
@@ -1220,7 +1389,8 @@ export function CrmPayroll({
                         <strong>{money(rec.netPay)}</strong>
                       </td>
                     </tr>
-                  ))}
+                    )
+                  })}
                 </tbody>
               </table>
             </div>

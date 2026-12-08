@@ -34,7 +34,7 @@ export interface ClientRecord {
   color: string
   rfc?: string
   entityType?: 'company' | 'individual'
-  currency?: 'MXN' | 'USD'
+  currency?: string
   paymentTerms?: string
   address?: ClientAddress
   addresses?: ClientAddress[]
@@ -51,7 +51,7 @@ export interface CreateClientDTO {
   rfc?: string
   entityType?: 'company' | 'individual'
   status?: 'Activo' | 'Prospecto' | 'Inactivo'
-  currency?: 'MXN' | 'USD'
+  currency?: string
   paymentTerms?: string
   city?: string
   state?: string
@@ -129,7 +129,10 @@ function mapBackendClientToRecord(entity: BackendClientEntity): ClientRecord {
     color,
     rfc: entity.rfc || undefined,
     entityType: entity.entityType || 'company',
-    currency: entity.currency === 'USD' ? 'USD' : 'MXN',
+    currency:
+      typeof entity.currency === 'string' && /^[A-Z]{3}$/i.test(entity.currency.trim())
+        ? entity.currency.trim().toUpperCase()
+        : 'MXN',
     paymentTerms: entity.paymentTerms || 'Contado',
     address: primaryAddress,
     addresses,
