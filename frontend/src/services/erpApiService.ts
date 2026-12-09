@@ -444,7 +444,7 @@ export async function hydrateErpWorkspaceFromApi(
     subNameById.set(s.id, s.name)
   })
   if (rawSubs && rawSubs.length > 0) {
-    out.subsidiaries = rawSubs.map((s) => {
+    const mappedSubs: SubsidiaryRecord[] = rawSubs.map((s) => {
       const id = String(s.id)
       const code = String(s.code || '')
       const name = String(s.tradeName || s.legalName || '')
@@ -461,9 +461,27 @@ export async function hydrateErpWorkspaceFromApi(
         legalRep: prev?.legalRep,
         fiscalAddress: prev?.fiscalAddress,
         isHolding: Boolean(s.isHeadquarters),
+        parentSubsidiaryId:
+          typeof s.parentSubsidiaryId === 'string' && s.parentSubsidiaryId
+            ? s.parentSubsidiaryId
+            : null,
         active: s.status !== 'Inactiva',
       }
     })
+    const matrizSub =
+      mappedSubs.find((s) => s.code.trim().toUpperCase() === 'MATRIZ') ||
+      mappedSubs.find((s) => s.isHolding) ||
+      mappedSubs[0]
+    out.subsidiaries = mappedSubs
+      .map((s) => {
+        const isHq = Boolean(matrizSub && s.id === matrizSub.id)
+        return {
+          ...s,
+          isHolding: isHq,
+          parentSubsidiaryId: isHq ? null : s.parentSubsidiaryId || matrizSub?.id || null,
+        }
+      })
+      .sort((a, b) => (a.isHolding === b.isHolding ? 0 : a.isHolding ? -1 : 1))
   }
 
   const rawDeps = val<Record<string, unknown>>(30)
@@ -3018,6 +3036,7 @@ export async function createSubsidiaryApi(sub: SubsidiaryRecord): Promise<string
       currency: sub.currency || 'MXN',
       status: sub.active ? 'Activa' : 'Inactiva',
       isHeadquarters: Boolean(sub.isHolding),
+      parentSubsidiaryId: sub.isHolding ? null : uuidOrUndefined(sub.parentSubsidiaryId) ?? null,
     }),
   })
   return unwrapEntity<{ id: string }>(res)?.id
@@ -3045,6 +3064,7 @@ export async function syncSubsidiariesDiffApi(
           currency: sub.currency,
           status: sub.active ? 'Activa' : 'Inactiva',
           isHeadquarters: Boolean(sub.isHolding),
+          parentSubsidiaryId: sub.isHolding ? null : uuidOrUndefined(sub.parentSubsidiaryId) ?? null,
         }),
       })
     }
@@ -4067,4 +4087,76 @@ export async function updateOrganizationSettingsApi(
   })
 }
 
+export interface AccountRefreshRecordTypeCount {
+  id: string
+  label: string
+  count: number
+}
 
+export interface AccountRefreshSectionItem {
+  key: string
+  label: string
+  description: string
+  totalCount: number
+  recordTypes: AccountRefreshRecordTypeCount[]
+}
+
+export interface AccountRefreshProposalStep {
+  step: number
+  title: string
+  description: string
+}
+
+export interface AccountRefreshPreview {
+  isAccountGeneralAdmin: boolean
+  generalAdminHolder: {
+    fullName: string | null
+    emailHint: string | null
+  }
+  securityRequirements: {
+    requiresPasswordConsent: boolean
+    requiresSecondFactor: boolean
+    hasTotp: boolean
+    fido2KeysCount: number
+  }
+  proposalFlow: AccountRefreshProposalStep[]
+  wipedSections: AccountRefreshSectionItem[]
+  preservedMasterSections: AccountRefreshSectionItem[]
+  totalTransactionalRecords: number
+  totalMasterRecords: number
+}
+
+export interface AccountRefreshExecuteResult {
+  ok: boolean
+  executedBy: {
+    id: string
+    fullName: string
+    email: string
+  }
+  verifiedFactors: string[]
+  wipedAt: string
+  totalDeletedRecords: number
+  deletedByTable: Record<string, number>
+  resetMasterBalances: {
+    bankAccounts: number
+    chartAccounts: number
+  }
+}
+
+export async function getAccountRefreshPreviewApi(): Promise<AccountRefreshPreview> {
+  return apiRequest<AccountRefreshPreview>('/configuracion/account-refresh/preview', {
+    method: 'GET',
+  })
+}
+
+export async function executeAccountRefreshApi(payload: {
+  password: string
+  confirmPhrase: string
+  totpCode?: string
+  fido2Credential?: Record<string, unknown>
+}): Promise<AccountRefreshExecuteResult> {
+  return apiRequest<AccountRefreshExecuteResult>('/configuracion/account-refresh/execute', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}

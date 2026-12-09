@@ -27,6 +27,7 @@ export interface AuthUser {
   fullName: string
   avatarInitials: string
   mfaEnrolled?: boolean
+  isAccountGeneralAdmin?: boolean
   externalId?: string | null
   externalSource?: string | null
   externalSyncedAt?: string | null
@@ -38,6 +39,7 @@ export interface AuthContextMe {
   name?: string
   avatarInitials?: string
   mfaEnrolled?: boolean
+  isAccountGeneralAdmin?: boolean
   activeOrganizationId: string
   organizations?: AuthOrganization[]
   activeRoleIds: string[]
@@ -52,6 +54,7 @@ export interface AuthSession {
   organizations: AuthOrganization[]
   activeOrganizationId: string
   activeRoleIds: string[]
+  isAccountGeneralAdmin?: boolean
 }
 
 export interface BootstrapStatusResponse {
@@ -459,6 +462,7 @@ async function hydrateAuthSession(raw: {
   let activeRoleIds: string[] = ['Administrador']
   let organizations = raw.organizations
   let user = raw.user
+  let isAccountGeneralAdmin = Boolean(raw.user?.isAccountGeneralAdmin)
 
   try {
     const me = await fetchCurrentAuthContext(raw.token, activeOrganizationId)
@@ -470,6 +474,10 @@ async function hydrateAuthSession(raw: {
     }
     if (typeof me.mfaEnrolled === 'boolean') {
       user = { ...user, mfaEnrolled: me.mfaEnrolled }
+    }
+    if (typeof me.isAccountGeneralAdmin === 'boolean') {
+      isAccountGeneralAdmin = me.isAccountGeneralAdmin
+      user = { ...user, isAccountGeneralAdmin: me.isAccountGeneralAdmin }
     }
   } catch {
     // Preserve baseline context from auth response if /me enrichment is unavailable
@@ -495,6 +503,7 @@ async function hydrateAuthSession(raw: {
     organizations,
     activeOrganizationId,
     activeRoleIds,
+    isAccountGeneralAdmin,
   }
   setInMemoryAuthSession(session)
   return session
@@ -1007,5 +1016,34 @@ export async function logoutFromServer(): Promise<void> {
   } finally {
     clearInMemoryAuthSession()
     finishLoader()
+  }
+}
+
+export async function signAccountRefreshFido2Challenge(
+  sessionOverride?: AuthSession | null
+): Promise<Record<string, unknown>> {
+  if (!isFido2SupportedInBrowser()) {
+    throw new Error(
+      'Este navegador o contexto no soporta FIDO2 / Passkeys. Usa tu código TOTP de 6 dígitos.'
+    )
+  }
+
+  const { options } = await fetchAuthJson<{
+    options: PublicKeyCredentialRequestOptionsJSON
+  }>(
+    '/configuracion/account-refresh/fido2-options',
+    {
+      method: 'POST',
+      body: JSON.stringify({}),
+    },
+    'No fue posible generar el desafío criptográfico FIDO2.',
+    { requireAuth: true, sessionOverride }
+  )
+
+  try {
+    const assertion = await startAuthentication({ optionsJSON: options })
+    return assertion as unknown as Record<string, unknown>
+  } catch (err) {
+    throw new Error(formatWebAuthnError(err))
   }
 }

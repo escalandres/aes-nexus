@@ -308,6 +308,7 @@ export interface SubsidiaryEntity extends TenantScopedEntity {
   currency: string
   status: 'Activa' | 'Inactiva'
   isHeadquarters: boolean
+  parentSubsidiaryId?: string | null
   linkedDepartmentIds: string[]
   linkedLocationIds: string[]
 }
@@ -3267,6 +3268,7 @@ function createInitialSeed(): DatabaseState {
         currency: 'MXN',
         status: 'Activa',
         isHeadquarters: true,
+        parentSubsidiaryId: null,
         linkedDepartmentIds: ['d1a00001-0000-4000-8000-000000000001'],
         linkedLocationIds: ['12a00001-0000-4000-8000-000000000001'],
         externalId: null,

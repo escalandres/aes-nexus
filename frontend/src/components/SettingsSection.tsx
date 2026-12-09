@@ -169,6 +169,8 @@ import {
   fetchOperatingCurrenciesApi,
   fetchRolesApi,
   fetchWorkspaceUsersApi,
+  getAccountRefreshPreviewApi,
+  executeAccountRefreshApi,
   isApiAuthenticated,
   isUuid,
   resetWorkspaceUserMfaApi,
@@ -185,6 +187,8 @@ import {
   updateOrganizationSettingsApi,
   updateWorkspaceUserStatusApi,
   uploadStorageAttachmentApi,
+  type AccountRefreshExecuteResult,
+  type AccountRefreshPreview,
   type NotificationProviderStatus,
 } from '../services/erpApiService'
 import {
@@ -200,6 +204,7 @@ import {
   isFido2SupportedInBrowser,
   regenerateRecoveryCodes,
   registerFido2Credential,
+  signAccountRefreshFido2Challenge,
   verifyInstallMfa,
   type MfaSetupPayload,
   type MfaStatusResponse,
@@ -297,6 +302,7 @@ export interface SettingsSectionProps {
   isHydratingWorkspace?: boolean
   onResetTransactionalData?: () => void
   onResetAllWorkspaceData?: () => void
+  onAccountRefreshed?: (result: AccountRefreshExecuteResult) => void | Promise<void>
 }
 
 export function SettingsSection({
@@ -328,6 +334,7 @@ export function SettingsSection({
   isHydratingWorkspace = false,
   onResetTransactionalData,
   onResetAllWorkspaceData,
+  onAccountRefreshed,
 }: SettingsSectionProps) {
   const toast = useToast()
   const {
@@ -567,6 +574,46 @@ export function SettingsSection({
   const [isRegeneratingRecovery, setIsRegeneratingRecovery] = useState(false)
   const fido2BrowserSupported = isFido2SupportedInBrowser()
 
+  // 5c. ACCOUNT REFRESH (FORMATEO DE CUENTA - CONSERVANDO DATOS MAESTROS)
+  const [accountRefreshPreview, setAccountRefreshPreview] =
+    useState<AccountRefreshPreview | null>(null)
+  const [isLoadingRefreshPreview, setIsLoadingRefreshPreview] = useState(false)
+  const [refreshPreviewError, setRefreshPreviewError] = useState('')
+  const [showRefreshModal, setShowRefreshModal] = useState(false)
+  const [refreshPassword, setRefreshPassword] = useState('')
+  const [showRefreshPassword, setShowRefreshPassword] = useState(false)
+  const [refreshConfirmPhrase, setRefreshConfirmPhrase] = useState('')
+  const [refreshSecondFactorMode, setRefreshSecondFactorMode] = useState<'totp' | 'fido2' | 'both'>(
+    'totp'
+  )
+  const [refreshTotpCode, setRefreshTotpCode] = useState('')
+  const [refreshFido2Assertion, setRefreshFido2Assertion] = useState<Record<string, unknown> | null>(
+    null
+  )
+  const [isSigningRefreshFido2, setIsSigningRefreshFido2] = useState(false)
+  const [isExecutingRefresh, setIsExecutingRefresh] = useState(false)
+  const [refreshExecuteError, setRefreshExecuteError] = useState('')
+  const [lastRefreshResult, setLastRefreshResult] =
+    useState<AccountRefreshExecuteResult | null>(null)
+
+  const loadAccountRefreshPreview = async () => {
+    if (!isApiAuthenticated()) return
+    setIsLoadingRefreshPreview(true)
+    setRefreshPreviewError('')
+    try {
+      const preview = await getAccountRefreshPreviewApi()
+      setAccountRefreshPreview(preview)
+    } catch (err) {
+      setRefreshPreviewError(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo cargar el diagnóstico de formateo de cuenta.'
+      )
+    } finally {
+      setIsLoadingRefreshPreview(false)
+    }
+  }
+
   useEffect(() => {
     if (activeSetting !== 'Seguridad' || !isApiAuthenticated()) return
     let cancelled = false
@@ -590,6 +637,7 @@ export function SettingsSection({
       .finally(() => {
         if (!cancelled) setIsLoadingMfaStatus(false)
       })
+    void loadAccountRefreshPreview()
     return () => {
       cancelled = true
     }
@@ -2435,6 +2483,152 @@ export function SettingsSection({
       toast.error(msg, 'Códigos de respaldo')
     } finally {
       setIsRegeneratingRecovery(false)
+    }
+  }
+
+  const handleOpenAccountRefreshModal = () => {
+    if (!isApiAuthenticated()) {
+      toast.warning(
+        'Inicia sesión contra el servidor para ejecutar el formateo de cuenta.',
+        'Refresh de cuenta'
+      )
+      return
+    }
+    if (!accountRefreshPreview?.isAccountGeneralAdmin) {
+      toast.warning(
+        'Solo el Administrador general titular de la cuenta puede ejecutar esta operación.',
+        'Acceso exclusivo del titular'
+      )
+      return
+    }
+    const hasTotp = Boolean(accountRefreshPreview.securityRequirements.hasTotp || mfaStatus?.hasTotp)
+    const fido2Count = Math.max(
+      accountRefreshPreview.securityRequirements.fido2KeysCount || 0,
+      mfaStatus?.fido2Keys.length || 0
+    )
+    setRefreshPassword('')
+    setShowRefreshPassword(false)
+    setRefreshConfirmPhrase('')
+    setRefreshTotpCode('')
+    setRefreshFido2Assertion(null)
+    setRefreshExecuteError('')
+    if (fido2Count > 0 && !hasTotp) {
+      setRefreshSecondFactorMode('fido2')
+    } else if (hasTotp && fido2Count > 0) {
+      setRefreshSecondFactorMode('both')
+    } else {
+      setRefreshSecondFactorMode('totp')
+    }
+    setShowRefreshModal(true)
+  }
+
+  const handleSignRefreshFido2 = async () => {
+    if (isSigningRefreshFido2) return
+    setIsSigningRefreshFido2(true)
+    setRefreshExecuteError('')
+    try {
+      const assertion = await signAccountRefreshFido2Challenge()
+      setRefreshFido2Assertion(assertion)
+      toast.success(
+        'Firma criptográfica FIDO2 / Passkey verificada localmente.',
+        'Validación FIDO2'
+      )
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'No fue posible validar tu llave FIDO2.'
+      setRefreshExecuteError(msg)
+      toast.error(msg, 'Validación FIDO2')
+    } finally {
+      setIsSigningRefreshFido2(false)
+    }
+  }
+
+  const handleExecuteAccountRefresh = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (isExecutingRefresh) return
+    setRefreshExecuteError('')
+
+    if (!refreshPassword.trim()) {
+      setRefreshExecuteError('Ingresa tu contraseña actual para otorgar consentimiento.')
+      return
+    }
+    if (refreshConfirmPhrase.trim().toUpperCase() !== 'FORMATEAR CUENTA') {
+      setRefreshExecuteError('Escribe exactamente "FORMATEAR CUENTA" para confirmar.')
+      return
+    }
+
+    const cleanTotp = refreshTotpCode.trim().replace(/\s+/g, '')
+    if (
+      (refreshSecondFactorMode === 'totp' || refreshSecondFactorMode === 'both') &&
+      cleanTotp.length < 6
+    ) {
+      setRefreshExecuteError(
+        'Ingresa el código TOTP de 6 dígitos (o un código de respaldo) de tu cuenta.'
+      )
+      return
+    }
+
+    if (
+      (refreshSecondFactorMode === 'fido2' || refreshSecondFactorMode === 'both') &&
+      !refreshFido2Assertion
+    ) {
+      setRefreshExecuteError(
+        'Debes firmar el desafío criptográfico con tu llave FIDO2 / Passkey antes de continuar.'
+      )
+      return
+    }
+
+    setIsExecutingRefresh(true)
+    try {
+      const payload: {
+        password: string
+        confirmPhrase: string
+        totpCode?: string
+        fido2Credential?: Record<string, unknown>
+      } = {
+        password: refreshPassword,
+        confirmPhrase: 'FORMATEAR CUENTA',
+      }
+      if (refreshSecondFactorMode === 'totp' || refreshSecondFactorMode === 'both') {
+        payload.totpCode = cleanTotp
+      }
+      if (
+        (refreshSecondFactorMode === 'fido2' || refreshSecondFactorMode === 'both') &&
+        refreshFido2Assertion
+      ) {
+        payload.fido2Credential = refreshFido2Assertion
+      }
+
+      const result = await executeAccountRefreshApi(payload)
+      setLastRefreshResult(result)
+      setShowRefreshModal(false)
+      setRefreshPassword('')
+      setRefreshConfirmPhrase('')
+      setRefreshTotpCode('')
+      setRefreshFido2Assertion(null)
+
+      try {
+        window.localStorage.removeItem(STORAGE_KEYS.audit)
+      } catch {
+        // ignore storage removal errors
+      }
+
+      await loadAccountRefreshPreview()
+      await onAccountRefreshed?.(result)
+
+      toast.success(
+        `Formateo completado: ${result.totalDeletedRecords} registros transaccionales eliminados. Los datos maestros permanecen intactos.`,
+        'Refresh de cuenta completado'
+      )
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'No se pudo completar el formateo de la cuenta.'
+      setRefreshExecuteError(msg)
+      toast.error(msg, 'Refresh de cuenta')
+    } finally {
+      setIsExecutingRefresh(false)
     }
   }
 
@@ -5706,6 +5900,31 @@ export function SettingsSection({
                       </div>
                     </div>
                   )}
+
+                  <div className="settings-refresh-shortcut-row">
+                    <div>
+                      <strong>
+                        <ShieldAlert size={14} /> Refresh · Formateo de cuenta en base de datos
+                      </strong>
+                      <span>
+                        Limpia transacciones operativas y bitácoras en el servidor conservando todos los datos maestros. Requiere validación del Administrador general titular.
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="button button-danger-outline"
+                      onClick={() => {
+                        onSelectSetting('Seguridad')
+                        window.setTimeout(() => {
+                          document
+                            .getElementById('account-refresh-panel')
+                            ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                        }, 120)
+                      }}
+                    >
+                      <RefreshCw size={14} /> Ir a Refresh en Seguridad
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>
@@ -8133,6 +8352,248 @@ export function SettingsSection({
                       </div>
                     ))}
                   </div>
+                </div>
+
+                {/* 7d. REFRESH / FORMATEO DE CUENTA (CONSERVA DATOS MAESTROS) */}
+                <div
+                  id="account-refresh-panel"
+                  className="settings-section-card settings-refresh-card"
+                >
+                  <div className="card-header-row">
+                    <div>
+                      <div className="settings-refresh-title-row">
+                        <span className="settings-refresh-eyebrow-icon" aria-hidden="true">
+                          <RefreshCw size={16} />
+                        </span>
+                        <h3>Refresh · Formateo de cuenta (Conserva datos maestros)</h3>
+                      </div>
+                      <p>
+                        Limpia todas las transacciones operativas de la base de datos preservando íntegramente usuarios, roles, subsidiarias, sucursales, almacenes, clientes, proveedores, empleados, catálogo y cuentas base.
+                      </p>
+                    </div>
+                    <div className="settings-refresh-header-actions">
+                      {isApiAuthenticated() && accountRefreshPreview && (
+                        <span
+                          className={`settings-refresh-owner-badge${
+                            accountRefreshPreview.isAccountGeneralAdmin ? ' is-owner' : ' is-locked'
+                          }`}
+                        >
+                          {accountRefreshPreview.isAccountGeneralAdmin ? (
+                            <>
+                              <ShieldCheck size={13} /> Titular general autorizado
+                            </>
+                          ) : (
+                            <>
+                              <LockKeyhole size={13} /> Solo Administrador general titular
+                            </>
+                          )}
+                        </span>
+                      )}
+                      {isApiAuthenticated() && (
+                        <button
+                          type="button"
+                          className="button button-secondary button-sm"
+                          disabled={isLoadingRefreshPreview}
+                          onClick={() => void loadAccountRefreshPreview()}
+                        >
+                          <RefreshCw
+                            size={13}
+                            className={isLoadingRefreshPreview ? 'spin' : undefined}
+                          />
+                          <span>Actualizar conteo</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {!isApiAuthenticated() ? (
+                    <div className="settings-fido2-alert" role="status">
+                      <AlertTriangle size={15} />
+                      <span>
+                        Inicia sesión autenticado contra el backend para consultar el inventario de secciones a limpiar y habilitar el formateo seguro de cuenta.
+                      </span>
+                    </div>
+                  ) : isLoadingRefreshPreview && !accountRefreshPreview ? (
+                    <div className="settings-fido2-loading">
+                      <Loader2 size={16} className="spin" />
+                      <span>Calculando secciones de la base de datos y titularidad...</span>
+                    </div>
+                  ) : refreshPreviewError && !accountRefreshPreview ? (
+                    <div className="settings-fido2-alert is-error" role="alert">
+                      <ShieldAlert size={15} />
+                      <span>{refreshPreviewError}</span>
+                    </div>
+                  ) : accountRefreshPreview ? (
+                    <div className="settings-refresh-body">
+                      {!accountRefreshPreview.isAccountGeneralAdmin && (
+                        <div className="settings-refresh-lock-banner" role="alert">
+                          <LockKeyhole size={16} />
+                          <div>
+                            <strong>
+                              Operación bloqueada para tu cuenta actual
+                            </strong>
+                            <p>
+                              Únicamente el{' '}
+                              <strong>Administrador general titular de la cuenta</strong> (
+                              {accountRefreshPreview.generalAdminHolder.fullName ||
+                                'Administrador fundador'}
+                              {accountRefreshPreview.generalAdminHolder.emailHint
+                                ? ` · ${accountRefreshPreview.generalAdminHolder.emailHint}`
+                                : ''}
+                              ) puede ejecutar el Refresh / Formateo de cuenta. Los demás usuarios con rol Administrador u otros roles administrativos tienen restringida esta acción.
+                            </p>
+                          </div>
+                        </div>
+                      )}
+
+                      {lastRefreshResult && (
+                        <div className="settings-refresh-success-banner" role="status">
+                          <CheckCircle2 size={16} />
+                          <div>
+                            <strong>
+                              Último formateo ejecutado por {lastRefreshResult.executedBy.fullName}
+                            </strong>
+                            <span>
+                              Se limpiaron {lastRefreshResult.totalDeletedRecords} registros transaccionales · Factores validados:{' '}
+                              {lastRefreshResult.verifiedFactors.join(' + ')} · Saldos bancarios y contables reiniciados a $0.00.
+                            </span>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Propuesta del flujo de formateo */}
+                      <div className="settings-refresh-proposal">
+                        <div className="settings-refresh-block-head">
+                          <strong>Propuesta del flujo de Refresh (4 pasos de control)</strong>
+                          <span>
+                            Diseñado para reiniciar operaciones o ambientes piloto sin perder tu estructura maestra ni permitir borrados accidentales.
+                          </span>
+                        </div>
+                        <div className="settings-refresh-steps-grid">
+                          {accountRefreshPreview.proposalFlow.map((item) => (
+                            <div key={item.step} className="settings-refresh-step-card">
+                              <div className="settings-refresh-step-num">Paso {item.step}</div>
+                              <strong>{item.title}</strong>
+                              <p>{item.description}</p>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+
+                      {/* Desglose de tablas: Borrar vs Conservar */}
+                      <div className="settings-refresh-scope-grid">
+                        <div className="settings-refresh-scope-col is-wipe">
+                          <div className="settings-refresh-scope-head">
+                            <div>
+                              <strong>Secciones de BD que se borrarán</strong>
+                              <span>Registros transaccionales, operativos y bitácoras</span>
+                            </div>
+                            <span className="settings-refresh-total-pill is-wipe">
+                              {accountRefreshPreview.totalTransactionalRecords.toLocaleString()} registros
+                            </span>
+                          </div>
+
+                          <div className="settings-refresh-sections-list">
+                            {accountRefreshPreview.wipedSections.map((sec) => (
+                              <div key={sec.key} className="settings-refresh-section-item">
+                                <div className="settings-refresh-section-head">
+                                  <div>
+                                    <strong>{sec.label}</strong>
+                                    <span>{sec.description}</span>
+                                  </div>
+                                  <span className="settings-refresh-sec-count">
+                                    {sec.totalCount.toLocaleString()}
+                                  </span>
+                                </div>
+                                <div className="settings-refresh-record-chips">
+                                  {sec.recordTypes.map((rt) => (
+                                    <span
+                                      key={rt.id}
+                                      className={`settings-refresh-record-chip${
+                                        rt.count > 0 ? ' has-rows' : ''
+                                      }`}
+                                    >
+                                      <span>{rt.label}</span>
+                                      <b>{rt.count.toLocaleString()}</b>
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="settings-refresh-scope-col is-keep">
+                          <div className="settings-refresh-scope-head">
+                            <div>
+                              <strong>Datos maestros que se conservarán</strong>
+                              <span>Estructura organizacional, accesos y catálogos base</span>
+                            </div>
+                            <span className="settings-refresh-total-pill is-keep">
+                              {accountRefreshPreview.totalMasterRecords.toLocaleString()} registros
+                            </span>
+                          </div>
+
+                          <div className="settings-refresh-sections-list">
+                            {accountRefreshPreview.preservedMasterSections.map((sec) => (
+                              <div key={sec.key} className="settings-refresh-section-item">
+                                <div className="settings-refresh-section-head">
+                                  <div>
+                                    <strong>{sec.label}</strong>
+                                    <span>{sec.description}</span>
+                                  </div>
+                                  <span className="settings-refresh-sec-count is-keep">
+                                    {sec.totalCount.toLocaleString()}
+                                  </span>
+                                </div>
+                                <div className="settings-refresh-record-chips">
+                                  {sec.recordTypes.map((rt) => (
+                                    <span key={rt.id} className="settings-refresh-record-chip is-keep">
+                                      <span>{rt.label}</span>
+                                      <b>{rt.count.toLocaleString()}</b>
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Footer con acción de Refresh */}
+                      <div className="settings-refresh-footer">
+                        <div className="settings-refresh-footer-meta">
+                          <strong>Requisitos de ejecución para esta sesión</strong>
+                          <span>
+                            1) Consentimiento con contraseña actual + frase{' '}
+                            <code>FORMATEAR CUENTA</code> · 2) Validación criptográfica{' '}
+                            {accountRefreshPreview.securityRequirements.hasTotp
+                              ? 'TOTP activo'
+                              : 'TOTP no vinculado'}
+                            {' / '}
+                            {accountRefreshPreview.securityRequirements.fido2KeysCount > 0
+                              ? `${accountRefreshPreview.securityRequirements.fido2KeysCount} llave(s) FIDO2`
+                              : 'sin llaves FIDO2'}
+                            .
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          className="button button-danger-solid"
+                          disabled={!accountRefreshPreview.isAccountGeneralAdmin}
+                          title={
+                            accountRefreshPreview.isAccountGeneralAdmin
+                              ? 'Iniciar formateo seguro de cuenta'
+                              : 'Bloqueado: solo el Administrador general titular puede ejecutar esta acción'
+                          }
+                          onClick={handleOpenAccountRefreshModal}
+                        >
+                          <RefreshCw size={14} />
+                          <span>Refresh · Formatear cuenta</span>
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
                 </div>
               </div>
             </div>
@@ -13122,6 +13583,264 @@ export function SettingsSection({
                 </button>
               </div>
             </div>
+          </section>
+        </div>
+      )}
+
+      {showRefreshModal && accountRefreshPreview && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="account-refresh-modal-title"
+          onClick={() => {
+            if (!isExecutingRefresh && !isSigningRefreshFido2) setShowRefreshModal(false)
+          }}
+        >
+          <section
+            className="create-modal settings-refresh-modal"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="create-modal-head">
+              <div>
+                <p className="eyebrow">SEGURIDAD CRÍTICA · DOBLE VALIDACIÓN</p>
+                <h3 id="account-refresh-modal-title">
+                  Confirmar Refresh (Formateo de cuenta)
+                </h3>
+              </div>
+              <button
+                type="button"
+                className="icon-btn"
+                disabled={isExecutingRefresh || isSigningRefreshFido2}
+                onClick={() => setShowRefreshModal(false)}
+                aria-label="Cerrar"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <form onSubmit={(e) => void handleExecuteAccountRefresh(e)} className="create-modal-form">
+              <div className="settings-refresh-modal-summary" role="status">
+                <AlertTriangle size={17} />
+                <div>
+                  <strong>
+                    Se eliminarán {accountRefreshPreview.totalTransactionalRecords.toLocaleString()}{' '}
+                    registros transaccionales de la base de datos
+                  </strong>
+                  <span>
+                    Se borrarán todas las operaciones de CRM, Ventas, Compras, Inventario, Nómina, Finanzas transaccionales, Gastos, Presupuestos, Soporte y Bitácoras. Tus{' '}
+                    {accountRefreshPreview.totalMasterRecords.toLocaleString()} registros maestros se conservarán intactos.
+                  </span>
+                </div>
+              </div>
+
+              {refreshExecuteError && (
+                <div className="settings-fido2-alert is-error" role="alert">
+                  <ShieldAlert size={15} />
+                  <span>{refreshExecuteError}</span>
+                </div>
+              )}
+
+              {/* Validación 1: Contraseña y frase de consentimiento */}
+              <div className="settings-refresh-step-box">
+                <div className="settings-refresh-step-box-head">
+                  <span className="settings-refresh-step-badge">Validación 1 de 2</span>
+                  <strong>Consentimiento explícito y contraseña actual</strong>
+                </div>
+
+                <div className="form-grid-2">
+                  <div className="form-field">
+                    <label htmlFor="refresh-account-password">
+                      Contraseña del Administrador general titular *
+                    </label>
+                    <div className="settings-refresh-password-wrap">
+                      <input
+                        id="refresh-account-password"
+                        type={showRefreshPassword ? 'text' : 'password'}
+                        autoComplete="current-password"
+                        value={refreshPassword}
+                        onChange={(e) => setRefreshPassword(e.target.value)}
+                        placeholder="Ingresa tu contraseña actual"
+                        disabled={isExecutingRefresh}
+                        required
+                      />
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        aria-label={
+                          showRefreshPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'
+                        }
+                        onClick={() => setShowRefreshPassword((prev) => !prev)}
+                      >
+                        {showRefreshPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="form-field">
+                    <label htmlFor="refresh-confirm-phrase">
+                      Escribe <code>FORMATEAR CUENTA</code> para confirmar *
+                    </label>
+                    <input
+                      id="refresh-confirm-phrase"
+                      type="text"
+                      value={refreshConfirmPhrase}
+                      onChange={(e) => setRefreshConfirmPhrase(e.target.value.toUpperCase())}
+                      placeholder="FORMATEAR CUENTA"
+                      disabled={isExecutingRefresh}
+                      required
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Validación 2: TOTP y/o FIDO2 */}
+              <div className="settings-refresh-step-box">
+                <div className="settings-refresh-step-box-head">
+                  <span className="settings-refresh-step-badge">Validación 2 de 2</span>
+                  <strong>Verificación multifactor (TOTP y/o FIDO2)</strong>
+                </div>
+
+                <div className="settings-refresh-mfa-switch" role="group" aria-label="Método de segundo factor">
+                  <button
+                    type="button"
+                    className={`button button-sm ${
+                      refreshSecondFactorMode === 'totp' ? 'button-primary' : 'button-secondary'
+                    }`}
+                    disabled={isExecutingRefresh || isSigningRefreshFido2}
+                    onClick={() => setRefreshSecondFactorMode('totp')}
+                  >
+                    <QrCode size={13} /> Código TOTP / Respaldo
+                  </button>
+                  <button
+                    type="button"
+                    className={`button button-sm ${
+                      refreshSecondFactorMode === 'fido2' ? 'button-primary' : 'button-secondary'
+                    }`}
+                    disabled={
+                      isExecutingRefresh ||
+                      isSigningRefreshFido2 ||
+                      (accountRefreshPreview.securityRequirements.fido2KeysCount || 0) === 0
+                    }
+                    onClick={() => setRefreshSecondFactorMode('fido2')}
+                  >
+                    <Fingerprint size={13} /> Llave FIDO2 / Passkey
+                  </button>
+                  <button
+                    type="button"
+                    className={`button button-sm ${
+                      refreshSecondFactorMode === 'both' ? 'button-primary' : 'button-secondary'
+                    }`}
+                    disabled={
+                      isExecutingRefresh ||
+                      isSigningRefreshFido2 ||
+                      (accountRefreshPreview.securityRequirements.fido2KeysCount || 0) === 0 ||
+                      !accountRefreshPreview.securityRequirements.hasTotp
+                    }
+                    onClick={() => setRefreshSecondFactorMode('both')}
+                  >
+                    <ShieldCheck size={13} /> Ambos (TOTP + FIDO2)
+                  </button>
+                </div>
+
+                {!accountRefreshPreview.securityRequirements.hasTotp &&
+                  accountRefreshPreview.securityRequirements.fido2KeysCount === 0 && (
+                    <div className="settings-fido2-alert" role="status">
+                      <AlertTriangle size={14} />
+                      <span>
+                        Tu cuenta aún no tiene TOTP ni llaves FIDO2 vinculadas. Vincula al menos uno en el panel superior de 2FA antes de ejecutar el formateo.
+                      </span>
+                    </div>
+                  )}
+
+                {(refreshSecondFactorMode === 'totp' || refreshSecondFactorMode === 'both') && (
+                  <div className="form-field">
+                    <label htmlFor="refresh-totp-input">
+                      Código TOTP (6 dígitos) o código de respaldo *
+                    </label>
+                    <input
+                      id="refresh-totp-input"
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={12}
+                      value={refreshTotpCode}
+                      onChange={(e) =>
+                        setRefreshTotpCode(e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, ''))
+                      }
+                      placeholder="Ej. 123456"
+                      className="install-totp-input"
+                      disabled={isExecutingRefresh}
+                    />
+                  </div>
+                )}
+
+                {(refreshSecondFactorMode === 'fido2' || refreshSecondFactorMode === 'both') && (
+                  <div className="settings-refresh-fido2-row">
+                    <div>
+                      <strong>Autenticación física / Passkey FIDO2</strong>
+                      <span>
+                        {refreshFido2Assertion
+                          ? 'Desafío WebAuthn firmado y listo para verificar en servidor.'
+                          : 'Toca tu llave USB/NFC o sensor biométrico para firmar esta autorización.'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className={`button button-sm ${
+                        refreshFido2Assertion ? 'button-secondary' : 'button-primary'
+                      }`}
+                      disabled={isSigningRefreshFido2 || isExecutingRefresh || !fido2BrowserSupported}
+                      onClick={() => void handleSignRefreshFido2()}
+                    >
+                      {isSigningRefreshFido2 ? (
+                        <Loader2 size={14} className="spin" />
+                      ) : refreshFido2Assertion ? (
+                        <CheckCircle2 size={14} />
+                      ) : (
+                        <Fingerprint size={14} />
+                      )}
+                      <span>
+                        {isSigningRefreshFido2
+                          ? 'Esperando llave...'
+                          : refreshFido2Assertion
+                          ? 'Llave FIDO2 firmada'
+                          : 'Verificar con FIDO2'}
+                      </span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="create-modal-actions">
+                <button
+                  type="button"
+                  className="button button-ghost"
+                  disabled={isExecutingRefresh || isSigningRefreshFido2}
+                  onClick={() => setShowRefreshModal(false)}
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="button button-danger-solid"
+                  disabled={
+                    isExecutingRefresh ||
+                    isSigningRefreshFido2 ||
+                    refreshConfirmPhrase.trim().toUpperCase() !== 'FORMATEAR CUENTA' ||
+                    !refreshPassword.trim()
+                  }
+                >
+                  {isExecutingRefresh ? (
+                    <Loader2 size={14} className="spin" />
+                  ) : (
+                    <RefreshCw size={14} />
+                  )}
+                  <span>
+                    {isExecutingRefresh ? 'Formateando cuenta...' : 'Confirmar y formatear cuenta'}
+                  </span>
+                </button>
+              </div>
+            </form>
           </section>
         </div>
       )}

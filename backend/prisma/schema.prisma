@@ -92,6 +92,7 @@ model Subsidiary {
   currency            String    @default("MXN") @db.VarChar(8)
   status              String    @default("Activa") @db.VarChar(20)
   isHeadquarters      Boolean   @default(false) @map("is_headquarters")
+  parentSubsidiaryId  String?   @map("parent_subsidiary_id") @db.Uuid
   linkedDepartmentIds String[]  @default([]) @map("linked_department_ids") @db.Uuid
   linkedLocationIds   String[]  @default([]) @map("linked_location_ids") @db.Uuid
   externalId          String?   @map("external_id") @db.VarChar(120)
@@ -102,6 +103,8 @@ model Subsidiary {
   deletedAt           DateTime? @map("deleted_at") @db.Timestamptz(6)
 
   organization        Organization                   @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  parentSubsidiary    Subsidiary?                    @relation("SubsidiaryHierarchy", fields: [parentSubsidiaryId], references: [id], onDelete: SetNull)
+  childSubsidiaries   Subsidiary[]                   @relation("SubsidiaryHierarchy")
   departments         Department[]
   locations           Location[]
   employees           Employee[]
@@ -111,6 +114,7 @@ model Subsidiary {
   payrollRuns         PayrollRun[]
 
   @@unique([organizationId, code])
+  @@index([organizationId, parentSubsidiaryId])
   @@index([organizationId, externalSource, externalId])
   @@map("admin_subsidiaries")
 }

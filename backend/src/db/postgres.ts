@@ -24,6 +24,7 @@ let schemaReadyPromise: Promise<Pool | null> | null = null
 let empSubTableCache: { value: boolean; checkedAt: number } | null = null
 let supSubTableCache: { value: boolean; checkedAt: number } | null = null
 let payrollSubColumnCache: { value: boolean; checkedAt: number } | null = null
+let subsidiaryParentColCache: { value: boolean; checkedAt: number } | null = null
 let warnedPendingDdl = false
 
 function isLocalOrDockerHost(hostname: string): boolean {
@@ -388,6 +389,13 @@ async function runIdempotentSchemaEnhancements(client: PoolClient): Promise<void
 
     CREATE INDEX IF NOT EXISTS idx_crm_payroll_runs_org_sub
       ON crm_payroll_runs (organization_id, subsidiary_id);
+
+    ALTER TABLE admin_subsidiaries
+      ADD COLUMN IF NOT EXISTS parent_subsidiary_id UUID NULL REFERENCES admin_subsidiaries(id) ON DELETE SET NULL;
+
+    CREATE INDEX IF NOT EXISTS idx_admin_subsidiaries_org_parent
+      ON admin_subsidiaries (organization_id, parent_subsidiary_id)
+      WHERE deleted_at IS NULL;
   `)
 
   // Seed default organization & built-in roles idempotently
@@ -817,6 +825,34 @@ export async function hasPayrollSubsidiaryColumn(): Promise<boolean> {
   }
 }
 
+export async function hasSubsidiaryParentColumn(): Promise<boolean> {
+  if (subsidiaryParentColCache?.value) return true
+  if (subsidiaryParentColCache && Date.now() - subsidiaryParentColCache.checkedAt < 60_000) {
+    return false
+  }
+  const pool = await ensurePostgresReady().catch(() => getPgPool())
+  if (!pool) return false
+  try {
+    const res = await pool.query<{ exists: boolean }>(
+      `
+        SELECT EXISTS (
+          SELECT 1
+          FROM information_schema.columns
+          WHERE table_schema = 'public'
+            AND table_name = 'admin_subsidiaries'
+            AND column_name = 'parent_subsidiary_id'
+        ) AS exists
+      `
+    )
+    const exists = Boolean(res.rows[0]?.exists)
+    subsidiaryParentColCache = { value: exists, checkedAt: Date.now() }
+    return exists
+  } catch {
+    subsidiaryParentColCache = { value: false, checkedAt: Date.now() }
+    return false
+  }
+}
+
 export async function ensurePostgresReady(): Promise<Pool | null> {
   const pool = getPgPool()
   if (!pool) return null
@@ -832,6 +868,7 @@ export async function ensurePostgresReady(): Promise<Pool | null> {
           empSubTableCache = null
           supSubTableCache = null
           payrollSubColumnCache = null
+          subsidiaryParentColCache = null
           return pool
         } catch (migrateErr) {
           const fallback = await checkCoreTablesAndSeedsReady(pool).catch(() => ({
@@ -1056,6 +1093,7 @@ export async function closePgPool(): Promise<void> {
   empSubTableCache = null
   supSubTableCache = null
   payrollSubColumnCache = null
+  subsidiaryParentColCache = null
   if (pgPool) {
     const poolToClose = pgPool
     pgPool = null

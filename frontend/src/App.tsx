@@ -190,6 +190,11 @@ import {
   type PhysicalLocationRecord,
   type SubsidiaryRecord,
 } from './components/AdministrationSection'
+import {
+  buildSubsidiaryHierarchy,
+  MAX_SUBSIDIARY_HIERARCHY_LEVEL,
+  normalizeSubsidiariesHierarchy,
+} from './utils/subsidiaryHierarchy'
 import { ReportsSection, type ReportsSectionTab } from './components/ReportsSection'
 import { HelpCenterSection } from './components/HelpCenterSection'
 import { HELP_ARTICLES, HELP_FAQS, type HelpModuleTarget } from './data/helpCenter'
@@ -289,6 +294,7 @@ import {
   updateReturnWorkflowsApi,
   updateSupplierReturnDetailsApi,
   updateVendorRecordApi,
+  type AccountRefreshExecuteResult,
   type SupplierSubsidiaryAssignment,
 } from './services/erpApiService'
 import {
@@ -546,6 +552,7 @@ const initialSubsidiaries: SubsidiaryRecord[] = [
     legalRep: 'Andrea Morales',
     fiscalAddress: 'Paseo de la Reforma 222, Piso 14, Cuauhtémoc, CDMX',
     isHolding: true,
+    parentSubsidiaryId: null,
     active: true,
   },
   {
@@ -559,6 +566,7 @@ const initialSubsidiaries: SubsidiaryRecord[] = [
     legalRep: 'Roberto Santos',
     fiscalAddress: 'Av. Constitución 1400, Monterrey, Nuevo León',
     isHolding: false,
+    parentSubsidiaryId: 'sub_1',
     active: true,
   },
   {
@@ -572,6 +580,7 @@ const initialSubsidiaries: SubsidiaryRecord[] = [
     legalRep: 'Carlos Méndez',
     fiscalAddress: 'Av. Chapultepec 480, Guadalajara, Jalisco',
     isHolding: false,
+    parentSubsidiaryId: 'sub_2',
     active: true,
   },
 ]
@@ -591,10 +600,14 @@ const initialLocations: PhysicalLocationRecord[] = [
   { id: 'loc_4', code: 'SUC-GDL', name: 'Punto de Operación Guadalajara', type: 'Punto de venta', address: 'Av. Chapultepec 480', city: 'Guadalajara', state: 'Jalisco', country: 'México', manager: 'Valentina Ruiz', subsidiaryIds: ['sub_1', 'sub_3'], active: true },
 ]
 
+function normalizeSingleHeadquarters(items: SubsidiaryRecord[]): SubsidiaryRecord[] {
+  return normalizeSubsidiariesHierarchy(items)
+}
+
 function loadStoredSubsidiaries(): SubsidiaryRecord[] {
   const raw = readStoredJson<SubsidiaryRecord[] | null>(STORAGE_KEYS.subsidiaries, null)
-  if (!Array.isArray(raw)) return initialSubsidiaries
-  return raw
+  if (!Array.isArray(raw)) return normalizeSingleHeadquarters(initialSubsidiaries)
+  const parsed = raw
     .filter((item): item is SubsidiaryRecord => Boolean(item && typeof item.id === 'string' && typeof item.name === 'string'))
     .map((item) => ({
       ...item,
@@ -602,8 +615,13 @@ function loadStoredSubsidiaries(): SubsidiaryRecord[] {
       country: item.country || 'México',
       currency: String(item.currency || 'MXN').toUpperCase(),
       isHolding: Boolean(item.isHolding),
+      parentSubsidiaryId:
+        typeof item.parentSubsidiaryId === 'string' && item.parentSubsidiaryId
+          ? item.parentSubsidiaryId
+          : null,
       active: item.active !== false,
     }))
+  return normalizeSingleHeadquarters(parsed)
 }
 
 function normalizeSubsidiaryIdsList(ids: unknown, validSubIds: Set<string>, fallbackIds: string[] = []): string[] {
@@ -3085,22 +3103,69 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
   }
 
   const handleAddSubsidiary = (sub: SubsidiaryRecord) => {
-    setSubsidiaries((prev) => [sub, ...prev])
+    const hierarchy = buildSubsidiaryHierarchy(subsidiaries)
+    const existingHq = hierarchy.headquarters || subsidiaries[0]
+    if (subsidiaries.length > 0 && sub.isHolding) {
+      toast.warning(
+        `Solo puede existir una subsidiaria matriz (${
+          existingHq?.name || 'creada al configurar la empresa'
+        }). La nueva subsidiaria se registrará como filial operativa.`,
+        'Subsidiaria matriz única'
+      )
+    }
+
+    const isFirstHq = subsidiaries.length === 0 ? Boolean(sub.isHolding || true) : false
+    let resolvedParentId: string | null = null
+    if (!isFirstHq) {
+      const requestedParent = sub.parentSubsidiaryId || existingHq?.id || null
+      if (requestedParent && hierarchy.getLevel(requestedParent) >= MAX_SUBSIDIARY_HIERARCHY_LEVEL) {
+        toast.warning(
+          `La jerarquía admite un máximo de ${MAX_SUBSIDIARY_HIERARCHY_LEVEL} niveles. Se vinculó automáticamente bajo ${existingHq?.name || 'la matriz'}.`,
+          'Límite de 3 niveles'
+        )
+        resolvedParentId = existingHq?.id || null
+      } else {
+        resolvedParentId = requestedParent
+      }
+    }
+
+    const sanitizedSub: SubsidiaryRecord = {
+      ...sub,
+      isHolding: isFirstHq,
+      parentSubsidiaryId: resolvedParentId,
+    }
+
+    setSubsidiaries((prev) => normalizeSubsidiariesHierarchy([...prev, sanitizedSub]))
     runApiSync(
-      createSubsidiaryApi(sub).then((remoteId) => {
-        if (remoteId && remoteId !== sub.id) {
-          setSubsidiaries((prev) => prev.map((s) => (s.id === sub.id ? { ...s, id: remoteId } : s)))
+      createSubsidiaryApi(sanitizedSub).then((remoteId) => {
+        if (remoteId && remoteId !== sanitizedSub.id) {
+          setSubsidiaries((prev) =>
+            prev.map((s) =>
+              s.id === sanitizedSub.id
+                ? { ...s, id: remoteId }
+                : s.parentSubsidiaryId === sanitizedSub.id
+                ? { ...s, parentSubsidiaryId: remoteId }
+                : s
+            )
+          )
         }
       }),
       'Error al crear subsidiaria'
     )
+    const parentSub = resolvedParentId ? subsidiaries.find((s) => s.id === resolvedParentId) : null
     appendAuditLog({
       category: 'admin',
       crudOperation: 'CREATE',
       entityType: 'Subsidiaria',
-      entityId: sub.id,
+      entityId: sanitizedSub.id,
       action: 'Creación de subsidiaria',
-      detail: `${sub.code} · ${sub.name} (${countryProfile.taxId.shortLabel}: ${sub.taxId} · ${sub.currency}${sub.isHolding ? ' · Matriz' : ''})`,
+      detail: `${sanitizedSub.code} · ${sanitizedSub.name} (${countryProfile.taxId.shortLabel}: ${sanitizedSub.taxId} · ${sanitizedSub.currency}${
+        sanitizedSub.isHolding
+          ? ' · Matriz (Nivel 1)'
+          : parentSub
+          ? ` · Depende de ${parentSub.code}`
+          : ''
+      })`,
       user: activeSessionProfile.name,
       userId: activeActorUserId,
     })
@@ -3109,8 +3174,67 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
   const handleUpdateSubsidiaries = (updatedSubs: SubsidiaryRecord[]) => {
     const prevSubs = subsidiaries
     const prevById = new Map(subsidiaries.map((s) => [s.id, s]))
+    const hierarchy = buildSubsidiaryHierarchy(subsidiaries)
+    const foundingHq =
+      hierarchy.headquarters ||
+      subsidiaries.find((s) => s.code.trim().toUpperCase() === 'MATRIZ') ||
+      subsidiaries.find((s) => s.isHolding) ||
+      subsidiaries[0]
 
-    updatedSubs.forEach((next) => {
+    let blockedHqChange = false
+    let blockedDepthChange = false
+
+    const checkedSubs = updatedSubs.map((next) => {
+      const prev = prevById.get(next.id)
+      const lockedHolding = foundingHq
+        ? next.id === foundingHq.id
+        : Boolean(prev?.isHolding)
+      if (Boolean(next.isHolding) !== lockedHolding) {
+        blockedHqChange = true
+      }
+
+      if (lockedHolding) {
+        return { ...next, isHolding: true, parentSubsidiaryId: null }
+      }
+
+      const prevParentId = prev?.parentSubsidiaryId ?? foundingHq?.id ?? null
+      const requestedParentId =
+        next.parentSubsidiaryId !== undefined ? next.parentSubsidiaryId : prevParentId
+      if (requestedParentId === next.id) {
+        blockedDepthChange = true
+        return { ...next, isHolding: false, parentSubsidiaryId: prevParentId }
+      }
+      const validParents = new Set(hierarchy.getValidParentsFor(next.id).map((p) => p.subsidiary.id))
+      if (requestedParentId && validParents.size > 0 && !validParents.has(requestedParentId)) {
+        blockedDepthChange = true
+        return { ...next, isHolding: false, parentSubsidiaryId: prevParentId }
+      }
+
+      return {
+        ...next,
+        isHolding: false,
+        parentSubsidiaryId: requestedParentId || foundingHq?.id || null,
+      }
+    })
+
+    const safeUpdatedSubs = normalizeSubsidiariesHierarchy(checkedSubs)
+
+    if (blockedHqChange) {
+      toast.warning(
+        `Solo puede existir una subsidiaria matriz (${
+          foundingHq?.name || 'creada al configurar la empresa'
+        }) y no puede modificarse ni transferirse.`,
+        'Subsidiaria matriz única'
+      )
+    }
+    if (blockedDepthChange) {
+      toast.warning(
+        `La jerarquía de subsidiarias admite un máximo de ${MAX_SUBSIDIARY_HIERARCHY_LEVEL} niveles (Matriz → Regional → Filial).`,
+        'Jerarquía de 3 niveles'
+      )
+    }
+
+    safeUpdatedSubs.forEach((next) => {
       const prev = prevById.get(next.id)
       if (!prev) return
 
@@ -3127,8 +3251,10 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
       if ((prev.fiscalAddress || '') !== (next.fiscalAddress || '')) {
         changes.push('Domicilio fiscal actualizado')
       }
-      if (Boolean(prev.isHolding) !== Boolean(next.isHolding)) {
-        changes.push(`Matriz: ${prev.isHolding ? 'Sí' : 'No'} → ${next.isHolding ? 'Sí' : 'No'}`)
+      if ((prev.parentSubsidiaryId || null) !== (next.parentSubsidiaryId || null)) {
+        const oldParent = prev.parentSubsidiaryId ? prevById.get(prev.parentSubsidiaryId)?.code || 'Matriz' : 'Raíz'
+        const newParent = next.parentSubsidiaryId ? prevById.get(next.parentSubsidiaryId)?.code || 'Matriz' : 'Raíz'
+        changes.push(`Dependencia: ${oldParent} → ${newParent}`)
       }
       if (prev.active !== next.active) {
         changes.push(`Estado: ${prev.active ? 'Activa' : 'Inactiva'} → ${next.active ? 'Activa' : 'Inactiva'}`)
@@ -3151,12 +3277,27 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
       })
     })
 
-    setSubsidiaries(updatedSubs)
-    runApiSync(syncSubsidiariesDiffApi(prevSubs, updatedSubs), 'Error al actualizar subsidiarias')
+    setSubsidiaries(safeUpdatedSubs)
+    runApiSync(syncSubsidiariesDiffApi(prevSubs, safeUpdatedSubs), 'Error al actualizar subsidiarias')
   }
 
   const handleDeleteSubsidiary = (subsidiaryId: string) => {
     const target = subsidiaries.find((s) => s.id === subsidiaryId)
+    if (target?.isHolding) {
+      toast.warning(
+        'La subsidiaria matriz fue creada al configurar la empresa y no puede eliminarse.',
+        'Subsidiaria matriz protegida'
+      )
+      return
+    }
+    const dependentChildren = subsidiaries.filter((s) => s.parentSubsidiaryId === subsidiaryId)
+    if (dependentChildren.length > 0) {
+      toast.warning(
+        `No es posible eliminar “${target?.name || 'esta subsidiaria'}” porque tiene ${dependentChildren.length} filial(es) dependiente(s). Reasigna o elimina primero sus filiales.`,
+        'Filiales dependientes activas'
+      )
+      return
+    }
     const unlinkedDepts = departments.filter((d) => (d.subsidiaryIds || []).includes(subsidiaryId)).length
     const unlinkedLocs = locations.filter((l) => (l.subsidiaryIds || []).includes(subsidiaryId)).length
 
@@ -5473,6 +5614,108 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
     skipDataPersistRef.current = true
     clearAllErpWorkspaceStorage()
     window.location.reload()
+  }
+
+  const handleBackendAccountRefreshed = async (result: AccountRefreshExecuteResult) => {
+    clearTransactionalErpStorage()
+    try {
+      window.localStorage.removeItem(STORAGE_KEYS.audit)
+    } catch {
+      // ignore storage errors
+    }
+
+    quotesRef.current = []
+    setQuotes([])
+    ordersRef.current = []
+    setOrders([])
+    setCustomerReturns([])
+    saveStoredCustomerReturns([])
+    setSupplierReturns([])
+    saveStoredSupplierReturns([])
+    inventoryRef.current = []
+    setInventory([])
+    transfersRef.current = []
+    setTransfers([])
+    setMovements([])
+    purchaseOrdersRef.current = []
+    setPurchaseOrders([])
+    setRequisitions([])
+    shipmentsRef.current = []
+    setShipments([])
+    receivablesRef.current = []
+    setReceivables([])
+    payablesRef.current = []
+    setPayables([])
+    setExpenses([])
+    setExpenseBudgets([])
+    setRecurringExpenses([])
+    setTransactions([])
+    setPayrollRuns([])
+    setEbpBatches([])
+    setOpportunityRecords([])
+    setActivityRecords([])
+
+    setBankAccounts((prev) => prev.map((b) => ({ ...b, balance: 0 })))
+    setChartAccounts((prev) => {
+      const zeroed = prev.map((a) => ({ ...a, balance: 0 }))
+      chartAccountsRef.current = zeroed
+      return zeroed
+    })
+
+    setPresetCatalogSearchSku('')
+    setPresetInventorySearchSku('')
+    setPresetTransferItem(null)
+    setPresetOrderToInvoice(null)
+    setPresetInvoiceIdToView(null)
+    setPresetOrderFolioToView(null)
+    setNotice('')
+
+    appendAuditLog({
+      category: 'security',
+      crudOperation: 'DELETE',
+      entityType: 'Refresh de cuenta',
+      action: 'Formateo completo de registros transaccionales (conservando datos maestros)',
+      detail: `${result.totalDeletedRecords} registros eliminados · Factores: ${result.verifiedFactors.join(' + ')}`,
+      user: result.executedBy.fullName,
+      userId: result.executedBy.id,
+    })
+
+    if (authSession.token) {
+      setIsHydratingWorkspace(true)
+      try {
+        const hydrated = await hydrateErpWorkspaceFromApi(hydrationContextRef.current)
+        if (hydrated.subsidiaries) setSubsidiaries(hydrated.subsidiaries)
+        if (hydrated.departments) setDepartments(hydrated.departments)
+        if (hydrated.locations) {
+          setLocations(hydrated.locations)
+          if (!hydrated.warehouses) {
+            setWarehouses(buildWarehousesFromLocations(hydrated.locations))
+          }
+        }
+        if (hydrated.warehouses) setWarehouses(hydrated.warehouses)
+        if (hydrated.returnWorkflows) {
+          setReturnWorkflows(hydrated.returnWorkflows)
+          saveStoredReturnWorkflows(hydrated.returnWorkflows)
+        }
+        if (hydrated.clients) setClientRecords(hydrated.clients)
+        if (hydrated.suppliers) setSupplierRecords(hydrated.suppliers)
+        if (hydrated.employees) setEmployees(hydrated.employees)
+        if (hydrated.products) {
+          productsRef.current = hydrated.products
+          setProducts(hydrated.products)
+        }
+        if (hydrated.bankAccounts) setBankAccounts(hydrated.bankAccounts)
+        if (hydrated.chartAccounts) {
+          chartAccountsRef.current = hydrated.chartAccounts
+          setChartAccounts(hydrated.chartAccounts)
+        }
+        if (hydrated.ebpPacks) setEbpPacks(hydrated.ebpPacks)
+      } catch {
+        // State is already cleanly reset locally
+      } finally {
+        setIsHydratingWorkspace(false)
+      }
+    }
   }
   const [createKind, setCreateKind] = useState<CreateKind | null>(null)
   const [createForm, setCreateForm] = useState({
@@ -8557,6 +8800,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
               isHydratingWorkspace={isHydratingWorkspace}
               onResetTransactionalData={handleResetTransactionalData}
               onResetAllWorkspaceData={handleResetAllWorkspaceData}
+              onAccountRefreshed={handleBackendAccountRefreshed}
             />
           ) : activePage === 'CRM' ? (
             isHydratingWorkspace ? (

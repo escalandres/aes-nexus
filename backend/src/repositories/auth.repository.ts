@@ -1356,6 +1356,19 @@ export class AuthRepository {
 
         await client.query(
           `
+            UPDATE admin_subsidiaries
+            SET is_headquarters = FALSE,
+                updated_at = NOW()
+            WHERE organization_id = $1
+              AND UPPER(code) <> 'MATRIZ'
+              AND is_headquarters = TRUE
+              AND deleted_at IS NULL
+          `,
+          [organizationId]
+        )
+
+        await client.query(
+          `
             INSERT INTO admin_subsidiaries (
               organization_id, code, legal_name, trade_name, tax_id, country, currency, status, is_headquarters
             )
@@ -1425,8 +1438,17 @@ export class AuthRepository {
       }
     }
 
+    db.subsidiaries = db.subsidiaries.map((s) =>
+      s.organizationId === organizationId &&
+      !s.deletedAt &&
+      s.code.trim().toUpperCase() !== 'MATRIZ' &&
+      s.isHeadquarters
+        ? { ...s, isHeadquarters: false, updatedAt: now }
+        : s
+    )
+
     const subIdx = db.subsidiaries.findIndex(
-      (s) => s.organizationId === organizationId && s.code === 'MATRIZ' && !s.deletedAt
+      (s) => s.organizationId === organizationId && s.code.trim().toUpperCase() === 'MATRIZ' && !s.deletedAt
     )
     if (subIdx === -1) {
       db.subsidiaries.push({
@@ -1440,6 +1462,7 @@ export class AuthRepository {
         currency: input.reportingCurrency,
         status: 'Activa',
         isHeadquarters: true,
+        parentSubsidiaryId: null,
         linkedDepartmentIds: [],
         linkedLocationIds: [],
         externalId: null,
@@ -1459,6 +1482,7 @@ export class AuthRepository {
         currency: input.reportingCurrency,
         status: 'Activa',
         isHeadquarters: true,
+        parentSubsidiaryId: null,
         updatedAt: now,
       }
     }
