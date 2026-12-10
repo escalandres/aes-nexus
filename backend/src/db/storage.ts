@@ -17,6 +17,7 @@ import type {
   RoleSectionPermissions,
   TenantScopedEntity,
 } from '../types/common.ts'
+import { STANDARD_SYSTEM_ROLES, type BuiltInRoleKey } from '../constants/standardRoles.ts'
 
 export { DEFAULT_ORG_ID, checkDatabaseHealth, getActiveDbMode, getPgPool, isPostgresEnabled }
 export type { DbConnectionMode }
@@ -80,7 +81,7 @@ export interface RoleDefinitionEntity extends TenantScopedEntity {
   name: string
   description: string
   sectionPermissions: RoleSectionPermissions
-  builtInKey?: 'admin' | 'ops' | 'sales' | 'fin'
+  builtInKey?: BuiltInRoleKey
   forApiIntegration: boolean
 }
 
@@ -1373,70 +1374,21 @@ function createInitialSeed(): DatabaseState {
     ],
     users: [],
     apiKeys: [],
-    roles: [
-      {
-        id: 'Administrador',
-        organizationId: DEFAULT_ORG_ID,
-        name: 'Administrador General',
-        description: 'Control total del espacio de trabajo, configuración y módulos.',
-        builtInKey: 'admin',
-        forApiIntegration: false,
-        sectionPermissions: {
-          CRM: { Resumen: 'full', Clientes: 'full', Proveedores: 'full', Empleados: 'full', Nómina: 'full', Oportunidades: 'full', Actividades: 'full' },
-          Ventas: { Catálogo: 'full', Cotizaciones: 'full', Pedidos: 'full', Facturas: 'full', Devoluciones: 'full', Resumen: 'full' },
-          Compras: { Resumen: 'full', Requisiciones: 'full', 'Órdenes de compra': 'full', Recepciones: 'full', Facturas: 'full', Devoluciones: 'full' },
-          Operaciones: { Inventario: 'full', Traslados: 'full', Compras: 'full', Entregas: 'full', Resumen: 'full' },
-          Finanzas: { Cobros: 'full', Pagos: 'full', 'Pagos Bancarios': 'full', 'Cuentas contables': 'full', Resumen: 'full' },
-          Gastos: { 'Resumen y control': 'full', 'Registro y pólizas': 'full', 'Presupuestos y alertas': 'full', 'Gastos recurrentes': 'full' },
-          Reportes: { 'Resumen ejecutivo': 'full', 'Estado de Resultados': 'full', 'Finanzas y Tesorería': 'full', 'CxP y Pagos EBP': 'full', 'Ventas y CxC': 'full', 'Compras e Inventario': 'full', 'Nómina y RRHH': 'full' },
-          Administración: { Subsidiarias: 'full', Departamentos: 'full', Ubicaciones: 'full', 'Flujos de devoluciones': 'full', Resumen: 'full', 'Historial de Auditoría': 'full' },
-          Configuración: { General: 'full', Organización: 'full', 'Idioma y región': 'full', Monedas: 'full', Usuarios: 'full', 'Roles y permisos': 'full', Seguridad: 'full', Apariencia: 'full', Notificaciones: 'full', 'Umbrales de stock': 'full', Auditoría: 'full', Integraciones: 'full', 'Plan y facturación': 'full' },
-        },
-        externalId: null,
-        externalSource: null,
-        externalSyncedAt: null,
-        createdAt: now,
-        updatedAt: now,
-        deletedAt: null,
-      },
-      {
-        id: 'Operaciones',
-        organizationId: DEFAULT_ORG_ID,
-        name: 'Gerencia de Operaciones',
-        description: 'Gestión de inventario, almacenes, compras y entregas.',
-        builtInKey: 'ops',
-        forApiIntegration: false,
-        sectionPermissions: {
-          CRM: { Proveedores: 'view' },
-          Compras: { Resumen: 'view', Requisiciones: 'create', 'Órdenes de compra': 'edit', Recepciones: 'edit', Facturas: 'view', Devoluciones: 'edit' },
-          Operaciones: { Inventario: 'edit', Traslados: 'edit', Compras: 'view', Entregas: 'edit', Resumen: 'view' },
-        },
-        externalId: null,
-        externalSource: null,
-        externalSyncedAt: null,
-        createdAt: now,
-        updatedAt: now,
-        deletedAt: null,
-      },
-      {
-        id: 'Ventas',
-        organizationId: DEFAULT_ORG_ID,
-        name: 'Equipo Comercial & Ventas',
-        description: 'Gestión de clientes, catálogo, cotizaciones y pedidos.',
-        builtInKey: 'sales',
-        forApiIntegration: false,
-        sectionPermissions: {
-          CRM: { Resumen: 'view', Clientes: 'edit', Proveedores: 'view', Oportunidades: 'full', Actividades: 'full' },
-          Ventas: { Catálogo: 'view', Cotizaciones: 'full', Pedidos: 'edit', Facturas: 'create', Devoluciones: 'edit', Resumen: 'view' },
-        },
-        externalId: null,
-        externalSource: null,
-        externalSyncedAt: null,
-        createdAt: now,
-        updatedAt: now,
-        deletedAt: null,
-      },
-    ],
+    roles: STANDARD_SYSTEM_ROLES.map((role) => ({
+      id: role.id,
+      organizationId: DEFAULT_ORG_ID,
+      name: role.name,
+      description: role.description,
+      builtInKey: role.builtInKey,
+      forApiIntegration: false,
+      sectionPermissions: structuredClone(role.sectionPermissions),
+      externalId: null,
+      externalSource: null,
+      externalSyncedAt: null,
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
+    })),
     clients: [
       {
         id: 'c1a00001-0000-4000-8000-000000000001',

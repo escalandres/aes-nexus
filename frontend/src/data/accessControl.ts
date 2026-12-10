@@ -94,6 +94,7 @@ const SECTION_CAPABILITY_REQUIREMENTS: Record<string, Record<string, RoleCapabil
     Apariencia: [],
     Notificaciones: ['sysConfig', 'adjustThresholds'],
     'Umbrales de stock': ['sysConfig', 'adjustThresholds', 'inventoryControl'],
+    'Importación CSV': ['sysConfig', 'crmClients', 'manageUsers', 'inventoryControl', 'balanceReports', 'approvePurchases'],
     Auditoría: ['sysConfig', 'fullReports'],
     Integraciones: ['sysConfig'],
     'Plan y facturación': ['sysConfig'],

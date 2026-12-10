@@ -1,4 +1,21 @@
-export type BuiltInRoleKey = 'Administrador' | 'Operaciones' | 'Ventas' | 'Finanzas'
+export type BuiltInRoleKey =
+  | 'Administrador'
+  | 'Operaciones'
+  | 'Ventas'
+  | 'Finanzas'
+  | 'Compras'
+  | 'Almacen'
+  | 'RRHH'
+  | 'Auditor'
+export type RoleBuiltInKey =
+  | 'admin'
+  | 'ops'
+  | 'sales'
+  | 'fin'
+  | 'purchasing'
+  | 'warehouse'
+  | 'hr'
+  | 'auditor'
 export type RoleKey = string
 
 export type RoleCapabilityId =
@@ -21,7 +38,7 @@ export type RoleCapabilityId =
 
 export interface CapabilityDefinition {
   id: RoleCapabilityId
-  group: BuiltInRoleKey
+  group: 'Administrador' | 'Operaciones' | 'Ventas' | 'Finanzas'
 }
 
 export type SectionAccessLevel = 'none' | 'view' | 'create' | 'edit' | 'full'
@@ -55,6 +72,7 @@ export const SYSTEM_MODULE_SECTIONS = {
     'Apariencia',
     'Notificaciones',
     'Umbrales de stock',
+    'Importación CSV',
     'Auditoría',
     'Integraciones',
     'Plan y facturación',
@@ -181,7 +199,7 @@ export interface RoleDefinition {
   description: string
   capabilities: RoleCapabilityId[]
   sectionPermissions?: RoleSectionPermissions
-  builtInKey?: 'admin' | 'ops' | 'sales' | 'fin'
+  builtInKey?: RoleBuiltInKey
   forApiIntegration?: boolean
 }
 
@@ -204,33 +222,12 @@ export const ALL_CAPABILITIES: CapabilityDefinition[] = [
   { id: 'expenseControl', group: 'Finanzas' },
 ]
 
-export const DEFAULT_ROLE_PERMISSIONS: Record<BuiltInRoleKey, RoleCapabilityId[]> = {
-  Administrador: [
-    'sysConfig',
-    'manageUsers',
-    'approvePurchases',
-    'fullReports',
-    'inventoryControl',
-    'adjustThresholds',
-    'receiveGoods',
-    'stockLedger',
-    'createQuotes',
-    'issueOrders',
-    'crmClients',
-    'pipelineReports',
-    'manageReceivables',
-    'schedulePayments',
-    'balanceReports',
-    'expenseControl',
-  ],
-  Operaciones: ['inventoryControl', 'adjustThresholds', 'receiveGoods', 'stockLedger', 'approvePurchases'],
-  Ventas: ['createQuotes', 'issueOrders', 'crmClients', 'pipelineReports'],
-  Finanzas: ['manageReceivables', 'schedulePayments', 'balanceReports', 'expenseControl', 'fullReports'],
-}
-
 export const DEFAULT_ROLE_SECTION_PERMISSIONS: Record<BuiltInRoleKey, RoleSectionPermissions> = {
   Administrador: buildSectionPermissionsMap('full'),
   Operaciones: buildSectionPermissionsMap('none', {
+    CRM: {
+      Proveedores: 'view',
+    },
     Compras: {
       Resumen: 'view',
       Requisiciones: 'create',
@@ -254,6 +251,7 @@ export const DEFAULT_ROLE_SECTION_PERMISSIONS: Record<BuiltInRoleKey, RoleSectio
       Apariencia: 'edit',
       Notificaciones: 'view',
       'Umbrales de stock': 'edit',
+      'Importación CSV': 'create',
     },
   }),
   Ventas: buildSectionPermissionsMap('none', {
@@ -280,6 +278,7 @@ export const DEFAULT_ROLE_SECTION_PERMISSIONS: Record<BuiltInRoleKey, RoleSectio
       'Idioma y región': 'edit',
       Monedas: 'view',
       Apariencia: 'edit',
+      'Importación CSV': 'create',
     },
   }),
   Finanzas: buildSectionPermissionsMap('none', {
@@ -314,8 +313,145 @@ export const DEFAULT_ROLE_SECTION_PERMISSIONS: Record<BuiltInRoleKey, RoleSectio
     Configuración: {
       'Idioma y región': 'edit',
       Apariencia: 'edit',
+      'Importación CSV': 'create',
     },
   }),
+  Compras: buildSectionPermissionsMap('none', {
+    CRM: {
+      Resumen: 'view',
+      Proveedores: 'edit',
+    },
+    Ventas: {
+      Catálogo: 'view',
+    },
+    Compras: {
+      Resumen: 'view',
+      Requisiciones: 'full',
+      'Órdenes de compra': 'full',
+      Recepciones: 'edit',
+      Facturas: 'create',
+      Devoluciones: 'edit',
+    },
+    Operaciones: {
+      Inventario: 'view',
+      Compras: 'edit',
+      Resumen: 'view',
+    },
+    Reportes: {
+      'Compras e Inventario': 'view',
+      'CxP y Pagos EBP': 'view',
+    },
+    Configuración: {
+      'Idioma y región': 'edit',
+      Apariencia: 'edit',
+      'Umbrales de stock': 'view',
+      'Importación CSV': 'create',
+    },
+  }),
+  Almacen: buildSectionPermissionsMap('none', {
+    Ventas: {
+      Catálogo: 'view',
+      Pedidos: 'view',
+      Devoluciones: 'view',
+    },
+    Compras: {
+      'Órdenes de compra': 'view',
+      Recepciones: 'edit',
+      Devoluciones: 'create',
+    },
+    Operaciones: {
+      Inventario: 'edit',
+      Traslados: 'edit',
+      Compras: 'view',
+      Entregas: 'full',
+      Resumen: 'view',
+    },
+    Reportes: {
+      'Compras e Inventario': 'view',
+    },
+    Configuración: {
+      'Idioma y región': 'edit',
+      Apariencia: 'edit',
+      'Umbrales de stock': 'view',
+      'Importación CSV': 'create',
+    },
+  }),
+  RRHH: buildSectionPermissionsMap('none', {
+    CRM: {
+      Resumen: 'view',
+      Empleados: 'full',
+      Nómina: 'full',
+    },
+    Reportes: {
+      'Nómina y RRHH': 'view',
+    },
+    Administración: {
+      Subsidiarias: 'view',
+      Departamentos: 'edit',
+      Ubicaciones: 'view',
+      Resumen: 'view',
+    },
+    Configuración: {
+      'Idioma y región': 'edit',
+      Apariencia: 'edit',
+      Usuarios: 'view',
+      'Importación CSV': 'create',
+    },
+  }),
+  Auditor: buildSectionPermissionsMap('view', {
+    Configuración: {
+      General: 'view',
+      Organización: 'view',
+      'Idioma y región': 'edit',
+      Monedas: 'view',
+      Usuarios: 'view',
+      'Roles y permisos': 'view',
+      Seguridad: 'none',
+      Apariencia: 'edit',
+      Notificaciones: 'view',
+      'Umbrales de stock': 'view',
+      'Importación CSV': 'view',
+      Auditoría: 'view',
+      Integraciones: 'none',
+      'Plan y facturación': 'view',
+    },
+  }),
+}
+
+export const DEFAULT_ROLE_PERMISSIONS: Record<BuiltInRoleKey, RoleCapabilityId[]> = {
+  Administrador: [
+    'sysConfig',
+    'manageUsers',
+    'approvePurchases',
+    'fullReports',
+    'inventoryControl',
+    'adjustThresholds',
+    'receiveGoods',
+    'stockLedger',
+    'createQuotes',
+    'issueOrders',
+    'crmClients',
+    'pipelineReports',
+    'manageReceivables',
+    'schedulePayments',
+    'balanceReports',
+    'expenseControl',
+  ],
+  Operaciones: ['inventoryControl', 'adjustThresholds', 'receiveGoods', 'stockLedger', 'approvePurchases'],
+  Ventas: ['createQuotes', 'issueOrders', 'crmClients', 'pipelineReports'],
+  Finanzas: ['manageReceivables', 'schedulePayments', 'balanceReports', 'expenseControl', 'fullReports'],
+  Compras: ['approvePurchases', 'receiveGoods', 'crmClients', 'inventoryControl', 'schedulePayments'],
+  Almacen: ['inventoryControl', 'stockLedger', 'receiveGoods', 'adjustThresholds'],
+  RRHH: ['manageUsers', 'schedulePayments', 'fullReports'],
+  Auditor: [
+    'fullReports',
+    'balanceReports',
+    'pipelineReports',
+    'stockLedger',
+    'crmClients',
+    'approvePurchases',
+    'inventoryControl',
+  ],
 }
 
 const SECTION_TO_CAPABILITY_BRIDGE: Record<string, Record<string, RoleCapabilityId[]>> = {
@@ -390,6 +526,7 @@ const SECTION_TO_CAPABILITY_BRIDGE: Record<string, Record<string, RoleCapability
     Seguridad: ['sysConfig'],
     Notificaciones: ['adjustThresholds'],
     'Umbrales de stock': ['adjustThresholds', 'sysConfig'],
+    'Importación CSV': ['sysConfig', 'crmClients', 'manageUsers', 'inventoryControl', 'balanceReports', 'approvePurchases'],
     Auditoría: ['sysConfig'],
     Integraciones: ['sysConfig'],
     'Plan y facturación': ['sysConfig'],
@@ -412,12 +549,16 @@ export function deriveCapabilitiesFromSectionPermissions(
 
 export function deriveSectionPermissionsFromCapabilities(
   caps: RoleCapabilityId[],
-  builtInKey?: 'admin' | 'ops' | 'sales' | 'fin'
+  builtInKey?: RoleBuiltInKey
 ): RoleSectionPermissions {
   if (builtInKey === 'admin') return cloneSectionPermissions(DEFAULT_ROLE_SECTION_PERMISSIONS.Administrador)
   if (builtInKey === 'ops') return cloneSectionPermissions(DEFAULT_ROLE_SECTION_PERMISSIONS.Operaciones)
   if (builtInKey === 'sales') return cloneSectionPermissions(DEFAULT_ROLE_SECTION_PERMISSIONS.Ventas)
   if (builtInKey === 'fin') return cloneSectionPermissions(DEFAULT_ROLE_SECTION_PERMISSIONS.Finanzas)
+  if (builtInKey === 'purchasing') return cloneSectionPermissions(DEFAULT_ROLE_SECTION_PERMISSIONS.Compras)
+  if (builtInKey === 'warehouse') return cloneSectionPermissions(DEFAULT_ROLE_SECTION_PERMISSIONS.Almacen)
+  if (builtInKey === 'hr') return cloneSectionPermissions(DEFAULT_ROLE_SECTION_PERMISSIONS.RRHH)
+  if (builtInKey === 'auditor') return cloneSectionPermissions(DEFAULT_ROLE_SECTION_PERMISSIONS.Auditor)
 
   const capSet = new Set(caps)
   const result = buildSectionPermissionsMap('none')
@@ -449,7 +590,7 @@ export const ECOMMERCE_INTEGRATION_SECTION_PERMISSIONS = buildSectionPermissions
   },
 })
 
-export const DEFAULT_ROLE_DEFINITIONS: RoleDefinition[] = [
+export const STANDARD_ROLE_DEFINITIONS: RoleDefinition[] = [
   {
     id: 'Administrador',
     name: 'Administrador General',
@@ -477,11 +618,47 @@ export const DEFAULT_ROLE_DEFINITIONS: RoleDefinition[] = [
   {
     id: 'Finanzas',
     name: 'Finanzas & Contabilidad',
-    description: 'Conciliación bancaria, cuentas por cobrar, pagos a proveedores y flujo de caja.',
+    description: 'Conciliación bancaria, cuentas por cobrar y pagar, gastos, nómina y reportes financieros.',
     capabilities: [...DEFAULT_ROLE_PERMISSIONS.Finanzas],
     sectionPermissions: cloneSectionPermissions(DEFAULT_ROLE_SECTION_PERMISSIONS.Finanzas),
     builtInKey: 'fin',
   },
+  {
+    id: 'Compras',
+    name: 'Compras & Abastecimiento',
+    description: 'Gestión de proveedores, requisiciones, órdenes de compra, recepciones y facturas de proveedor.',
+    capabilities: [...DEFAULT_ROLE_PERMISSIONS.Compras],
+    sectionPermissions: cloneSectionPermissions(DEFAULT_ROLE_SECTION_PERMISSIONS.Compras),
+    builtInKey: 'purchasing',
+  },
+  {
+    id: 'Almacen',
+    name: 'Almacén & Logística',
+    description: 'Control de existencias por sede, kardex, traslados entre almacenes, recepciones y entregas.',
+    capabilities: [...DEFAULT_ROLE_PERMISSIONS.Almacen],
+    sectionPermissions: cloneSectionPermissions(DEFAULT_ROLE_SECTION_PERMISSIONS.Almacen),
+    builtInKey: 'warehouse',
+  },
+  {
+    id: 'RRHH',
+    name: 'Recursos Humanos & Nómina',
+    description: 'Administración del directorio de empleados, corridas de nómina y estructura de áreas.',
+    capabilities: [...DEFAULT_ROLE_PERMISSIONS.RRHH],
+    sectionPermissions: cloneSectionPermissions(DEFAULT_ROLE_SECTION_PERMISSIONS.RRHH),
+    builtInKey: 'hr',
+  },
+  {
+    id: 'Auditor',
+    name: 'Auditoría & Consulta Ejecutiva',
+    description: 'Visualización transversal de solo lectura en operación, finanzas, reportes y bitácora.',
+    capabilities: [...DEFAULT_ROLE_PERMISSIONS.Auditor],
+    sectionPermissions: cloneSectionPermissions(DEFAULT_ROLE_SECTION_PERMISSIONS.Auditor),
+    builtInKey: 'auditor',
+  },
+]
+
+export const DEFAULT_ROLE_DEFINITIONS: RoleDefinition[] = [
+  ...STANDARD_ROLE_DEFINITIONS,
   {
     id: 'role_integracion_ecommerce',
     name: 'Conector Ecommerce API',
@@ -1726,10 +1903,25 @@ export const DEFAULT_WORKSPACE_USERS: WorkspaceUserRecord[] = [
   },
 ]
 
+export const STANDARD_ROLE_IDS = new Set<string>(STANDARD_ROLE_DEFINITIONS.map((r) => r.id))
+
+export const STANDARD_BUILT_IN_KEYS = new Set<RoleBuiltInKey>(
+  STANDARD_ROLE_DEFINITIONS.map((r) => r.builtInKey!).filter(Boolean)
+)
+
 export function isGeneralAdminRole(
   role: Pick<RoleDefinition, 'id' | 'builtInKey'> | null | undefined
 ): boolean {
   return Boolean(role && (role.id === 'Administrador' || role.builtInKey === 'admin'))
+}
+
+export function isStandardSystemRole(
+  role: Pick<RoleDefinition, 'id' | 'builtInKey'> | null | undefined
+): boolean {
+  if (!role) return false
+  if (STANDARD_ROLE_IDS.has(role.id)) return true
+  if (role.builtInKey && STANDARD_BUILT_IN_KEYS.has(role.builtInKey)) return true
+  return Boolean(role.builtInKey)
 }
 
 export function loadStoredWorkspaceUsers(): WorkspaceUserRecord[] {
@@ -1764,9 +1956,11 @@ export function normalizeRoleDefinition(role: RoleDefinition): RoleDefinition {
       sectionPermissions: cloneSectionPermissions(DEFAULT_ROLE_SECTION_PERMISSIONS.Administrador),
     }
   }
+  const stdTemplate = STANDARD_ROLE_DEFINITIONS.find((s) => s.id === role.id)
+  const resolvedBuiltInKey = role.builtInKey || stdTemplate?.builtInKey
   const sectionPermissions = role.sectionPermissions
     ? cloneSectionPermissions(role.sectionPermissions)
-    : deriveSectionPermissionsFromCapabilities(role.capabilities || [], role.builtInKey)
+    : deriveSectionPermissionsFromCapabilities(role.capabilities || [], resolvedBuiltInKey)
   if (role.sectionPermissions?.Finanzas) {
     const legacyGastos = role.sectionPermissions.Finanzas.Gastos
     const legacyCompanyExp = role.sectionPermissions.Finanzas['Gastos de la empresa']
@@ -1807,16 +2001,42 @@ export function normalizeRoleDefinition(role: RoleDefinition): RoleDefinition {
       role.sectionPermissions.Reportes['Resumen ejecutivo'] ||
       'none'
   }
+  if (
+    stdTemplate &&
+    role.sectionPermissions?.Configuración &&
+    role.sectionPermissions.Configuración['Importación CSV'] === undefined
+  ) {
+    sectionPermissions.Configuración['Importación CSV'] =
+      stdTemplate.sectionPermissions?.Configuración?.['Importación CSV'] ?? 'none'
+  }
   const capabilities =
     Array.isArray(role.capabilities) && role.capabilities.length > 0 && !role.sectionPermissions
       ? role.capabilities
       : deriveCapabilitiesFromSectionPermissions(sectionPermissions)
   return {
     ...role,
-    forApiIntegration: Boolean(role.forApiIntegration),
+    builtInKey: resolvedBuiltInKey,
+    forApiIntegration: resolvedBuiltInKey ? false : Boolean(role.forApiIntegration),
     capabilities,
     sectionPermissions,
   }
+}
+
+export function ensureStandardRolesPresent(roles: RoleDefinition[]): RoleDefinition[] {
+  const normalized = roles.map(normalizeRoleDefinition)
+  const byId = new Map(normalized.map((r) => [r.id, r]))
+  const standardList = STANDARD_ROLE_DEFINITIONS.map((std) => {
+    const existing = byId.get(std.id)
+    if (!existing) return normalizeRoleDefinition(std)
+    return normalizeRoleDefinition({
+      ...std,
+      ...existing,
+      builtInKey: std.builtInKey,
+      forApiIntegration: false,
+    })
+  })
+  const customList = normalized.filter((r) => !STANDARD_ROLE_IDS.has(r.id))
+  return [...standardList, ...customList]
 }
 
 export function loadStoredRoleDefinitions(): RoleDefinition[] {
@@ -1825,29 +2045,29 @@ export function loadStoredRoleDefinitions(): RoleDefinition[] {
     if (savedProfiles) {
       const parsed = JSON.parse(savedProfiles) as RoleDefinition[]
       if (Array.isArray(parsed) && parsed.length > 0) {
-        const normalized = parsed.map(normalizeRoleDefinition)
-        const hasAdmin = normalized.some((r) => isGeneralAdminRole(r))
-        return hasAdmin ? normalized : [DEFAULT_ROLE_DEFINITIONS[0], ...normalized]
+        return ensureStandardRolesPresent(parsed)
       }
     }
     const legacyPerms = window.localStorage.getItem(STORAGE_KEYS.roles)
     if (legacyPerms) {
       const parsedLegacy = JSON.parse(legacyPerms) as Record<string, RoleCapabilityId[]>
-      return DEFAULT_ROLE_DEFINITIONS.map((role) => {
-        const caps = isGeneralAdminRole(role)
-          ? [...DEFAULT_ROLE_PERMISSIONS.Administrador]
-          : parsedLegacy[role.id] || role.capabilities
-        return normalizeRoleDefinition({
-          ...role,
-          capabilities: caps,
-          sectionPermissions: deriveSectionPermissionsFromCapabilities(caps, role.builtInKey),
+      return ensureStandardRolesPresent(
+        DEFAULT_ROLE_DEFINITIONS.map((role) => {
+          const caps = isGeneralAdminRole(role)
+            ? [...DEFAULT_ROLE_PERMISSIONS.Administrador]
+            : parsedLegacy[role.id] || role.capabilities
+          return normalizeRoleDefinition({
+            ...role,
+            capabilities: caps,
+            sectionPermissions: deriveSectionPermissionsFromCapabilities(caps, role.builtInKey),
+          })
         })
-      })
+      )
     }
   } catch {
     // fallback to defaults
   }
-  return DEFAULT_ROLE_DEFINITIONS
+  return DEFAULT_ROLE_DEFINITIONS.map(normalizeRoleDefinition)
 }
 
 export function loadStoredExternalIntegrations(roles?: RoleDefinition[]): ExternalIntegrationRecord[] {

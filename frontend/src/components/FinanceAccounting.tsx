@@ -14,6 +14,7 @@ import {
   RotateCcw,
   FileSpreadsheet,
   Trash2,
+  Upload,
 } from 'lucide-react'
 import * as XLSX from 'xlsx'
 import {
@@ -35,6 +36,7 @@ interface FinanceAccountingProps {
   accounts: ChartAccount[]
   onUpdateAccounts: (accounts: ChartAccount[]) => void
   onDeleteAccount?: (accountId: string) => void
+  onImportCsv?: () => void
 }
 
 export type MacroAccountType = 'Todos' | 'Activo' | 'Pasivo' | 'Capital' | 'Ingreso' | 'Gasto'
@@ -83,6 +85,7 @@ export function FinanceAccounting({
   accounts,
   onUpdateAccounts,
   onDeleteAccount,
+  onImportCsv,
 }: FinanceAccountingProps) {
   const toast = useToast()
   const [macroTypeFilter, setMacroTypeFilter] = useState<MacroAccountType>('Todos')
@@ -482,6 +485,16 @@ export function FinanceAccounting({
         </div>
 
         <div className="ops-actions-group">
+          {onImportCsv && (
+            <button
+              type="button"
+              className="button button-secondary"
+              onClick={onImportCsv}
+              title="Importar catálogo de cuentas contables desde CSV UTF-8"
+            >
+              <Upload size={14} /> Importar CSV
+            </button>
+          )}
           <button
             type="button"
             className="button button-secondary"

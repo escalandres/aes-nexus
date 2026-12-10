@@ -2,7 +2,7 @@ import { useState, useMemo, useRef, useEffect, type ReactNode, type KeyboardEven
 import {
   Plus, Search, MoreHorizontal, Package, Tag, Boxes,
   DollarSign, CheckCircle2, XCircle, ArrowUpDown, Eye, Edit3,
-  Trash2, Copy, X, FolderTree, CornerDownLeft, ArrowUpRight, AlertTriangle
+  Trash2, Copy, X, FolderTree, CornerDownLeft, ArrowUpRight, AlertTriangle, Upload
 } from 'lucide-react'
 import type { ProductServiceItem, ItemType, ItemCategory, TaxRate, UnitOfMeasure } from '../data/products'
 import type { InventoryItemLocation, Warehouse } from '../data/operations'
@@ -205,6 +205,7 @@ interface ProductsAndServicesProps {
   onToggleStatus: (item: ProductServiceItem) => void
   onDeleteItem: (item: ProductServiceItem) => void
   onNavigateToInventory?: (sku?: string) => void
+  onImportCsv?: () => void
 }
 
 export function ProductsAndServices({
@@ -220,6 +221,7 @@ export function ProductsAndServices({
   onToggleStatus,
   onDeleteItem,
   onNavigateToInventory,
+  onImportCsv,
 }: ProductsAndServicesProps) {
   const toast = useToast()
   const [searchQuery, setSearchQuery] = useState('')
@@ -616,6 +618,11 @@ export function ProductsAndServices({
           </p>
         </div>
         <div className="crm-section-heading-actions">
+          {onImportCsv && (
+            <button type="button" className="button button-secondary" onClick={onImportCsv}>
+              <Upload size={14} /> Importar CSV
+            </button>
+          )}
           <button className="button button-primary" onClick={handleOpenCreate}>
             <Plus size={15} /> Nuevo artículo
           </button>

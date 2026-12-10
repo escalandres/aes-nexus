@@ -38,6 +38,7 @@ import {
   Check,
   GitBranch,
   Network,
+  Upload,
 } from 'lucide-react'
 import {
   ResponsiveContainer,
@@ -171,6 +172,7 @@ interface AdministrationSectionProps {
   canCreateInTab?: (tab: AdminSectionTab) => boolean
   canEditInTab?: (tab: AdminSectionTab) => boolean
   canDeleteInTab?: (tab: AdminSectionTab) => boolean
+  onImportCsv?: (entityKey: 'subsidiaries' | 'departments' | 'locations') => void
 }
 
 const LOCATION_TYPES: LocationType[] = [
@@ -315,6 +317,7 @@ export function AdministrationSection({
   canCreateInTab,
   canEditInTab,
   canDeleteInTab,
+  onImportCsv,
 }: AdministrationSectionProps) {
   const toast = useToast()
   const { t, formatDate, formatTime, countryProfile, reportingCurrency, activeOperatingCurrencies } = useI18n()
@@ -1675,6 +1678,16 @@ export function AdministrationSection({
                   </button>
                 </div>
 
+                {canCreateSub && onImportCsv && (
+                  <button
+                    type="button"
+                    className="button button-secondary"
+                    onClick={() => onImportCsv('subsidiaries')}
+                  >
+                    <Upload size={14} /> Importar CSV
+                  </button>
+                )}
+
                 {canCreateSub && (
                   <button
                     className="button button-primary"
@@ -2100,6 +2113,15 @@ export function AdministrationSection({
             </div>
 
             <div className="ops-actions-group">
+              {canCreateDept && onImportCsv && (
+                <button
+                  type="button"
+                  className="button button-secondary"
+                  onClick={() => onImportCsv('departments')}
+                >
+                  <Upload size={14} /> Importar CSV
+                </button>
+              )}
               {canCreateDept && (
                 <button
                   className="button button-primary"
@@ -2293,6 +2315,15 @@ export function AdministrationSection({
             </div>
 
             <div className="ops-actions-group">
+              {canCreateLoc && onImportCsv && (
+                <button
+                  type="button"
+                  className="button button-secondary"
+                  onClick={() => onImportCsv('locations')}
+                >
+                  <Upload size={14} /> Importar CSV
+                </button>
+              )}
               {canCreateLoc && (
                 <button
                   className="button button-primary"

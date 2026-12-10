@@ -20,6 +20,7 @@ import {
   XCircle,
   Clock,
   PackageCheck,
+  Upload,
 } from 'lucide-react'
 import type {
   Warehouse,
@@ -58,6 +59,7 @@ interface OperationsInventoryProps {
   onDeleteInventoryItem?: (itemId: string) => void
   onDeleteTransfer?: (transferId: string) => void
   onStartTransfer?: (item?: InventoryItemLocation) => void
+  onImportCsv?: () => void
 }
 
 const money = (val: number) =>
@@ -90,6 +92,7 @@ export function OperationsInventory({
   onDeleteInventoryItem,
   onDeleteTransfer,
   onStartTransfer,
+  onImportCsv,
 }: OperationsInventoryProps) {
   const toast = useToast()
   const [selectedWarehouseId, setSelectedWarehouseId] = useState<string>('all')
@@ -1395,6 +1398,16 @@ export function OperationsInventory({
         </div>
 
         <div className="ops-actions-group">
+          {onImportCsv && (
+            <button
+              type="button"
+              className="button button-secondary"
+              onClick={onImportCsv}
+              title="Importar existencias de inventario desde archivo CSV UTF-8"
+            >
+              <Upload size={14} /> Importar CSV
+            </button>
+          )}
           <button
             type="button"
             className="button button-secondary ops-export-main-btn"

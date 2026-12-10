@@ -61,6 +61,7 @@ import type {
 } from '../components/AdministrationSection'
 import {
   deriveCapabilitiesFromSectionPermissions,
+  ensureStandardRolesPresent,
   getSectionApiEndpoint,
   levelAllowsHttpMethod,
   type CommercialCategory,
@@ -71,6 +72,7 @@ import {
   type ExternalIntegrationLog,
   type ExternalIntegrationRecord,
   type ExternalSystemType,
+  type RoleBuiltInKey,
   type RoleDefinition,
   type RoleSectionPermissions,
   type WorkspaceUserRecord,
@@ -3204,7 +3206,7 @@ interface BackendRoleRow {
   name: string
   description: string
   sectionPermissions: RoleSectionPermissions
-  builtInKey?: 'admin' | 'ops' | 'sales' | 'fin' | null
+  builtInKey?: RoleBuiltInKey | null
   forApiIntegration?: boolean
 }
 
@@ -3255,10 +3257,23 @@ interface BackendCommercialRow {
   updatedAt: string
 }
 
+const VALID_BUILTIN_KEYS = new Set<RoleBuiltInKey>([
+  'admin',
+  'ops',
+  'sales',
+  'fin',
+  'purchasing',
+  'warehouse',
+  'hr',
+  'auditor',
+])
+
 function normalizeBuiltInKey(
-  raw?: 'admin' | 'ops' | 'sales' | 'fin' | null
+  raw?: RoleBuiltInKey | string | null
 ): RoleDefinition['builtInKey'] {
-  if (raw === 'admin' || raw === 'ops' || raw === 'sales' || raw === 'fin') return raw
+  if (raw && VALID_BUILTIN_KEYS.has(raw as RoleBuiltInKey)) {
+    return raw as RoleBuiltInKey
+  }
   return undefined
 }
 
@@ -3438,7 +3453,7 @@ export function mapBackendCommercialToRecord(row: BackendCommercialRow): Commerc
 export async function fetchRolesApi(): Promise<RoleDefinition[]> {
   if (!isApiAuthenticated()) return []
   const res = await apiRequest<{ data: BackendRoleRow[] }>('/configuracion/roles', { method: 'GET' })
-  return unwrapList<BackendRoleRow>(res).map(mapBackendRoleToDefinition)
+  return ensureStandardRolesPresent(unwrapList<BackendRoleRow>(res).map(mapBackendRoleToDefinition))
 }
 
 export async function saveRoleApi(

@@ -24,6 +24,13 @@ import {
   type WorkspaceSettingsEntity,
 } from '../db/storage.ts'
 import type { PaginatedResult, PaginationQuery, RoleSectionPermissions } from '../types/common.ts'
+import {
+  STANDARD_SYSTEM_ROLES,
+  getStandardRoleSortRank,
+  hydrateMissingStandardRoleSections,
+  isProtectedStandardRole,
+  type BuiltInRoleKey,
+} from '../constants/standardRoles.ts'
 import { hashPassword } from '../utils/passwordHash.ts'
 
 export interface PublicWorkspaceUser {
@@ -116,7 +123,7 @@ interface PgRoleRow extends QueryResultRow {
   name: string
   description: string
   section_permissions: RoleSectionPermissions | null
-  built_in_key: 'admin' | 'ops' | 'sales' | 'fin' | null
+  built_in_key: BuiltInRoleKey | null
   for_api_integration: boolean
   external_id: string | null
   external_source: string | null
@@ -814,27 +821,117 @@ export class ConfiguracionRepository {
   }
 
   // --------------------------------------------------------------------------
-  // Roles RBAC
+  // Roles RBAC (with automatic idempotent provisioning of standard system roles)
   // --------------------------------------------------------------------------
+  async ensureStandardRolesForOrganization(organizationId: string): Promise<void> {
+    if (isPostgresEnabled()) {
+      for (const role of STANDARD_SYSTEM_ROLES) {
+        await queryPg(
+          `
+            INSERT INTO cfg_roles (
+              id, organization_id, name, description, capabilities, section_permissions, built_in_key, for_api_integration
+            )
+            VALUES ($1, $2, $3, $4, '{}', $5::jsonb, $6, FALSE)
+            ON CONFLICT (organization_id, id) DO UPDATE
+              SET built_in_key = COALESCE(cfg_roles.built_in_key, EXCLUDED.built_in_key),
+                  for_api_integration = FALSE,
+                  deleted_at = NULL
+              WHERE cfg_roles.deleted_at IS NOT NULL
+                 OR cfg_roles.built_in_key IS NULL
+                 OR cfg_roles.for_api_integration = TRUE
+          `,
+          [
+            role.id,
+            organizationId,
+            role.name,
+            role.description,
+            JSON.stringify(role.sectionPermissions),
+            role.builtInKey,
+          ]
+        )
+      }
+      return
+    }
+
+    const db = readDb()
+    const now = new Date().toISOString()
+    let dirty = false
+    for (const role of STANDARD_SYSTEM_ROLES) {
+      const idx = db.roles.findIndex((r) => r.organizationId === organizationId && r.id === role.id)
+      if (idx === -1) {
+        db.roles.push({
+          id: role.id,
+          organizationId,
+          name: role.name,
+          description: role.description,
+          sectionPermissions: structuredClone(role.sectionPermissions),
+          builtInKey: role.builtInKey,
+          forApiIntegration: false,
+          externalId: null,
+          externalSource: null,
+          externalSyncedAt: null,
+          createdAt: now,
+          updatedAt: now,
+          deletedAt: null,
+        })
+        dirty = true
+      } else {
+        const curr = db.roles[idx]
+        if (curr.deletedAt || !curr.builtInKey || curr.forApiIntegration) {
+          db.roles[idx] = {
+            ...curr,
+            builtInKey: curr.builtInKey || role.builtInKey,
+            forApiIntegration: false,
+            deletedAt: null,
+            updatedAt: now,
+          }
+          dirty = true
+        }
+      }
+    }
+    if (dirty) persistDb(db)
+  }
+
+  private sortRolesCanonically(roles: RoleDefinitionEntity[]): RoleDefinitionEntity[] {
+    return [...roles].sort((a, b) => {
+      const rankA = getStandardRoleSortRank(a.id)
+      const rankB = getStandardRoleSortRank(b.id)
+      if (rankA !== rankB) return rankA - rankB
+      return a.createdAt.localeCompare(b.createdAt)
+    })
+  }
+
   async listRoles(organizationId: string): Promise<RoleDefinitionEntity[]> {
     if (isPostgresEnabled()) {
-      const res = await queryPg<PgRoleRow>(
-        `
-          SELECT id, organization_id, name, description, section_permissions, built_in_key,
-                 for_api_integration, external_id, external_source, external_synced_at,
-                 created_at, updated_at, deleted_at
-          FROM cfg_roles
-          WHERE organization_id = $1 AND deleted_at IS NULL
-          ORDER BY created_at ASC
-        `,
-        [organizationId]
-      )
-      return res.rows.map((r) => ({
+      const fetchActive = () =>
+        queryPg<PgRoleRow>(
+          `
+            SELECT id, organization_id, name, description, section_permissions, built_in_key,
+                   for_api_integration, external_id, external_source, external_synced_at,
+                   created_at, updated_at, deleted_at
+            FROM cfg_roles
+            WHERE organization_id = $1 AND deleted_at IS NULL
+            ORDER BY created_at ASC
+          `,
+          [organizationId]
+        )
+
+      let res = await fetchActive()
+      const missingOrIncomplete = STANDARD_SYSTEM_ROLES.some((std) => {
+        const found = res.rows.find((r) => r.id === std.id)
+        return !found || found.built_in_key !== std.builtInKey || found.for_api_integration
+      })
+      if (missingOrIncomplete) {
+        await this.ensureStandardRolesForOrganization(organizationId)
+        res = await fetchActive()
+      }
+
+      const mapped = res.rows.map((r) => ({
         id: r.id,
         organizationId: r.organization_id,
         name: r.name,
         description: r.description,
-        sectionPermissions: r.section_permissions || {},
+        sectionPermissions: hydrateMissingStandardRoleSections(r.id, r.built_in_key, r.section_permissions),
         builtInKey: r.built_in_key ?? undefined,
         forApiIntegration: Boolean(r.for_api_integration),
         externalId: r.external_id,
@@ -844,9 +941,19 @@ export class ConfiguracionRepository {
         updatedAt: toIsoString(r.updated_at),
         deletedAt: toNullableIsoString(r.deleted_at),
       }))
+      return this.sortRolesCanonically(mapped)
     }
+
+    await this.ensureStandardRolesForOrganization(organizationId)
     const db = readDb()
-    return db.roles.filter((r) => r.organizationId === organizationId && !r.deletedAt)
+    return this.sortRolesCanonically(
+      db.roles
+        .filter((r) => r.organizationId === organizationId && !r.deletedAt)
+        .map((r) => ({
+          ...r,
+          sectionPermissions: hydrateMissingStandardRoleSections(r.id, r.builtInKey, r.sectionPermissions),
+        }))
+    )
   }
 
   async findRoleById(organizationId: string, roleId: string): Promise<RoleDefinitionEntity | undefined> {
@@ -988,15 +1095,24 @@ export class ConfiguracionRepository {
   }
 
   async softDeleteRole(organizationId: string, roleId: string): Promise<boolean> {
+    if (isProtectedStandardRole({ id: roleId })) {
+      return false
+    }
     if (isPostgresEnabled()) {
       const res = await queryPg(
-        `UPDATE cfg_roles SET deleted_at = NOW() WHERE organization_id = $1 AND id = $2 AND deleted_at IS NULL`,
+        `UPDATE cfg_roles SET deleted_at = NOW() WHERE organization_id = $1 AND id = $2 AND built_in_key IS NULL AND deleted_at IS NULL`,
         [organizationId, roleId]
       )
       return (res.rowCount || 0) > 0
     }
     const db = readDb()
-    const idx = db.roles.findIndex((r) => r.organizationId === organizationId && r.id === roleId && !r.deletedAt)
+    const idx = db.roles.findIndex(
+      (r) =>
+        r.organizationId === organizationId &&
+        r.id === roleId &&
+        !r.deletedAt &&
+        !isProtectedStandardRole(r)
+    )
     if (idx === -1) return false
     db.roles[idx] = { ...db.roles[idx], deletedAt: new Date().toISOString() }
     persistDb(db)
@@ -2652,6 +2768,8 @@ export class ConfiguracionRepository {
 
       persistDb(db)
     }
+
+    await this.ensureStandardRolesForOrganization(organizationId)
 
     const totalDeletedRecords = Object.values(deletedByTable).reduce((acc, v) => acc + v, 0)
     return {

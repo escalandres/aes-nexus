@@ -36,6 +36,7 @@ export interface EmployeeRecord {
   subsidiaryName?: string
   additionalSubsidiaryIds?: string[]
   subsidiaryAssignments?: EmployeeSubsidiaryAssignment[]
+  country?: string
   contractType: ContractType
   hireDate: string
   status: EmployeeStatus

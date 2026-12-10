@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { Pool, type PoolClient, type QueryResult, type QueryResultRow } from 'pg'
 import { env, isValidPostgresUrl } from '../config/env.ts'
+import { STANDARD_SYSTEM_ROLES } from '../constants/standardRoles.ts'
 import type { PaginationMeta, PaginationQuery } from '../types/common.ts'
 
 export const DEFAULT_ORG_ID = '00000000-0000-4000-8000-000000000001'
@@ -408,57 +409,26 @@ async function runIdempotentSchemaEnhancements(client: PoolClient): Promise<void
     [DEFAULT_ORG_ID, 'brujula-estudio', 'Brújula Estudio S.A. de C.V.']
   )
 
-  const defaultRoles = [
-    {
-      id: 'Administrador',
-      name: 'Administrador General',
-      description: 'Control total del espacio de trabajo, configuración y módulos.',
-      builtInKey: 'admin',
-      permissions: {
-        CRM: { Resumen: 'full', Clientes: 'full', Proveedores: 'full', Empleados: 'full', Nómina: 'full', Oportunidades: 'full', Actividades: 'full' },
-        Ventas: { Catálogo: 'full', Cotizaciones: 'full', Pedidos: 'full', Facturas: 'full', Devoluciones: 'full', Resumen: 'full' },
-        Compras: { Resumen: 'full', Requisiciones: 'full', 'Órdenes de compra': 'full', Recepciones: 'full', Facturas: 'full', Devoluciones: 'full' },
-        Operaciones: { Inventario: 'full', Traslados: 'full', Compras: 'full', Entregas: 'full', Resumen: 'full' },
-        Finanzas: { Cobros: 'full', Pagos: 'full', 'Pagos Bancarios': 'full', 'Cuentas contables': 'full', Resumen: 'full' },
-        Gastos: { 'Resumen y control': 'full', 'Registro y pólizas': 'full', 'Presupuestos y alertas': 'full', 'Gastos recurrentes': 'full' },
-        Reportes: { 'Resumen ejecutivo': 'full', 'Estado de Resultados': 'full', 'Finanzas y Tesorería': 'full', 'CxP y Pagos EBP': 'full', 'Ventas y CxC': 'full', 'Compras e Inventario': 'full', 'Nómina y RRHH': 'full' },
-        Administración: { Subsidiarias: 'full', Departamentos: 'full', Ubicaciones: 'full', 'Flujos de devoluciones': 'full', Resumen: 'full', 'Historial de Auditoría': 'full' },
-        Configuración: { General: 'full', Organización: 'full', 'Idioma y región': 'full', Monedas: 'full', Usuarios: 'full', 'Roles y permisos': 'full', Seguridad: 'full', Apariencia: 'full', Notificaciones: 'full', 'Umbrales de stock': 'full', Auditoría: 'full', Integraciones: 'full', 'Plan y facturación': 'full' },
-      },
-    },
-    {
-      id: 'Operaciones',
-      name: 'Gerencia de Operaciones',
-      description: 'Gestión de inventario, almacenes, compras y entregas.',
-      builtInKey: 'ops',
-      permissions: {
-        CRM: { Proveedores: 'view' },
-        Compras: { Resumen: 'view', Requisiciones: 'create', 'Órdenes de compra': 'edit', Recepciones: 'edit', Facturas: 'view', Devoluciones: 'edit' },
-        Operaciones: { Inventario: 'edit', Traslados: 'edit', Compras: 'view', Entregas: 'edit', Resumen: 'view' },
-      },
-    },
-    {
-      id: 'Ventas',
-      name: 'Equipo Comercial & Ventas',
-      description: 'Gestión de clientes, catálogo, cotizaciones y pedidos.',
-      builtInKey: 'sales',
-      permissions: {
-        CRM: { Resumen: 'view', Clientes: 'edit', Proveedores: 'view', Oportunidades: 'full', Actividades: 'full' },
-        Ventas: { Catálogo: 'view', Cotizaciones: 'full', Pedidos: 'edit', Facturas: 'create', Devoluciones: 'edit', Resumen: 'view' },
-      },
-    },
-  ]
-
-  for (const role of defaultRoles) {
+  for (const role of STANDARD_SYSTEM_ROLES) {
     await client.query(
       `
         INSERT INTO cfg_roles (
           id, organization_id, name, description, capabilities, section_permissions, built_in_key, for_api_integration
         )
         VALUES ($1, $2, $3, $4, '{}', $5::jsonb, $6, FALSE)
-        ON CONFLICT (organization_id, id) DO NOTHING
+        ON CONFLICT (organization_id, id) DO UPDATE
+          SET built_in_key = COALESCE(cfg_roles.built_in_key, EXCLUDED.built_in_key),
+              for_api_integration = FALSE,
+              deleted_at = NULL
       `,
-      [role.id, DEFAULT_ORG_ID, role.name, role.description, JSON.stringify(role.permissions), role.builtInKey]
+      [
+        role.id,
+        DEFAULT_ORG_ID,
+        role.name,
+        role.description,
+        JSON.stringify(role.sectionPermissions),
+        role.builtInKey,
+      ]
     )
   }
 

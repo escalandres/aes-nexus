@@ -19,6 +19,11 @@ import {
   type RefreshTokenRecord,
   type RoleDefinitionEntity,
 } from '../db/storage.ts'
+import {
+  STANDARD_SYSTEM_ROLES,
+  hydrateMissingStandardRoleSections,
+  type BuiltInRoleKey,
+} from '../constants/standardRoles.ts'
 import type { RoleSectionPermissions } from '../types/common.ts'
 import { AppError } from '../errors/AppError.ts'
 import { hashPassword } from '../utils/passwordHash.ts'
@@ -82,47 +87,6 @@ export interface StoredMfaCredential {
   pendingWebAuthnChallenge?: PendingWebAuthnChallenge | null
 }
 
-const DEFAULT_BUILTIN_ROLES = [
-  {
-    id: 'Administrador',
-    name: 'Administrador General',
-    description: 'Control total del espacio de trabajo, configuración y módulos.',
-    builtInKey: 'admin' as const,
-    permissions: {
-      CRM: { Resumen: 'full', Clientes: 'full', Proveedores: 'full', Empleados: 'full', Nómina: 'full', Oportunidades: 'full', Actividades: 'full' },
-      Ventas: { Catálogo: 'full', Cotizaciones: 'full', Pedidos: 'full', Facturas: 'full', Devoluciones: 'full', Resumen: 'full' },
-      Compras: { Resumen: 'full', Requisiciones: 'full', 'Órdenes de compra': 'full', Recepciones: 'full', Facturas: 'full', Devoluciones: 'full' },
-      Operaciones: { Inventario: 'full', Traslados: 'full', Compras: 'full', Entregas: 'full', Resumen: 'full' },
-      Finanzas: { Cobros: 'full', Pagos: 'full', 'Pagos Bancarios': 'full', 'Cuentas contables': 'full', Resumen: 'full' },
-      Gastos: { 'Resumen y control': 'full', 'Registro y pólizas': 'full', 'Presupuestos y alertas': 'full', 'Gastos recurrentes': 'full' },
-      Reportes: { 'Resumen ejecutivo': 'full', 'Estado de Resultados': 'full', 'Finanzas y Tesorería': 'full', 'CxP y Pagos EBP': 'full', 'Ventas y CxC': 'full', 'Compras e Inventario': 'full', 'Nómina y RRHH': 'full' },
-      Administración: { Subsidiarias: 'full', Departamentos: 'full', Ubicaciones: 'full', 'Flujos de devoluciones': 'full', Resumen: 'full', 'Historial de Auditoría': 'full' },
-      Configuración: { General: 'full', Organización: 'full', 'Idioma y región': 'full', Monedas: 'full', Usuarios: 'full', 'Roles y permisos': 'full', Seguridad: 'full', Apariencia: 'full', Notificaciones: 'full', 'Umbrales de stock': 'full', Auditoría: 'full', Integraciones: 'full', 'Plan y facturación': 'full' },
-    },
-  },
-  {
-    id: 'Operaciones',
-    name: 'Gerencia de Operaciones',
-    description: 'Gestión de inventario, almacenes, compras y entregas.',
-    builtInKey: 'ops' as const,
-    permissions: {
-      CRM: { Proveedores: 'view' },
-      Compras: { Resumen: 'view', Requisiciones: 'create', 'Órdenes de compra': 'edit', Recepciones: 'edit', Facturas: 'view', Devoluciones: 'edit' },
-      Operaciones: { Inventario: 'edit', Traslados: 'edit', Compras: 'view', Entregas: 'edit', Resumen: 'view' },
-    },
-  },
-  {
-    id: 'Ventas',
-    name: 'Equipo Comercial & Ventas',
-    description: 'Gestión de clientes, catálogo, cotizaciones y pedidos.',
-    builtInKey: 'sales' as const,
-    permissions: {
-      CRM: { Resumen: 'view', Clientes: 'edit', Proveedores: 'view', Oportunidades: 'full', Actividades: 'full' },
-      Ventas: { Catálogo: 'view', Cotizaciones: 'full', Pedidos: 'edit', Facturas: 'create', Devoluciones: 'edit', Resumen: 'view' },
-    },
-  },
-] as const
-
 interface MembershipRow extends QueryResultRow {
   organization_id: string
   role_ids: string[] | null
@@ -134,7 +98,7 @@ interface RoleRow extends QueryResultRow {
   name: string
   description: string
   section_permissions: RoleSectionPermissions | null
-  built_in_key: 'admin' | 'ops' | 'sales' | 'fin' | null
+  built_in_key: BuiltInRoleKey | null
   for_api_integration: boolean
   external_id: string | null
   external_source: string | null
@@ -190,7 +154,7 @@ function mapRoleRow(row: RoleRow): RoleDefinitionEntity {
     organizationId: row.organization_id,
     name: row.name,
     description: row.description,
-    sectionPermissions: row.section_permissions || {},
+    sectionPermissions: hydrateMissingStandardRoleSections(row.id, row.built_in_key, row.section_permissions),
     builtInKey: row.built_in_key ?? undefined,
     forApiIntegration: Boolean(row.for_api_integration),
     externalId: row.external_id,
@@ -551,9 +515,12 @@ export class AuthRepository {
     }
 
     const db = readDb()
-    return db.roles.filter(
-      (r) => r.organizationId === organizationId && !r.deletedAt && roleIds.includes(r.id)
-    )
+    return db.roles
+      .filter((r) => r.organizationId === organizationId && !r.deletedAt && roleIds.includes(r.id))
+      .map((r) => ({
+        ...r,
+        sectionPermissions: hydrateMissingStandardRoleSections(r.id, r.builtInKey, r.sectionPermissions),
+      }))
   }
 
   async listRolesForUserInOrg(userId: string, organizationId: string): Promise<RoleDefinitionEntity[]> {
@@ -769,26 +736,29 @@ export class AuthRepository {
             `,
             [targetOrgId, initialSlug, 'Nueva Empresa']
           )
+        }
 
-          for (const role of DEFAULT_BUILTIN_ROLES) {
-            await client.query(
-              `
-                INSERT INTO cfg_roles (
-                  id, organization_id, name, description, capabilities, section_permissions, built_in_key, for_api_integration
-                )
-                VALUES ($1, $2, $3, $4, '{}', $5::jsonb, $6, FALSE)
-                ON CONFLICT (organization_id, id) DO NOTHING
-              `,
-              [
-                role.id,
-                targetOrgId,
-                role.name,
-                role.description,
-                JSON.stringify(role.permissions),
-                role.builtInKey,
-              ]
-            )
-          }
+        for (const role of STANDARD_SYSTEM_ROLES) {
+          await client.query(
+            `
+              INSERT INTO cfg_roles (
+                id, organization_id, name, description, capabilities, section_permissions, built_in_key, for_api_integration
+              )
+              VALUES ($1, $2, $3, $4, '{}', $5::jsonb, $6, FALSE)
+              ON CONFLICT (organization_id, id) DO UPDATE
+                SET built_in_key = COALESCE(cfg_roles.built_in_key, EXCLUDED.built_in_key),
+                    for_api_integration = FALSE,
+                    deleted_at = NULL
+            `,
+            [
+              role.id,
+              targetOrgId,
+              role.name,
+              role.description,
+              JSON.stringify(role.sectionPermissions),
+              role.builtInKey,
+            ]
+          )
         }
 
         await client.query(
@@ -872,13 +842,18 @@ export class AuthRepository {
         createdAt: now,
         updatedAt: now,
       })
-      for (const role of DEFAULT_BUILTIN_ROLES) {
+    }
+    for (const role of STANDARD_SYSTEM_ROLES) {
+      const existingRoleIdx = db.roles.findIndex(
+        (r) => r.organizationId === targetOrgId && r.id === role.id
+      )
+      if (existingRoleIdx === -1) {
         db.roles.push({
           id: role.id,
           organizationId: targetOrgId,
           name: role.name,
           description: role.description,
-          sectionPermissions: role.permissions as unknown as RoleSectionPermissions,
+          sectionPermissions: structuredClone(role.sectionPermissions),
           builtInKey: role.builtInKey,
           forApiIntegration: false,
           externalId: null,
@@ -888,6 +863,14 @@ export class AuthRepository {
           updatedAt: now,
           deletedAt: null,
         })
+      } else if (db.roles[existingRoleIdx].deletedAt || !db.roles[existingRoleIdx].builtInKey) {
+        db.roles[existingRoleIdx] = {
+          ...db.roles[existingRoleIdx],
+          builtInKey: db.roles[existingRoleIdx].builtInKey || role.builtInKey,
+          forApiIntegration: false,
+          deletedAt: null,
+          updatedAt: now,
+        }
       }
     }
 

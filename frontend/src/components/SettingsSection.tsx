@@ -62,7 +62,9 @@ import {
 } from 'lucide-react'
 import { useToast } from './Toast'
 import { CompanyBuildingLoader } from './AccountSetupWizard'
+import { CsvImportWorkspace } from './CsvImportWorkspace'
 import { Fido2SecuritySkeleton, SettingsSectionSkeleton } from './DbSkeletons'
+import type { CsvImportExecuteResult } from '../services/csvImportService'
 import CountryDropdown from './CountryDropdown'
 import { CountryFlag } from './CountryFlag'
 import { useI18n } from '../i18n/I18nContext'
@@ -106,6 +108,7 @@ import {
   getSectionApiEndpoint,
   getWorkspaceUserRoleIds,
   isGeneralAdminRole,
+  isStandardSystemRole,
   levelAllowsHttpMethod,
   loadDefaultNewUserRole,
   loadStoredAuditEvents,
@@ -303,6 +306,7 @@ export interface SettingsSectionProps {
   onResetTransactionalData?: () => void
   onResetAllWorkspaceData?: () => void
   onAccountRefreshed?: (result: AccountRefreshExecuteResult) => void | Promise<void>
+  onCsvImportSuccess?: (result: CsvImportExecuteResult) => void | Promise<void>
 }
 
 export function SettingsSection({
@@ -335,6 +339,7 @@ export function SettingsSection({
   onResetTransactionalData,
   onResetAllWorkspaceData,
   onAccountRefreshed,
+  onCsvImportSuccess,
 }: SettingsSectionProps) {
   const toast = useToast()
   const {
@@ -1897,6 +1902,10 @@ export function SettingsSection({
     if (roleId === 'Operaciones') return t('settings.roles.roleLabel.Operaciones')
     if (roleId === 'Ventas') return t('settings.roles.roleLabel.Ventas')
     if (roleId === 'Finanzas') return t('settings.roles.roleLabel.Finanzas')
+    if (roleId === 'Compras') return t('settings.roles.roleLabel.Compras')
+    if (roleId === 'Almacen') return t('settings.roles.roleLabel.Almacen')
+    if (roleId === 'RRHH') return t('settings.roles.roleLabel.RRHH')
+    if (roleId === 'Auditor') return t('settings.roles.roleLabel.Auditor')
     const found = roleDefinitions.find((r) => r.id === roleId)
     return found ? found.name : roleId
   }
@@ -1906,6 +1915,10 @@ export function SettingsSection({
     if (role.builtInKey === 'ops') return t('settings.roles.ops.name')
     if (role.builtInKey === 'sales') return t('settings.roles.sales.name')
     if (role.builtInKey === 'fin') return t('settings.roles.fin.name')
+    if (role.builtInKey === 'purchasing') return t('settings.roles.purchasing.name')
+    if (role.builtInKey === 'warehouse') return t('settings.roles.warehouse.name')
+    if (role.builtInKey === 'hr') return t('settings.roles.hr.name')
+    if (role.builtInKey === 'auditor') return t('settings.roles.auditor.name')
     return role.name
   }
 
@@ -1914,6 +1927,10 @@ export function SettingsSection({
     if (role.builtInKey === 'ops') return t('settings.roles.ops.desc')
     if (role.builtInKey === 'sales') return t('settings.roles.sales.desc')
     if (role.builtInKey === 'fin') return t('settings.roles.fin.desc')
+    if (role.builtInKey === 'purchasing') return t('settings.roles.purchasing.desc')
+    if (role.builtInKey === 'warehouse') return t('settings.roles.warehouse.desc')
+    if (role.builtInKey === 'hr') return t('settings.roles.hr.desc')
+    if (role.builtInKey === 'auditor') return t('settings.roles.auditor.desc')
     return role.description || t('settings.roles.defaultCustomDesc')
   }
 
@@ -3186,9 +3203,16 @@ export function SettingsSection({
   }
 
   const handleDeleteRole = (role: RoleDefinition) => {
-    if (role.id === 'Administrador' || role.builtInKey === 'admin') {
+    if (isGeneralAdminRole(role)) {
       toast.warning(
         t('settings.roles.protectedAdminToast'),
+        t('settings.item.Roles y permisos')
+      )
+      return
+    }
+    if (isStandardSystemRole(role)) {
+      toast.warning(
+        t('settings.roles.protectedStandardToast'),
         t('settings.item.Roles y permisos')
       )
       return
@@ -5270,6 +5294,7 @@ export function SettingsSection({
     {
       label: t('settings.group.services'),
       items: [
+        { name: 'Importación CSV', label: t('settings.item.Importación CSV'), icon: Upload, badge: t('settings.badge.utf8') },
         { name: 'Integraciones', label: t('settings.item.Integraciones'), icon: Plug, badge: t('settings.badge.connectors') },
         { name: 'Plan y facturación', label: t('settings.item.Plan y facturación'), icon: CreditCard },
       ],
@@ -7690,6 +7715,21 @@ export function SettingsSection({
                                 onClick={() => handleOpenRoleModal(role)}
                               >
                                 Ver permisos &rarr;
+                              </button>
+                            </>
+                          ) : isStandardSystemRole(role) ? (
+                            <>
+                              <span className="role-standard-meta">
+                                <LockKeyhole size={12} /> {t('settings.roles.standardProtectedLabel')}
+                              </span>
+                              <button
+                                type="button"
+                                className="button button-ghost button-sm"
+                                onClick={() => handleOpenRoleModal(role)}
+                              >
+                                {canEditRoles
+                                  ? `${t('settings.roles.editPermissionsBtn')} →`
+                                  : 'Ver permisos →'}
                               </button>
                             </>
                           ) : (
@@ -11667,6 +11707,10 @@ export function SettingsSection({
               )}
             </div>
             )
+          )}
+
+          {activeSetting === 'Importación CSV' && (
+            <CsvImportWorkspace onImportSuccess={onCsvImportSuccess} />
           )}
         </div>
       </div>

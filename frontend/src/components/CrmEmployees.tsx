@@ -14,14 +14,18 @@ import {
   MapPin,
   Phone,
   Plus,
+  RotateCcw,
   Search,
   ShieldCheck,
   Trash2,
   UserCheck,
   Users,
   Wallet,
+  Upload,
   X,
 } from 'lucide-react'
+import CountryDropdown, { countries, findCountry } from './CountryDropdown'
+import { CountryFlag } from './CountryFlag'
 import {
   isEmployeeSystemUser,
   type ContractType,
@@ -48,6 +52,7 @@ import type {
   PhysicalLocationRecord,
   SubsidiaryRecord,
 } from './AdministrationSection'
+import { buildAndDownloadUtf8Csv } from '../services/csvImportService'
 import { useToast } from './Toast'
 
 interface CrmEmployeesProps {
@@ -60,6 +65,7 @@ interface CrmEmployeesProps {
   onUpdateEmployee: (employee: EmployeeRecord) => void
   onDeleteEmployee?: (employeeId: string) => void
   onNavigateSettingsRoles?: () => void
+  onImportCsv?: () => void
 }
 
 const money = (value: number) =>
@@ -87,6 +93,7 @@ export function CrmEmployees({
   onUpdateEmployee,
   onDeleteEmployee,
   onNavigateSettingsRoles,
+  onImportCsv,
 }: CrmEmployeesProps) {
   const toast = useToast()
   const { t, countryProfile, reportingCurrency } = useI18n()
@@ -128,6 +135,7 @@ export function CrmEmployees({
 
   // Filters
   const [searchQuery, setSearchQuery] = useState('')
+  const [countryFilter, setCountryFilter] = useState('Todos')
   const [subsidiaryFilter, setSubsidiaryFilter] = useState('Todos')
   const [departmentFilter, setDepartmentFilter] = useState('Todos')
   const [locationFilter, setLocationFilter] = useState('Todos')
@@ -153,6 +161,7 @@ export function CrmEmployees({
   const [selectedRoles, setSelectedRoles] = useState<RoleKey[]>([])
   const [departmentId, setDepartmentId] = useState('')
   const [locationId, setLocationId] = useState('')
+  const [employeeCountry, setEmployeeCountry] = useState('')
   const [primarySubsidiaryId, setPrimarySubsidiaryId] = useState('')
   const [additionalSubsidiaryIds, setAdditionalSubsidiaryIds] = useState<string[]>([])
   const [assignmentReasons, setAssignmentReasons] = useState<Record<string, string>>({})
@@ -174,6 +183,71 @@ export function CrmEmployees({
     () => new Map(subsidiaries.map((sub) => [sub.id, sub])),
     [subsidiaries]
   )
+
+  const locationById = useMemo(
+    () => new Map(locations.map((loc) => [loc.id, loc])),
+    [locations]
+  )
+
+  const getEmployeeCountryFilterEntry = (
+    emp: EmployeeRecord
+  ): { key: string; label: string; code?: string } => {
+    const loc = emp.locationId ? locationById.get(emp.locationId) : undefined
+    const primarySub = emp.subsidiaryId ? subsidiaryById.get(emp.subsidiaryId) : undefined
+    const raw = (emp.country || loc?.country || primarySub?.country || '').trim()
+    if (!raw) {
+      return { key: '__unassigned__', label: 'Sin país especificado' }
+    }
+    const matched = findCountry(raw)
+    if (matched) {
+      return { key: matched.code, label: matched.name, code: matched.code }
+    }
+    return { key: raw.toUpperCase(), label: raw }
+  }
+
+  const employeeCountryOptions = useMemo(() => {
+    const buckets = new Map<string, { key: string; label: string; count: number }>()
+    for (const emp of employees) {
+      const entry = getEmployeeCountryFilterEntry(emp)
+      const existing = buckets.get(entry.key)
+      if (existing) {
+        existing.count += 1
+      } else {
+        buckets.set(entry.key, { key: entry.key, label: entry.label, count: 1 })
+      }
+    }
+    if (countryFilter !== 'Todos' && !buckets.has(countryFilter)) {
+      const fallbackLabel =
+        countryFilter === '__unassigned__'
+          ? 'Sin país especificado'
+          : findCountry(countryFilter)?.name || countryFilter
+      buckets.set(countryFilter, { key: countryFilter, label: fallbackLabel, count: 0 })
+    }
+    return Array.from(buckets.values()).sort((a, b) => {
+      if (a.key === '__unassigned__') return 1
+      if (b.key === '__unassigned__') return -1
+      return a.label.localeCompare(b.label, 'es')
+    })
+  }, [employees, countryFilter, locationById, subsidiaryById])
+
+  const hasActiveFilters =
+    searchQuery.trim() !== '' ||
+    countryFilter !== 'Todos' ||
+    subsidiaryFilter !== 'Todos' ||
+    departmentFilter !== 'Todos' ||
+    locationFilter !== 'Todos' ||
+    roleFilter !== 'Todos' ||
+    statusFilter !== 'Todos'
+
+  const resetFilters = () => {
+    setSearchQuery('')
+    setCountryFilter('Todos')
+    setSubsidiaryFilter('Todos')
+    setDepartmentFilter('Todos')
+    setLocationFilter('Todos')
+    setRoleFilter('Todos')
+    setStatusFilter('Todos')
+  }
 
   const getEmpSubsidiarySummary = (emp: EmployeeRecord) => {
     const primarySub = emp.subsidiaryId ? subsidiaryById.get(emp.subsidiaryId) : undefined
@@ -243,6 +317,10 @@ export function CrmEmployees({
       const empRoles = (emp.roles || []).filter((id) => validRoleIds.has(id))
       const isUser = isEmployeeSystemUser(emp, validRoleIds)
       const subSummary = getEmpSubsidiarySummary(emp)
+      const empLoc = emp.locationId ? locationById.get(emp.locationId) : undefined
+      const empCountryEntry = getEmployeeCountryFilterEntry(emp)
+      const matchesCountry =
+        countryFilter === 'Todos' || empCountryEntry.key === countryFilter
       const matchesSubsidiary =
         subsidiaryFilter === 'Todos'
           ? true
@@ -268,8 +346,13 @@ export function CrmEmployees({
         emp.roleTitle.toLowerCase().includes(q) ||
         empRoles.some((rId) => getRoleDisplayName(rId).toLowerCase().includes(q)) ||
         emp.email.toLowerCase().includes(q) ||
+        (emp.phone && emp.phone.toLowerCase().includes(q)) ||
         emp.departmentName.toLowerCase().includes(q) ||
         emp.locationName.toLowerCase().includes(q) ||
+        (empLoc?.city && empLoc.city.toLowerCase().includes(q)) ||
+        (empLoc?.state && empLoc.state.toLowerCase().includes(q)) ||
+        empCountryEntry.label.toLowerCase().includes(q) ||
+        (empCountryEntry.code && empCountryEntry.code.toLowerCase().includes(q)) ||
         subSummary.primaryName.toLowerCase().includes(q) ||
         subSummary.primaryCode.toLowerCase().includes(q) ||
         subSummary.extras.some(
@@ -278,12 +361,23 @@ export function CrmEmployees({
             (x.sub?.code || '').toLowerCase().includes(q) ||
             (x.reason || '').toLowerCase().includes(q)
         ) ||
-        (emp.rfc && emp.rfc.toLowerCase().includes(q))
-      return matchesSubsidiary && matchesDept && matchesLoc && matchesRole && matchesStatus && matchesQuery
+        (emp.rfc && emp.rfc.toLowerCase().includes(q)) ||
+        (emp.curp && emp.curp.toLowerCase().includes(q)) ||
+        (emp.nss && emp.nss.toLowerCase().includes(q))
+      return (
+        matchesCountry &&
+        matchesSubsidiary &&
+        matchesDept &&
+        matchesLoc &&
+        matchesRole &&
+        matchesStatus &&
+        matchesQuery
+      )
     })
   }, [
     employees,
     searchQuery,
+    countryFilter,
     subsidiaryFilter,
     departmentFilter,
     locationFilter,
@@ -292,6 +386,7 @@ export function CrmEmployees({
     roleDefinitions,
     validRoleIds,
     subsidiaryById,
+    locationById,
   ])
 
   const openCreateModal = () => {
@@ -312,6 +407,9 @@ export function CrmEmployees({
       subsidiaries.find((s) => s.active) ||
       subsidiaries[0]
     setPrimarySubsidiaryId(defaultSub?.id || '')
+    setEmployeeCountry(
+      findCountry(locations[0]?.country || defaultSub?.country || countryProfile.code)?.code || ''
+    )
     setAdditionalSubsidiaryIds([])
     setAssignmentReasons({})
     setContractType('Tiempo completo')
@@ -360,6 +458,12 @@ export function CrmEmployees({
     setSelectedRoles(empIsUser ? empValidRoles : [])
     setDepartmentId(emp.departmentId)
     setLocationId(emp.locationId)
+    const resolvedEmpCountry =
+      emp.country ||
+      locationById.get(emp.locationId)?.country ||
+      (primarySubId ? subsidiaryById.get(primarySubId)?.country : '') ||
+      ''
+    setEmployeeCountry(findCountry(resolvedEmpCountry)?.code || resolvedEmpCountry)
     setPrimarySubsidiaryId(primarySubId)
     setAdditionalSubsidiaryIds(extraIds)
     setAssignmentReasons(reasonMap)
@@ -512,6 +616,7 @@ export function CrmEmployees({
         departmentName: deptObj?.name || existing.departmentName || 'Sin departamento',
         locationId,
         locationName: locObj?.name || existing.locationName || 'Sin ubicación',
+        country: employeeCountry.trim() || locObj?.country || primarySubObj?.country || undefined,
         subsidiaryId: cleanPrimarySubId,
         subsidiaryName: primarySubObj?.name || undefined,
         additionalSubsidiaryIds: cleanAdditionalSubIds,
@@ -550,6 +655,7 @@ export function CrmEmployees({
         departmentName: deptObj?.name || 'General',
         locationId,
         locationName: locObj?.name || 'Sede principal',
+        country: employeeCountry.trim() || locObj?.country || primarySubObj?.country || undefined,
         subsidiaryId: cleanPrimarySubId,
         subsidiaryName: primarySubObj?.name || undefined,
         additionalSubsidiaryIds: cleanAdditionalSubIds,
@@ -591,8 +697,6 @@ export function CrmEmployees({
       toast.warning('No hay empleados visibles para exportar.', 'Sin registros')
       return
     }
-    const esc = (val: string | number | undefined) =>
-      `"${String(val ?? '').replace(/"/g, '""')}"`
     const headers = [
       'CÓDIGO',
       'NOMBRE COMPLETO',
@@ -603,6 +707,7 @@ export function CrmEmployees({
       'SUBSIDIARIAS ADICIONALES',
       'DEPARTAMENTO',
       'UBICACIÓN',
+      'PAÍS',
       'CORREO',
       'TELÉFONO',
       'CONTRATO',
@@ -616,6 +721,7 @@ export function CrmEmployees({
     const rows = filteredEmployees.map((emp) => {
       const empIsUser = isEmployeeSystemUser(emp, validRoleIds)
       const subSummary = getEmpSubsidiarySummary(emp)
+      const empCountryEntry = getEmployeeCountryFilterEntry(emp)
       const extraLabels = subSummary.extras
         .map((x) => {
           const base = x.sub ? `${x.sub.code} (${x.sub.name})` : x.id
@@ -623,37 +729,34 @@ export function CrmEmployees({
         })
         .join(' | ')
       return [
-        esc(emp.employeeCode),
-        esc(emp.fullName),
-        esc(emp.roleTitle),
-        esc(empIsUser ? 'Usuario' : 'Solo empleado'),
-        esc(empIsUser ? (emp.roles || []).map(getRoleDisplayName).join(' | ') : 'Sin acceso'),
-        esc(subSummary.primaryName || 'Sin asignar'),
-        esc(extraLabels || 'Ninguna'),
-        esc(emp.departmentName),
-        esc(emp.locationName),
-        esc(emp.email),
-        esc(emp.phone),
-        esc(emp.contractType),
-        esc(emp.hireDate),
-        esc(emp.rfc || ''),
-        esc(emp.nss || ''),
-        esc(emp.baseSalaryMonthly.toFixed(2)),
-        esc(emp.paymentFrequency),
-        esc(emp.status),
-      ].join(',')
+        emp.employeeCode,
+        emp.fullName,
+        emp.roleTitle,
+        empIsUser ? 'Usuario' : 'Solo empleado',
+        empIsUser ? (emp.roles || []).map(getRoleDisplayName).join(' | ') : 'Sin acceso',
+        subSummary.primaryName || 'Sin asignar',
+        extraLabels || 'Ninguna',
+        emp.departmentName,
+        emp.locationName,
+        empCountryEntry.key === '__unassigned__' ? '' : empCountryEntry.label,
+        emp.email,
+        emp.phone,
+        emp.contractType,
+        emp.hireDate,
+        emp.rfc || '',
+        emp.nss || '',
+        emp.baseSalaryMonthly.toFixed(2),
+        emp.paymentFrequency,
+        emp.status,
+      ]
     })
-    const csv = '\uFEFF' + [headers.map(esc).join(','), ...rows].join('\r\n')
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = `directorio_empleados_${new Date().toISOString().split('T')[0]}.csv`
-    document.body.appendChild(link)
-    link.click()
-    document.body.removeChild(link)
-    URL.revokeObjectURL(url)
-    toast.success(`Se exportaron ${filteredEmployees.length} empleados a CSV.`, 'Exportación completa')
+    buildAndDownloadUtf8Csv(
+      `directorio_empleados_${new Date().toISOString().split('T')[0]}.csv`,
+      headers,
+      rows,
+      'comma'
+    )
+    toast.success(`Se exportaron ${filteredEmployees.length} empleados a CSV UTF-8.`, 'Exportación completa')
   }
 
   const getStatusClass = (empStatus: EmployeeStatus) => {
@@ -673,6 +776,11 @@ export function CrmEmployees({
           </p>
         </div>
         <div className="crm-section-heading-actions">
+          {onImportCsv && (
+            <button type="button" className="button button-secondary" onClick={onImportCsv}>
+              <Upload size={14} /> Importar CSV
+            </button>
+          )}
           <button type="button" className="button button-secondary" onClick={handleExportCSV}>
             <Download size={14} /> Exportar CSV
           </button>
@@ -730,9 +838,32 @@ export function CrmEmployees({
             aria-label="Buscar empleados"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder={`Buscar por nombre, código, puesto, ${countryProfile.taxId.shortLabel} o departamento...`}
+            placeholder={`Buscar por nombre, código, puesto, teléfono, ${countryProfile.taxId.shortLabel}, país o departamento...`}
           />
+          {searchQuery && (
+            <button
+              type="button"
+              className="clients-search-clear"
+              onClick={() => setSearchQuery('')}
+              aria-label="Limpiar búsqueda"
+              title="Limpiar búsqueda"
+            >
+              <X size={13} />
+            </button>
+          )}
         </label>
+        <select
+          aria-label="Filtrar por país"
+          value={countryFilter}
+          onChange={(e) => setCountryFilter(e.target.value)}
+        >
+          <option value="Todos">Todos los países</option>
+          {employeeCountryOptions.map((opt) => (
+            <option key={opt.key} value={opt.key}>
+              {opt.label} ({opt.count})
+            </option>
+          ))}
+        </select>
         <select
           aria-label="Filtrar por subsidiaria"
           value={subsidiaryFilter}
@@ -794,6 +925,16 @@ export function CrmEmployees({
           <option value="En licencia">En licencia</option>
           <option value="Inactivo">Inactivo</option>
         </select>
+        {hasActiveFilters && (
+          <button
+            type="button"
+            className="clients-clear-btn"
+            onClick={resetFilters}
+            title="Restablecer filtros de empleados"
+          >
+            <RotateCcw size={13} /> Limpiar filtros
+          </button>
+        )}
       </div>
 
       <div className="clients-summary">
@@ -801,6 +942,11 @@ export function CrmEmployees({
           <strong>{filteredEmployees.length}</strong> de {employees.length} empleados visibles
         </span>
         <span>
+          {countryFilter !== 'Todos' ? (
+            <>
+              País: <strong>{employeeCountryOptions.find((o) => o.key === countryFilter)?.label || countryFilter}</strong> ·{' '}
+            </>
+          ) : null}
           <strong>{systemUsersCount}</strong> usuario(s) con acceso ·{' '}
           <strong>{employees.length - systemUsersCount}</strong> solo empleado(s) ·{' '}
           {locations.filter((l) => l.active).length} sedes activas
@@ -826,6 +972,7 @@ export function CrmEmployees({
               const activeEmpRoles = (emp.roles || []).filter((id) => validRoleIds.has(id))
               const isSystemUser = isEmployeeSystemUser(emp, validRoleIds)
               const subSummary = getEmpSubsidiarySummary(emp)
+              const empCountryEntry = getEmployeeCountryFilterEntry(emp)
               const extrasTooltip = subSummary.extras
                 .map((x) =>
                   `${x.sub ? `${x.sub.code} · ${x.sub.name}` : x.id}${
@@ -892,6 +1039,18 @@ export function CrmEmployees({
                   <div className="emp-loc-cell">
                     <span className="warehouse-name-cell">
                       <MapPin size={12} /> {emp.locationName}
+                      {empCountryEntry.key !== '__unassigned__' && (
+                        <span style={{ display: 'inline-flex', alignItems: 'center', marginLeft: 6, color: 'inherit', opacity: 0.8 }}>
+                          {empCountryEntry.code && (
+                            <CountryFlag
+                              code={empCountryEntry.code}
+                              className="d2-flag-icon"
+                              style={{ display: 'inline-block', verticalAlign: 'middle', marginRight: 4, width: 13, height: 9 }}
+                            />
+                          )}
+                          {empCountryEntry.label}
+                        </span>
+                      )}
                     </span>
                     <div className="emp-sub-badges">
                       {subSummary.primaryCode ? (
@@ -961,7 +1120,17 @@ export function CrmEmployees({
           <div className="clients-empty">
             <Users size={20} />
             <strong>No encontramos empleados</strong>
-            <span>Ajusta los filtros de departamento, ubicación o estado, o registra un nuevo colaborador.</span>
+            <span>Ajusta los filtros de país, departamento, ubicación o estado, o registra un nuevo colaborador.</span>
+            {hasActiveFilters && (
+              <button
+                type="button"
+                className="button button-secondary"
+                onClick={resetFilters}
+                style={{ marginTop: 6 }}
+              >
+                <RotateCcw size={13} /> Restablecer filtros
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -1065,7 +1234,14 @@ export function CrmEmployees({
                   <span>Ubicación / Sede</span>
                   <select
                     value={locationId}
-                    onChange={(e) => setLocationId(e.target.value)}
+                    onChange={(e) => {
+                      const nextLocId = e.target.value
+                      setLocationId(nextLocId)
+                      const nextLoc = locationById.get(nextLocId)
+                      if (nextLoc?.country && !employeeCountry) {
+                        setEmployeeCountry(findCountry(nextLoc.country)?.code || nextLoc.country)
+                      }
+                    }}
                   >
                     {locations.map((loc) => (
                       <option key={loc.id} value={loc.id}>
@@ -1076,8 +1252,15 @@ export function CrmEmployees({
                 </label>
               </div>
 
-              {subsidiaries.length > 0 && (
-                <>
+              <div className="form-grid">
+                <CountryDropdown
+                  countries={countries}
+                  label="País de operación"
+                  value={employeeCountry}
+                  onChange={(code) => setEmployeeCountry(code)}
+                  placeholder="Según ubicación o subsidiaria"
+                />
+                {subsidiaries.length > 0 ? (
                   <label className="form-field">
                     <span>Subsidiaria principal (Nómina y registro patronal)</span>
                     <select
@@ -1094,6 +1277,13 @@ export function CrmEmployees({
                       ))}
                     </select>
                   </label>
+                ) : (
+                  <div />
+                )}
+              </div>
+
+              {subsidiaries.length > 0 && (
+                <>
 
                   {subsidiaries.filter((s) => s.id !== primarySubsidiaryId).length > 0 && (
                     <div className="emp-sub-assignments-block">

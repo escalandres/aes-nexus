@@ -136,6 +136,7 @@ export const translations = {
     'settings.item.Apariencia': 'Apariencia',
     'settings.item.Notificaciones': 'Notificaciones',
     'settings.item.Umbrales de stock': 'Umbrales de stock',
+    'settings.item.Importación CSV': 'Importación CSV',
     'settings.item.Auditoría': 'Auditoría',
     'settings.item.Integraciones': 'Integraciones',
     'settings.item.Plan y facturación': 'Plan y facturación',
@@ -148,6 +149,7 @@ export const translations = {
     'settings.badge.2fa': '2FA Activo',
     'settings.badge.pushOn': 'Push On',
     'settings.badge.connectors': 'Conectores',
+    'settings.badge.utf8': 'UTF-8',
 
     // Settings > General
     'settings.general.heading': 'Configuración General del Espacio',
@@ -352,6 +354,7 @@ export const translations = {
     'settings.item.Apariencia': 'Apariencia',
     'settings.item.Notificaciones': 'Notificaciones',
     'settings.item.Umbrales de stock': 'Umbrales de stock',
+    'settings.item.Importación CSV': 'Importación CSV',
     'settings.item.Auditoría': 'Auditoría',
     'settings.item.Integraciones': 'Integraciones',
     'settings.item.Plan y facturación': 'Plan y facturación',
@@ -363,6 +366,7 @@ export const translations = {
     'settings.badge.2fa': '2FA Activo',
     'settings.badge.pushOn': 'Push On',
     'settings.badge.connectors': 'Conectores',
+    'settings.badge.utf8': 'UTF-8',
 
     'settings.general.heading': 'Configuración General del Espacio',
     'settings.general.subheading': 'Define la identidad corporativa, los datos de contacto y los parámetros principales visibles para clientes y equipo.',
@@ -562,6 +566,7 @@ export const translations = {
     'settings.item.Apariencia': 'Appearance',
     'settings.item.Notificaciones': 'Notifications',
     'settings.item.Umbrales de stock': 'Stock Thresholds',
+    'settings.item.Importación CSV': 'CSV Import Center',
     'settings.item.Auditoría': 'Audit Log',
     'settings.item.Integraciones': 'Integrations',
     'settings.item.Plan y facturación': 'Plan & Billing',
@@ -573,6 +578,7 @@ export const translations = {
     'settings.badge.2fa': '2FA On',
     'settings.badge.pushOn': 'Push On',
     'settings.badge.connectors': 'Connectors',
+    'settings.badge.utf8': 'UTF-8',
 
     'settings.general.heading': 'General Workspace Settings',
     'settings.general.subheading': 'Set your workspace identity, contact information, and core operational parameters.',
@@ -772,6 +778,7 @@ export const translations = {
     'settings.item.Apariencia': 'Aparência',
     'settings.item.Notificaciones': 'Notificações',
     'settings.item.Umbrales de stock': 'Limites de estoque',
+    'settings.item.Importación CSV': 'Importação CSV',
     'settings.item.Auditoría': 'Auditoria',
     'settings.item.Integraciones': 'Integrações',
     'settings.item.Plan y facturación': 'Plano e faturamento',
@@ -783,6 +790,7 @@ export const translations = {
     'settings.badge.2fa': '2FA Ativo',
     'settings.badge.pushOn': 'Push On',
     'settings.badge.connectors': 'Conectores',
+    'settings.badge.utf8': 'UTF-8',
 
     'settings.general.heading': 'Configurações Gerais do Espaço',
     'settings.general.subheading': 'Defina a identidade visual, dados de contato e parâmetros principais exibidos para clientes e equipe.',

@@ -7,7 +7,7 @@ import {
   Target, Users, WalletCards, Warehouse as WarehouseIcon, ShieldCheck, X,
   Check, MapPin, AlertTriangle, SlidersHorizontal, CheckCircle2, Package,
   LockKeyhole, ShieldAlert, UserCheck, CheckCheck, Truck, Receipt, FileText, RotateCcw,
-  LogIn, LogOut, BarChart3, BadgeCheck, Trash2,
+  LogIn, LogOut, BarChart3, BadgeCheck, Trash2, Upload, Download,
 } from 'lucide-react'
 import {
   activities,
@@ -45,6 +45,12 @@ import {
 } from './services/currencyService'
 import { getEntityCountryFields } from './data/countryLocalization'
 import { SettingsSection } from './components/SettingsSection'
+import { CsvImportModal } from './components/CsvImportWorkspace'
+import {
+  buildAndDownloadUtf8Csv,
+  type CsvImportEntityKey,
+  type CsvImportExecuteResult,
+} from './services/csvImportService'
 import { RoleSessionSelectorModal } from './components/RoleSessionSelectorModal'
 import { CrmEmployees } from './components/CrmEmployees'
 import { CrmPayroll } from './components/CrmPayroll'
@@ -5160,6 +5166,8 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
   }, [purchaseOrders, payables])
   const [clientQuery, setClientQuery] = useState('')
   const [clientStatus, setClientStatus] = useState('Todos')
+  const [clientCountryFilter, setClientCountryFilter] = useState('Todos')
+  const [supplierCountryFilter, setSupplierCountryFilter] = useState('Todos')
   const [supplierSubsidiaryFilter, setSupplierSubsidiaryFilter] = useState('Todos')
   const [clientRecords, setClientRecords] = useState<DirectoryRecord[]>(() =>
     loadPersistedArray(ERP_DATA_STORAGE_KEYS.clients, clients)
@@ -5712,6 +5720,55 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
         if (hydrated.ebpPacks) setEbpPacks(hydrated.ebpPacks)
       } catch {
         // State is already cleanly reset locally
+      } finally {
+        setIsHydratingWorkspace(false)
+      }
+    }
+  }
+
+  const [csvImportModalEntity, setCsvImportModalEntity] = useState<CsvImportEntityKey | null>(null)
+
+  const handleCsvImportSuccess = async (result: CsvImportExecuteResult) => {
+    appendAuditLog({
+      category: 'settings',
+      crudOperation: 'CREATE',
+      entityType: 'Importación CSV',
+      action: `Importación CSV (${result.entityLabel})`,
+      detail: `${result.fileName} · ${result.summary.created} creados, ${result.summary.updated} actualizados, ${result.summary.errors} errores`,
+      user: activeSessionProfile.name,
+      userId: activeActorUserId,
+    })
+
+    if (authSession.token) {
+      setIsHydratingWorkspace(true)
+      try {
+        const hydrated = await hydrateErpWorkspaceFromApi(hydrationContextRef.current)
+        if (hydrated.subsidiaries) setSubsidiaries(hydrated.subsidiaries)
+        if (hydrated.departments) setDepartments(hydrated.departments)
+        if (hydrated.locations) {
+          setLocations(hydrated.locations)
+          if (!hydrated.warehouses) {
+            setWarehouses(buildWarehousesFromLocations(hydrated.locations))
+          }
+        }
+        if (hydrated.warehouses) setWarehouses(hydrated.warehouses)
+        if (hydrated.clients) setClientRecords(hydrated.clients)
+        if (hydrated.suppliers) setSupplierRecords(hydrated.suppliers)
+        if (hydrated.employees) setEmployees(hydrated.employees)
+        if (hydrated.products) {
+          productsRef.current = hydrated.products
+          setProducts(hydrated.products)
+        }
+        if (hydrated.inventory) {
+          inventoryRef.current = hydrated.inventory
+          setInventory(hydrated.inventory)
+        }
+        if (hydrated.chartAccounts) {
+          chartAccountsRef.current = hydrated.chartAccounts
+          setChartAccounts(hydrated.chartAccounts)
+        }
+      } catch {
+        // Keep current in-memory workspace if re-hydration fails
       } finally {
         setIsHydratingWorkspace(false)
       }
@@ -7787,10 +7844,85 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
   const handleCreate = () => {
     openCreate('opportunity')
   }
+  const getDirectoryCountryFilterEntry = (record: DirectoryRecord): { key: string; label: string } => {
+    const raw = (record.country || record.addresses?.[0]?.country || '').trim()
+    if (!raw) {
+      return { key: '__unassigned__', label: 'Sin país especificado' }
+    }
+    const matched = findCountry(raw)
+    if (matched) {
+      return { key: matched.code, label: matched.name }
+    }
+    return { key: raw.toUpperCase(), label: raw }
+  }
+
+  const activeDirectoryCountryFilter =
+    crmSection === 'Proveedores' ? supplierCountryFilter : clientCountryFilter
+  const setActiveDirectoryCountryFilter = (value: string) => {
+    if (crmSection === 'Proveedores') {
+      setSupplierCountryFilter(value)
+    } else {
+      setClientCountryFilter(value)
+    }
+  }
+
   const directoryRecords = crmSection === 'Proveedores' ? supplierRecords : clientRecords
+
+  const directoryCountryOptions = useMemo(() => {
+    const buckets = new Map<string, { key: string; label: string; count: number }>()
+    for (const record of directoryRecords) {
+      const entry = getDirectoryCountryFilterEntry(record)
+      const existing = buckets.get(entry.key)
+      if (existing) {
+        existing.count += 1
+      } else {
+        buckets.set(entry.key, { ...entry, count: 1 })
+      }
+    }
+    if (activeDirectoryCountryFilter !== 'Todos' && !buckets.has(activeDirectoryCountryFilter)) {
+      const fallbackLabel =
+        activeDirectoryCountryFilter === '__unassigned__'
+          ? 'Sin país especificado'
+          : findCountry(activeDirectoryCountryFilter)?.name || activeDirectoryCountryFilter
+      buckets.set(activeDirectoryCountryFilter, {
+        key: activeDirectoryCountryFilter,
+        label: fallbackLabel,
+        count: 0,
+      })
+    }
+    return Array.from(buckets.values()).sort((a, b) => {
+      if (a.key === '__unassigned__') return 1
+      if (b.key === '__unassigned__') return -1
+      return a.label.localeCompare(b.label, 'es')
+    })
+  }, [directoryRecords, activeDirectoryCountryFilter])
+
+  const hasActiveDirectoryFilters =
+    clientQuery.trim() !== '' ||
+    clientStatus !== 'Todos' ||
+    activeDirectoryCountryFilter !== 'Todos' ||
+    (crmSection === 'Proveedores' && supplierSubsidiaryFilter !== 'Todos')
+
+  const resetDirectoryFilters = () => {
+    setClientQuery('')
+    setClientStatus('Todos')
+    if (crmSection === 'Proveedores') {
+      setSupplierCountryFilter('Todos')
+      setSupplierSubsidiaryFilter('Todos')
+    } else {
+      setClientCountryFilter('Todos')
+    }
+  }
+
   const filteredDirectory = directoryRecords.filter((client) => {
     const query = clientQuery.trim().toLowerCase()
     const countryName = findCountry(client.country)?.name || ''
+    const addressSearchText = (client.addresses || [])
+      .map((addr) => {
+        const addrCountryName = findCountry(addr.country)?.name || ''
+        return `${addr.street || ''} ${addr.colony || ''} ${addr.city || ''} ${addr.state || ''} ${addr.zipCode || ''} ${addr.country || ''} ${addrCountryName}`
+      })
+      .join(' ')
     const allSubIds =
       crmSection === 'Proveedores'
         ? Array.from(
@@ -7813,18 +7945,171 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
         : ''
     const matchesQuery =
       !query ||
-      `${client.clientCode || ''} ${client.supplierCode || ''} ${client.name} ${client.company} ${client.email} ${client.rfc || ''} ${client.country || ''} ${countryName} ${subSearchText}`
+      `${client.clientCode || ''} ${client.supplierCode || ''} ${client.name} ${client.company} ${client.email} ${client.phone || ''} ${client.rfc || ''} ${client.city || ''} ${client.state || ''} ${client.country || ''} ${countryName} ${client.paymentTerms || ''} ${client.currency || ''} ${addressSearchText} ${subSearchText}`
         .toLowerCase()
         .includes(query)
     const matchesStatus = clientStatus === 'Todos' || client.status === clientStatus
+    const matchesCountry =
+      activeDirectoryCountryFilter === 'Todos' ||
+      getDirectoryCountryFilterEntry(client).key === activeDirectoryCountryFilter
     const matchesSubsidiary =
       crmSection !== 'Proveedores' ||
       supplierSubsidiaryFilter === 'Todos' ||
       (supplierSubsidiaryFilter === '__unassigned__'
         ? allSubIds.length === 0
         : allSubIds.includes(supplierSubsidiaryFilter))
-    return matchesQuery && matchesStatus && matchesSubsidiary
+    return matchesQuery && matchesStatus && matchesCountry && matchesSubsidiary
   })
+
+  const handleExportClientsCsv = () => {
+    if (filteredDirectory.length === 0) {
+      toast.warning('No hay clientes visibles para exportar con los filtros actuales.', 'Sin registros')
+      return
+    }
+    const headers = [
+      'clientCode',
+      'entityType',
+      'company',
+      'name',
+      'email',
+      'phone',
+      'rfc',
+      'status',
+      'country',
+      'currency',
+      'paymentTerms',
+      'city',
+      'state',
+      'notes',
+    ]
+    const rows = filteredDirectory.map((c) => {
+      const primaryAddr = c.addresses?.find((a) => a.isBilling) || c.addresses?.[0]
+      return [
+        c.clientCode || '',
+        c.entityType || 'company',
+        c.company || '',
+        c.name || '',
+        c.email || '',
+        c.phone || '',
+        c.rfc || '',
+        c.status || 'Activo',
+        c.country || 'MX',
+        c.currency || 'MXN',
+        c.paymentTerms || 'Contado',
+        c.city || primaryAddr?.city || '',
+        c.state || primaryAddr?.state || '',
+        c.notes || '',
+      ]
+    })
+    const today = new Date().toISOString().slice(0, 10)
+    const fileName = `clientes_utf8_${today}.csv`
+    buildAndDownloadUtf8Csv(fileName, headers, rows, 'comma')
+    appendAuditLog({
+      category: 'sales',
+      crudOperation: 'CREATE',
+      entityType: 'Clientes',
+      action: 'Exportación CSV de clientes',
+      detail: `${filteredDirectory.length} registros exportados en ${fileName} (UTF-8)`,
+      user: activeSessionProfile.name,
+      userId: activeActorUserId,
+    })
+    toast.success(
+      `${filteredDirectory.length} clientes exportados en formato CSV UTF-8.`,
+      'Exportación completada'
+    )
+  }
+
+  const handleExportVendorsCsv = () => {
+    if (filteredDirectory.length === 0) {
+      toast.warning('No hay proveedores visibles para exportar con los filtros actuales.', 'Sin registros')
+      return
+    }
+    const headers = [
+      'vendorCode',
+      'entityType',
+      'company',
+      'name',
+      'email',
+      'phone',
+      'rfc',
+      'category',
+      'status',
+      'country',
+      'currency',
+      'paymentTerms',
+      'primarySubsidiaryCode',
+      'notes',
+    ]
+    const rows = filteredDirectory.map((v) => {
+      const subCode = v.subsidiaryId
+        ? subsidiaries.find((s) => s.id === v.subsidiaryId)?.code || ''
+        : ''
+      const categoryVal = (v as DirectoryRecord & { category?: string }).category || ''
+      return [
+        v.supplierCode || '',
+        v.entityType || 'company',
+        v.company || '',
+        v.name || '',
+        v.email || '',
+        v.phone || '',
+        v.rfc || '',
+        categoryVal,
+        v.status || 'Activo',
+        v.country || 'MX',
+        v.currency || 'MXN',
+        v.paymentTerms || 'Contado',
+        subCode,
+        v.notes || '',
+      ]
+    })
+    const today = new Date().toISOString().slice(0, 10)
+    const fileName = `proveedores_utf8_${today}.csv`
+    buildAndDownloadUtf8Csv(fileName, headers, rows, 'comma')
+    appendAuditLog({
+      category: 'sales',
+      crudOperation: 'CREATE',
+      entityType: 'Proveedores',
+      action: 'Exportación CSV de proveedores',
+      detail: `${filteredDirectory.length} registros exportados en ${fileName} (UTF-8)`,
+      user: activeSessionProfile.name,
+      userId: activeActorUserId,
+    })
+    toast.success(
+      `${filteredDirectory.length} proveedores exportados en formato CSV UTF-8.`,
+      'Exportación completada'
+    )
+  }
+
+  const handleExportOpportunitiesCsv = () => {
+    if (opportunityRecords.length === 0) {
+      toast.warning('No hay oportunidades registradas para exportar.', 'Sin registros')
+      return
+    }
+    const headers = ['company', 'person', 'stage', 'value', 'date']
+    const rows = opportunityRecords.map((opp) => [
+      opp.company || '',
+      opp.person || '',
+      opp.stage || '',
+      Number.isFinite(opp.value) ? opp.value.toFixed(2) : '0.00',
+      opp.date || '',
+    ])
+    const today = new Date().toISOString().slice(0, 10)
+    const fileName = `oportunidades_utf8_${today}.csv`
+    buildAndDownloadUtf8Csv(fileName, headers, rows, 'comma')
+    appendAuditLog({
+      category: 'sales',
+      crudOperation: 'CREATE',
+      entityType: 'Oportunidades',
+      action: 'Exportación CSV de oportunidades',
+      detail: `${opportunityRecords.length} registros exportados en ${fileName} (UTF-8)`,
+      user: activeSessionProfile.name,
+      userId: activeActorUserId,
+    })
+    toast.success(
+      `${opportunityRecords.length} oportunidades exportadas en formato CSV UTF-8.`,
+      'Exportación completada'
+    )
+  }
 
   return (
     <div className="app-frame" data-accent={accentTheme} data-theme={darkMode ? 'dark' : 'light'}>
@@ -8801,6 +9086,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
               onResetTransactionalData={handleResetTransactionalData}
               onResetAllWorkspaceData={handleResetAllWorkspaceData}
               onAccountRefreshed={handleBackendAccountRefreshed}
+              onCsvImportSuccess={handleCsvImportSuccess}
             />
           ) : activePage === 'CRM' ? (
             isHydratingWorkspace ? (
@@ -8839,6 +9125,17 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                   locations={locations}
                   subsidiaries={subsidiaries}
                   installedPacks={ebpPacks}
+                  onImportCsv={
+                    canCreateInSection(
+                      'CRM',
+                      'Empleados',
+                      activeSectionAccess,
+                      isFullAdmin,
+                      activeSessionProfile.isActive
+                    )
+                      ? () => setCsvImportModalEntity('employees')
+                      : undefined
+                  }
                   onAddEmployee={(emp) => {
                     setEmployees((prev) => [emp, ...prev])
                     void runApiSync(
@@ -8972,7 +9269,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                   onOpenEbpWizard={openEbpWizardForPayrollRun}
                 />
               ) : crmSection === 'Oportunidades' ? <>
-                <div className="crm-section-heading"><div><div className="panel-kicker">SEGUIMIENTO COMERCIAL</div><h2>Oportunidades</h2><p>Da seguimiento a las conversaciones que pueden convertirse en negocio.</p></div><div className="crm-section-heading-actions">{canCreateInSection('CRM', 'Oportunidades', activeSectionAccess, isFullAdmin, activeSessionProfile.isActive) && <button className="button button-primary" onClick={() => openCreate('opportunity')}><Plus size={15} /> Nueva oportunidad</button>}<span className="demo-pill"><i /> DATOS DEMO</span></div></div>
+                <div className="crm-section-heading"><div><div className="panel-kicker">SEGUIMIENTO COMERCIAL</div><h2>Oportunidades</h2><p>Da seguimiento a las conversaciones que pueden convertirse en negocio.</p></div><div className="crm-section-heading-actions"><button type="button" className="button button-secondary" onClick={handleExportOpportunitiesCsv} title={`Exportar ${opportunityRecords.length} oportunidades a CSV UTF-8`}><Download size={14} /> Exportar CSV</button>{canCreateInSection('CRM', 'Oportunidades', activeSectionAccess, isFullAdmin, activeSessionProfile.isActive) && <button className="button button-primary" onClick={() => openCreate('opportunity')}><Plus size={15} /> Nueva oportunidad</button>}<span className="demo-pill"><i /> DATOS DEMO</span></div></div>
                 <div className="opportunity-summary"><article><span className="kpi-icon"><Target size={17} /></span><div><strong>{opportunityRecords.length}</strong><small>Abiertas</small></div></article><article><span className="kpi-icon icon-sand"><BriefcaseBusiness size={17} /></span><div><strong>{money(opportunityRecords.reduce((total, opportunity) => total + opportunity.value, 0))}</strong><small>Valor del pipeline</small></div></article><article><span className="kpi-icon icon-green"><ArrowUpRight size={17} /></span><div><strong>32%</strong><small>Tasa de conversión</small></div></article></div>
                 <div className="opportunities-board"><div className="opportunities-board-heading"><h3>Pipeline reciente</h3>{canCreateInSection('CRM', 'Oportunidades', activeSectionAccess, isFullAdmin, activeSessionProfile.isActive) && <button className="button button-secondary" onClick={() => openCreate('opportunity')}><Plus size={14} /> Nueva oportunidad</button>}</div><div className="opportunities-list">{opportunityRecords.map((opportunity, oppIdx) => <article className="opportunity-row" key={`${opportunity.company}-${opportunity.date}-${oppIdx}`}><div className={`company-avatar ${opportunity.color}`}>{opportunity.initials}</div><div className="opportunity-main"><strong>{opportunity.company}</strong><span>{opportunity.person}</span></div><span className={`stage-badge stage-${opportunity.stageTone}`}><i />{opportunity.stage}</span><strong className="opportunity-value">{money(opportunity.value)}</strong><span className="date-cell">{opportunity.date}</span>{canEditInSection('CRM', 'Oportunidades', activeSectionAccess, isFullAdmin, activeSessionProfile.isActive) && <button className="button-icon-action" aria-label={`Editar oportunidad ${opportunity.company}`} title="Editar o eliminar oportunidad" onClick={() => { setConfirmDeleteOpp(false); setEditingOpportunity({ index: oppIdx, company: opportunity.company, person: opportunity.person, value: String(opportunity.value), stage: opportunity.stage, date: opportunity.date }) }}><Edit3 size={12} /> Editar</button>}</article>)}</div></div>
               </> : crmSection === 'Actividades' ? (
@@ -9027,9 +9324,20 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                       nextStatus === 'Completada' ? 'Actividad completada' : 'Actividad reabierta'
                     )
                   }}
+                  onExportAudit={(count, fileName) => {
+                    appendAuditLog({
+                      category: 'sales',
+                      crudOperation: 'CREATE',
+                      entityType: 'Actividades',
+                      action: 'Exportación CSV de actividades',
+                      detail: `${count} registros exportados en ${fileName} (UTF-8)`,
+                      user: activeSessionProfile.name,
+                      userId: activeActorUserId,
+                    })
+                  }}
                 />
               ) : crmSection === 'Clientes' || crmSection === 'Proveedores' ? <>
-                <div className="crm-section-heading"><div><div className="panel-kicker">DIRECTORIO COMERCIAL</div><h2>{crmSection}</h2><p>{crmSection === 'Clientes' ? 'Personas y empresas con una relación comercial en tu espacio.' : 'Empresas y contactos que suministran productos o servicios a tu organización.'}</p></div><div className="crm-section-heading-actions">{canCreateInSection('CRM', crmSection, activeSectionAccess, isFullAdmin, activeSessionProfile.isActive) && (crmSection === 'Clientes' ? <button className="button button-primary" onClick={() => openCreate('client')}><Plus size={15} /> Nuevo cliente</button> : <button className="button button-primary" onClick={() => openCreate('supplier')}><Plus size={15} /> Nuevo proveedor</button>)}<span className="demo-pill"><i /> DATOS DEMO</span></div></div>
+                <div className="crm-section-heading"><div><div className="panel-kicker">DIRECTORIO COMERCIAL</div><h2>{crmSection}</h2><p>{crmSection === 'Clientes' ? 'Personas y empresas con una relación comercial en tu espacio.' : 'Empresas y contactos que suministran productos o servicios a tu organización.'}</p></div><div className="crm-section-heading-actions"><button type="button" className="button button-secondary" onClick={crmSection === 'Clientes' ? handleExportClientsCsv : handleExportVendorsCsv} title={`Exportar ${filteredDirectory.length} ${crmSection.toLowerCase()} visibles a archivo CSV UTF-8`}><Download size={14} /> Exportar CSV</button>{canCreateInSection('CRM', crmSection, activeSectionAccess, isFullAdmin, activeSessionProfile.isActive) && (<><button type="button" className="button button-secondary" onClick={() => setCsvImportModalEntity(crmSection === 'Clientes' ? 'clients' : 'vendors')}><Upload size={14} /> Importar CSV</button>{crmSection === 'Clientes' ? <button className="button button-primary" onClick={() => openCreate('client')}><Plus size={15} /> Nuevo cliente</button> : <button className="button button-primary" onClick={() => openCreate('supplier')}><Plus size={15} /> Nuevo proveedor</button>}</>)}<span className="demo-pill"><i /> DATOS DEMO</span></div></div>
                 <div className="clients-toolbar">
                   <label className="clients-search">
                     <Search size={15} />
@@ -9039,20 +9347,47 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                       onChange={(event) => setClientQuery(event.target.value)}
                       placeholder={
                         crmSection === 'Proveedores'
-                          ? `Buscar por código, proveedor, correo, ${countryProfile.taxId.shortLabel} o subsidiaria`
-                          : `Buscar por código, nombre, empresa, correo o ${countryProfile.taxId.shortLabel}`
+                          ? `Buscar por código, proveedor, correo, teléfono, ciudad, ${countryProfile.taxId.shortLabel} o subsidiaria`
+                          : `Buscar por código, nombre, empresa, correo, teléfono, ciudad o ${countryProfile.taxId.shortLabel}`
                       }
                     />
+                    {clientQuery && (
+                      <button
+                        type="button"
+                        className="clients-search-clear"
+                        onClick={() => setClientQuery('')}
+                        aria-label="Limpiar búsqueda"
+                        title="Limpiar búsqueda"
+                      >
+                        <X size={13} />
+                      </button>
+                    )}
                   </label>
                   <select
                     aria-label="Filtrar por estado"
                     value={clientStatus}
                     onChange={(event) => setClientStatus(event.target.value)}
                   >
-                    <option>Todos</option>
-                    <option>Activo</option>
-                    <option>Prospecto</option>
-                    <option>Inactivo</option>
+                    <option value="Todos">Todos los estados</option>
+                    <option value="Activo">Activo</option>
+                    <option value="Prospecto">Prospecto</option>
+                    <option value="Inactivo">Inactivo</option>
+                  </select>
+                  <select
+                    aria-label={
+                      crmSection === 'Proveedores'
+                        ? 'Filtrar proveedores por país'
+                        : 'Filtrar clientes por país'
+                    }
+                    value={activeDirectoryCountryFilter}
+                    onChange={(event) => setActiveDirectoryCountryFilter(event.target.value)}
+                  >
+                    <option value="Todos">Todos los países</option>
+                    {directoryCountryOptions.map((opt) => (
+                      <option key={opt.key} value={opt.key}>
+                        {opt.label} ({opt.count})
+                      </option>
+                    ))}
                   </select>
                   {crmSection === 'Proveedores' && subsidiaries.length > 0 && (
                     <select
@@ -9069,8 +9404,27 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                       <option value="__unassigned__">Sin subsidiaria asignada</option>
                     </select>
                   )}
+                  {hasActiveDirectoryFilters && (
+                    <button
+                      type="button"
+                      className="clients-clear-btn"
+                      onClick={resetDirectoryFilters}
+                      title="Restablecer filtros de búsqueda"
+                    >
+                      <RotateCcw size={13} /> Limpiar filtros
+                    </button>
+                  )}
                 </div>
-                <div className="clients-summary"><span><strong>{filteredDirectory.length}</strong> de {crmSection === 'Clientes' ? clientRecords.length : supplierRecords.length} registros visibles</span><span>Última actualización: hace unos momentos</span></div>
+                <div className="clients-summary">
+                  <span>
+                    <strong>{filteredDirectory.length}</strong> de {crmSection === 'Clientes' ? clientRecords.length : supplierRecords.length} registros visibles
+                  </span>
+                  <span>
+                    {activeDirectoryCountryFilter !== 'Todos'
+                      ? `País: ${directoryCountryOptions.find((o) => o.key === activeDirectoryCountryFilter)?.label || activeDirectoryCountryFilter}`
+                      : 'Última actualización: hace unos momentos'}
+                  </span>
+                </div>
                 <div className="clients-table-wrap"><table className="clients-table"><thead><tr><th>{crmSection === 'Clientes' ? 'CLIENTE / EMPRESA' : 'PROVEEDOR'}</th><th>CONTACTO</th><th>ESTADO</th><th>ÚLTIMA ACTIVIDAD</th><th style={{ textAlign: 'right' }}>ACCIONES</th></tr></thead><tbody>{filteredDirectory.map((client) => {
   const countryObj = findCountry(client.country)
   const rowEntityFields = getEntityCountryFields(client.country, countryProfile.code)
@@ -9254,7 +9608,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
       </td>
     </tr>
   )
-})}</tbody></table>{filteredDirectory.length === 0 && <div className="clients-empty"><Users size={20} /><strong>No encontramos {crmSection.toLowerCase()}</strong><span>Prueba con otro nombre, empresa o estado.</span></div>}</div>
+})}</tbody></table>{filteredDirectory.length === 0 && <div className="clients-empty"><Users size={20} /><strong>No encontramos {crmSection.toLowerCase()}</strong><span>Prueba con otro término de búsqueda, estado o país.</span>{hasActiveDirectoryFilters && <button type="button" className="button button-secondary" onClick={resetDirectoryFilters} style={{ marginTop: 6 }}><RotateCcw size={13} /> Restablecer filtros</button>}</div>}</div>
               </> : (
                 <div className="crm-overview-grid">
                   {canAccessSection('CRM', 'Clientes', activeCapabilities, isFullAdmin, activeSessionProfile.isActive, activeSectionAccess) && (
@@ -9429,6 +9783,17 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                   onDuplicateItem={handleDuplicateCatalogItem}
                   onToggleStatus={handleToggleCatalogStatus}
                   onDeleteItem={handleDeleteCatalogItem}
+                  onImportCsv={
+                    canCreateInSection(
+                      'Ventas',
+                      'Catálogo',
+                      activeSectionAccess,
+                      isFullAdmin,
+                      activeSessionProfile.isActive
+                    )
+                      ? () => setCsvImportModalEntity('products')
+                      : undefined
+                  }
                   onNavigateToInventory={(sku) => {
                     if (sku) setPresetInventorySearchSku(sku)
                     navigateToOperationsSection('Inventario')
@@ -10162,6 +10527,17 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                   onUpdateInventory={handleUpdateInventorySynced}
                   onUpdateTransfers={handleUpdateTransfersSynced}
                   onAddMovement={handleAddMovement}
+                  onImportCsv={
+                    canCreateInSection(
+                      'Operaciones',
+                      'Inventario',
+                      activeSectionAccess,
+                      isFullAdmin,
+                      activeSessionProfile.isActive
+                    )
+                      ? () => setCsvImportModalEntity('inventory')
+                      : undefined
+                  }
                   onDeleteInventoryItem={
                     canDeleteInSection(
                       'Operaciones',
@@ -10570,6 +10946,17 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                 <FinanceAccounting
                   accounts={chartAccounts}
                   onUpdateAccounts={handleUpdateChartAccountsSynced}
+                  onImportCsv={
+                    canCreateInSection(
+                      'Finanzas',
+                      'Cuentas contables',
+                      activeSectionAccess,
+                      isFullAdmin,
+                      activeSessionProfile.isActive
+                    )
+                      ? () => setCsvImportModalEntity('chart_accounts')
+                      : undefined
+                  }
                   onDeleteAccount={
                     canDeleteInSection(
                       'Finanzas',
@@ -10858,6 +11245,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                   activeSessionProfile.isActive
                 )
               }
+              onImportCsv={(entityKey) => setCsvImportModalEntity(entityKey)}
             />
             )
           ) : activePage === 'Centro de ayuda' ? (
@@ -12826,6 +13214,13 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
         onNavigateStep={handleNavigateSetupStep}
         onCompleteAll={handleCompleteAllSetupSteps}
         onResetProgress={handleResetSetupProgress}
+      />
+
+      <CsvImportModal
+        isOpen={csvImportModalEntity !== null}
+        entityKey={csvImportModalEntity || 'clients'}
+        onClose={() => setCsvImportModalEntity(null)}
+        onImportSuccess={handleCsvImportSuccess}
       />
     </div>
   )

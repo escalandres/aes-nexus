@@ -1,11 +1,13 @@
 import { Router } from 'express'
 import { AdminController } from '../controllers/admin.controller.ts'
 import { ConfiguracionController } from '../controllers/configuracion.controller.ts'
+import { CsvImportController } from '../controllers/csvImport.controller.ts'
 import { authenticateTenantMiddleware, requireSectionAccess } from '../middlewares/tenantAuth.ts'
 
 export const configuracionRouter = Router()
 const controller = new ConfiguracionController()
 const adminController = new AdminController()
+const csvImportController = new CsvImportController()
 
 configuracionRouter.use(authenticateTenantMiddleware)
 
@@ -385,4 +387,31 @@ configuracionRouter.post(
   '/scheduler/run',
   requireSectionAccess('Configuración', 'Integraciones', 'edit'),
   controller.runScheduler
+)
+
+// Centro de Importación CSV (UTF-8)
+configuracionRouter.get(
+  '/imports/schemas',
+  requireSectionAccess('Configuración', 'Importación CSV', 'view'),
+  csvImportController.listSchemas
+)
+configuracionRouter.get(
+  '/imports/template',
+  requireSectionAccess('Configuración', 'Importación CSV', 'view'),
+  csvImportController.downloadTemplate
+)
+configuracionRouter.get(
+  '/imports/history',
+  requireSectionAccess('Configuración', 'Importación CSV', 'view'),
+  csvImportController.listHistory
+)
+configuracionRouter.post(
+  '/imports/preview',
+  requireSectionAccess('Configuración', 'Importación CSV', 'create'),
+  csvImportController.preview
+)
+configuracionRouter.post(
+  '/imports/execute',
+  requireSectionAccess('Configuración', 'Importación CSV', 'create'),
+  csvImportController.execute
 )
