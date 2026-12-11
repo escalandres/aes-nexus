@@ -15,11 +15,12 @@ import {
   WalletCards,
   X,
 } from 'lucide-react'
-import type { InvoiceReceivable } from '../data/finance'
+import type { BankAccount, InvoiceReceivable } from '../data/finance'
 import type { SalesLineItem, SalesOrder } from '../data/sales'
 import type { ProductServiceItem } from '../data/products'
 import { useToast } from './Toast'
 import { useI18n } from '../i18n/I18nContext'
+import { formatLocalFolio } from '../utils/folioSchemes'
 
 interface SalesInvoiceClientOption {
   company: string
@@ -35,11 +36,18 @@ interface SalesInvoicesProps {
   orders: SalesOrder[]
   products: ProductServiceItem[]
   clientsList: SalesInvoiceClientOption[]
+  bankAccounts?: BankAccount[]
   presetOrderToInvoice?: SalesOrder | null
   onClearPresetOrder?: () => void
   presetInvoiceIdToView?: string | null
   onClearPresetInvoiceView?: () => void
-  onCreateInvoice: (invoice: InvoiceReceivable) => void
+  onCreateInvoice: (
+    invoice: InvoiceReceivable,
+    immediatePayment?: {
+      bankAccountId: string
+      reference?: string
+    }
+  ) => void
   onDeleteInvoice?: (invoiceId: string) => void
   onNavigateToFinanceReceivables: () => void
   onNavigateToOrder?: (orderFolio: string) => void
@@ -89,6 +97,7 @@ export function SalesInvoices({
   orders,
   products,
   clientsList,
+  bankAccounts = [],
   presetOrderToInvoice,
   onClearPresetOrder,
   presetInvoiceIdToView,
@@ -99,7 +108,7 @@ export function SalesInvoices({
   onNavigateToOrder,
 }: SalesInvoicesProps) {
   const toast = useToast()
-  const { countryProfile } = useI18n()
+  const { countryProfile, regional } = useI18n()
   const [searchQuery, setSearchQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState<string>('Todas')
   const [viewingInvoice, setViewingInvoice] = useState<InvoiceReceivable | null>(null)
@@ -124,6 +133,9 @@ export function SalesInvoices({
   const [paymentMethod, setPaymentMethod] = useState(countryProfile.bank.defaultTransferMethod)
   const [cfdiUse, setCfdiUse] = useState(countryProfile.fiscalDoc.defaultUsageCode)
   const [invoiceNotes, setInvoiceNotes] = useState('')
+  const [collectImmediately, setCollectImmediately] = useState(true)
+  const [collectBankId, setCollectBankId] = useState(bankAccounts[0]?.id || '')
+  const [collectReference, setCollectReference] = useState('')
 
   // Map billed totals by order folio
   const billedByOrder = useMemo(() => {
@@ -155,9 +167,12 @@ export function SalesInvoices({
     setBillingMode('full_remaining')
     setCustomPct(100)
     setRfcInput(clientMatch?.rfc || '')
-    setPaymentTerms(clientMatch?.paymentTerms || 'Crédito 15 días')
-    setPaymentMethod(countryProfile.bank.defaultTransferMethod)
+    setPaymentTerms(ord.paymentTerms || clientMatch?.paymentTerms || 'Crédito 15 días')
+    setPaymentMethod(ord.paymentMethod || countryProfile.bank.defaultTransferMethod)
     setCfdiUse(countryProfile.fiscalDoc.defaultUsageCode)
+    setCollectImmediately((ord.paymentTerms || clientMatch?.paymentTerms) === 'Contado')
+    setCollectBankId(ord.bankAccountId || bankAccounts[0]?.id || '')
+    setCollectReference('')
     setInvoiceNotes(`Facturación generada desde el pedido de venta ${ord.folio}.`)
     setIsCreateOpen(true)
   }
@@ -191,6 +206,9 @@ export function SalesInvoices({
       setPaymentTerms(firstClient?.paymentTerms || 'Contado')
       setPaymentMethod(countryProfile.bank.defaultTransferMethod)
       setCfdiUse(countryProfile.fiscalDoc.defaultUsageCode)
+      setCollectImmediately((firstClient?.paymentTerms || 'Contado') === 'Contado')
+      setCollectBankId(bankAccounts[0]?.id || '')
+      setCollectReference('')
       setInvoiceNotes('')
       const firstProd = products.find((p) => p.status === 'Activo') || products[0]
       if (firstProd) {
@@ -345,7 +363,10 @@ export function SalesInvoices({
       const n = parseInt(inv.folio.split('-').pop() || '0', 10)
       return Number.isNaN(n) ? max : Math.max(max, n)
     }, receivables.length)
-    const folio = `FAC-2026-${String(maxNum + 1).padStart(3, '0')}`
+    const folio = formatLocalFolio('FAC', maxNum + 1, { scheme: regional.folioPrefixScheme })
+    const resolvedBankId = collectBankId || bankAccounts[0]?.id || ''
+    const isImmediateCashCollection =
+      paymentTerms === 'Contado' && collectImmediately && Boolean(resolvedBankId)
     const newInvoice: InvoiceReceivable = {
       id: `cxc_${Date.now()}`,
       folio,
@@ -365,9 +386,9 @@ export function SalesInvoices({
       subtotal: draftPreview.subtotal,
       tax: draftPreview.tax,
       total: draftPreview.total,
-      paidAmount: 0,
-      balance: draftPreview.total,
-      status: 'Pendiente',
+      paidAmount: isImmediateCashCollection ? draftPreview.total : 0,
+      balance: isImmediateCashCollection ? 0 : draftPreview.total,
+      status: isImmediateCashCollection ? 'Pagada' : 'Pendiente',
       currency: draftPreview.currency,
       paymentMethod,
       paymentTerms,
@@ -377,12 +398,22 @@ export function SalesInvoices({
       items: draftPreview.items,
     }
 
-    onCreateInvoice(newInvoice)
+    onCreateInvoice(
+      newInvoice,
+      isImmediateCashCollection
+        ? {
+            bankAccountId: resolvedBankId,
+            reference: collectReference.trim() || undefined,
+          }
+        : undefined
+    )
     setIsCreateOpen(false)
     setViewingInvoice(newInvoice)
     toast.success(
-      `Factura ${folio} emitida por ${formatMoney(newInvoice.total, newInvoice.currency)} y sincronizada con Finanzas > Cuentas por cobrar.`,
-      'Factura emitida'
+      isImmediateCashCollection
+        ? `Factura ${folio} emitida y cobrada de contado (${formatMoney(newInvoice.total, newInvoice.currency)}). Saldo liquidado en bancos.`
+        : `Factura ${folio} emitida por ${formatMoney(newInvoice.total, newInvoice.currency)} y sincronizada con Finanzas > Cuentas por cobrar.`,
+      isImmediateCashCollection ? 'Factura emitida y cobrada' : 'Factura emitida'
     )
   }
 
@@ -1012,6 +1043,46 @@ export function SalesInvoices({
                   />
                 </label>
               </div>
+
+              {paymentTerms === 'Contado' && bankAccounts.length > 0 && (
+                <div className="address-checkboxes-box" style={{ marginTop: 10 }}>
+                  <label className="checkbox-field">
+                    <input
+                      type="checkbox"
+                      checked={collectImmediately}
+                      onChange={(e) => setCollectImmediately(e.target.checked)}
+                    />
+                    <span>
+                      <strong>Registrar cobro inmediato al emitir</strong> (deja la factura como Pagada y abona a bancos)
+                    </span>
+                  </label>
+                  {collectImmediately && (
+                    <div className="form-grid" style={{ marginTop: 8 }}>
+                      <label className="form-field">
+                        <span>Cuenta bancaria destino</span>
+                        <select
+                          value={collectBankId || bankAccounts[0]?.id || ''}
+                          onChange={(e) => setCollectBankId(e.target.value)}
+                        >
+                          {bankAccounts.map((b) => (
+                            <option key={b.id} value={b.id}>
+                              {b.bankName} ({b.currency})
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="form-field">
+                        <span>Referencia / Comprobante</span>
+                        <input
+                          value={collectReference}
+                          onChange={(e) => setCollectReference(e.target.value)}
+                          placeholder="Ej. Ticket / Transferencia / Terminal"
+                        />
+                      </label>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Preview totals */}
               <div className="price-calculation-preview" style={{ marginTop: 10 }}>

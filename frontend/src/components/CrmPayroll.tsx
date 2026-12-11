@@ -32,8 +32,10 @@ import {
   type PayrollRunRecord,
   type PayrollStatus,
 } from '../data/payroll'
+import { buildAndDownloadUtf8Csv } from '../services/csvImportService'
 import { useToast } from './Toast'
 import { useI18n } from '../i18n/I18nContext'
+import { formatLocalFolio } from '../utils/folioSchemes'
 
 interface CrmPayrollProps {
   employees: EmployeeRecord[]
@@ -74,7 +76,7 @@ export function CrmPayroll({
   onOpenEbpWizard,
 }: CrmPayrollProps) {
   const toast = useToast()
-  const { countryProfile } = useI18n()
+  const { countryProfile, regional } = useI18n()
   const payrollTaxLabel = countryProfile.hr.payrollTaxSummaryLabel
 
   // Filters
@@ -399,7 +401,11 @@ export function CrmPayroll({
         : frequency === 'Mensual'
         ? 'M'
         : 'EXT'
-    const folio = `NOM-2026-${prefix}${String(payrollRuns.length + 22).padStart(2, '0')}`
+    const folio = formatLocalFolio('NOM', payrollRuns.length + 22, {
+      scheme: regional.folioPrefixScheme,
+      padLength: 2,
+      suffixPrefix: prefix,
+    })
     const bankObj = bankAccounts.find((b) => b.id === bankAccountId)
     const selectedSubObj =
       selectedSubsidiaryId !== 'all' ? subsidiaryById.get(selectedSubsidiaryId) : undefined
@@ -509,7 +515,6 @@ export function CrmPayroll({
       toast.warning('No hay periodos de nómina visibles para exportar.', 'Sin registros')
       return
     }
-    const esc = (v: string | number | undefined) => `"${String(v ?? '').replace(/"/g, '""')}"`
     const headers = [
       'FOLIO',
       'PERIODO',
@@ -526,39 +531,32 @@ export function CrmPayroll({
       'METODO / CUENTA',
       'ESTADO',
     ]
-    const rows = filteredRuns.map((r) =>
-      [
-        esc(r.folio),
-        esc(r.periodLabel),
-        esc(getRunSubsidiaryLabel(r)),
-        esc(r.frequency),
-        esc(r.startDate),
-        esc(r.endDate),
-        esc(r.paymentDate),
-        esc(r.employeesCount),
-        esc(r.totalGross.toFixed(2)),
-        esc(r.totalBonuses.toFixed(2)),
-        esc(r.totalDeductions.toFixed(2)),
-        esc(r.totalNet.toFixed(2)),
-        esc(r.paymentMethod),
-        esc(r.status),
-      ].join(',')
+    const rows = filteredRuns.map((r) => [
+      r.folio,
+      r.periodLabel,
+      getRunSubsidiaryLabel(r),
+      r.frequency,
+      r.startDate,
+      r.endDate,
+      r.paymentDate,
+      r.employeesCount,
+      r.totalGross.toFixed(2),
+      r.totalBonuses.toFixed(2),
+      r.totalDeductions.toFixed(2),
+      r.totalNet.toFixed(2),
+      r.paymentMethod,
+      r.status,
+    ])
+    buildAndDownloadUtf8Csv(
+      `nomina_periodos_${new Date().toISOString().split('T')[0]}.csv`,
+      headers,
+      rows,
+      'comma'
     )
-    const csv = '\uFEFF' + [headers.map(esc).join(','), ...rows].join('\r\n')
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = `nomina_periodos_${new Date().toISOString().split('T')[0]}.csv`
-    document.body.appendChild(link)
-    link.click()
-    document.body.removeChild(link)
-    URL.revokeObjectURL(url)
-    toast.success(`Se exportaron ${filteredRuns.length} periodos de nómina a CSV.`, 'Descarga completa')
+    toast.success(`Se exportaron ${filteredRuns.length} periodos de nómina a CSV UTF-8.`, 'Descarga completa')
   }
 
   const handleExportDispersionCSV = (run: PayrollRunRecord) => {
-    const esc = (v: string | number | undefined) => `"${String(v ?? '').replace(/"/g, '""')}"`
     const headers = [
       'FOLIO NOMINA',
       'CODIGO EMPLEADO',
@@ -583,34 +581,25 @@ export function CrmPayroll({
         employeeById.get(rec.employeeId)?.subsidiaryName ||
         getRunSubsidiaryLabel(run)
       return [
-        esc(run.folio),
-        esc(rec.employeeCode),
-        esc(rec.employeeName),
-        esc(primarySub),
-        esc(rec.roleTitle),
-        esc(rec.departmentName),
-        esc(rec.bankName || '—'),
-        esc(rec.clabe || '—'),
-        esc(rec.daysWorked),
-        esc(rec.baseGross.toFixed(2)),
-        esc(rec.bonuses.toFixed(2)),
-        esc(rec.isrDeduction.toFixed(2)),
-        esc(rec.imssDeduction.toFixed(2)),
-        esc(rec.otherDeductions.toFixed(2)),
-        esc(rec.netPay.toFixed(2)),
-      ].join(',')
+        run.folio,
+        rec.employeeCode,
+        rec.employeeName,
+        primarySub,
+        rec.roleTitle,
+        rec.departmentName,
+        rec.bankName || '—',
+        rec.clabe || '—',
+        rec.daysWorked,
+        rec.baseGross.toFixed(2),
+        rec.bonuses.toFixed(2),
+        rec.isrDeduction.toFixed(2),
+        rec.imssDeduction.toFixed(2),
+        rec.otherDeductions.toFixed(2),
+        rec.netPay.toFixed(2),
+      ]
     })
-    const csv = '\uFEFF' + [headers.map(esc).join(','), ...rows].join('\r\n')
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = `dispersion_${run.folio.toLowerCase()}.csv`
-    document.body.appendChild(link)
-    link.click()
-    document.body.removeChild(link)
-    URL.revokeObjectURL(url)
-    toast.success(`Layout de dispersión ${run.folio} descargado.`, 'Archivo generado')
+    buildAndDownloadUtf8Csv(`dispersion_${run.folio.toLowerCase()}.csv`, headers, rows, 'comma')
+    toast.success(`Layout de dispersión ${run.folio} descargado en UTF-8.`, 'Archivo generado')
   }
 
   const getStatusClass = (st: PayrollStatus) => {

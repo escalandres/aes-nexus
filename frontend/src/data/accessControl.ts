@@ -31,7 +31,6 @@ const SECTION_CAPABILITY_REQUIREMENTS: Record<string, Record<string, RoleCapabil
     Resumen: ['crmClients', 'pipelineReports', 'manageUsers', 'schedulePayments', 'sysConfig'],
   },
   Ventas: {
-    Catálogo: ['createQuotes', 'issueOrders'],
     Cotizaciones: ['createQuotes'],
     Pedidos: ['issueOrders', 'createQuotes'],
     Facturas: ['issueOrders'],
@@ -48,6 +47,7 @@ const SECTION_CAPABILITY_REQUIREMENTS: Record<string, Record<string, RoleCapabil
   },
   Operaciones: {
     Inventario: ['inventoryControl', 'adjustThresholds', 'stockLedger'],
+    Catálogo: ['inventoryControl', 'createQuotes', 'issueOrders', 'approvePurchases', 'stockLedger'],
     Traslados: ['inventoryControl', 'stockLedger'],
     Compras: ['approvePurchases', 'receiveGoods'],
     Entregas: ['receiveGoods'],
@@ -94,6 +94,7 @@ const SECTION_CAPABILITY_REQUIREMENTS: Record<string, Record<string, RoleCapabil
     Apariencia: [],
     Notificaciones: ['sysConfig', 'adjustThresholds'],
     'Umbrales de stock': ['sysConfig', 'adjustThresholds', 'inventoryControl'],
+    'Importación CSV': ['sysConfig', 'crmClients', 'manageUsers', 'inventoryControl', 'balanceReports', 'approvePurchases'],
     Auditoría: ['sysConfig', 'fullReports'],
     Integraciones: ['sysConfig'],
     'Plan y facturación': ['sysConfig'],

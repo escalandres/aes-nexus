@@ -9,6 +9,10 @@ import {
   LogIn,
   X,
   LockKeyhole,
+  Boxes,
+  Users,
+  Eye,
+  ClipboardList,
 } from 'lucide-react'
 import {
   getWorkspaceUserRoleIds,
@@ -42,6 +46,10 @@ const getRoleIcon = (role: RoleDefinition) => {
   if (role.builtInKey === 'ops' || role.id === 'Operaciones') return Warehouse
   if (role.builtInKey === 'sales' || role.id === 'Ventas') return ShoppingBag
   if (role.builtInKey === 'fin' || role.id === 'Finanzas') return Landmark
+  if (role.builtInKey === 'purchasing' || role.id === 'Compras') return ClipboardList
+  if (role.builtInKey === 'warehouse' || role.id === 'Almacen') return Boxes
+  if (role.builtInKey === 'hr' || role.id === 'RRHH') return Users
+  if (role.builtInKey === 'auditor' || role.id === 'Auditor') return Eye
   return UserCheck
 }
 

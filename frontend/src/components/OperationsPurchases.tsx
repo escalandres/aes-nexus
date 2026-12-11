@@ -32,6 +32,7 @@ import type {
 import type { BillPayable } from '../data/finance'
 import { useToast } from './Toast'
 import { useI18n } from '../i18n/I18nContext'
+import { formatLocalFolio } from '../utils/folioSchemes'
 
 interface SupplierOption {
   name: string
@@ -380,7 +381,7 @@ export function OperationsPurchases({
     return filteredOrders.filter((po) => po.status === 'Emitida' || po.status === 'Recepción parcial').length
   }, [filteredOrders])
 
-  const { countryProfile, reportingCurrency } = useI18n()
+  const { countryProfile, reportingCurrency, regional } = useI18n()
   const standardVatPct = countryProfile.vat.standardRatePct
   const standardVatRate = standardVatPct / 100
   const displayCurrency = reportingCurrency || countryProfile.defaultCurrency
@@ -446,14 +447,25 @@ export function OperationsPurchases({
     const wh = warehouses.find((w) => w.id === newWarehouseId) || warehouses[0]
 
     const nextNum = purchaseOrders.length + 1
-    const folio = `OC-2026-${String(nextNum).padStart(3, '0')}`
+    const folio = formatLocalFolio('OC', nextNum, { scheme: regional.folioPrefixScheme })
 
     const today = new Date()
+    const monthsEs = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic']
     const formatDate = (d: Date) =>
-      `${String(d.getDate()).padStart(2, '0')} ${['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'][d.getMonth()]} ${d.getFullYear()}`
+      `${String(d.getDate()).padStart(2, '0')} ${monthsEs[d.getMonth()]} ${d.getFullYear()}`
+    const formatIsoInputDate = (isoDate: string): string => {
+      const m = isoDate.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/)
+      if (!m) return isoDate.trim()
+      const monthIdx = Number(m[2]) - 1
+      const monthLabel = monthsEs[monthIdx] || m[2]
+      return `${m[3]} ${monthLabel} ${m[1]}`
+    }
 
     const todayStr = formatDate(today)
-    const expectedStr = newExpectedDelivery || '15 nov 2026'
+    const fallbackExpected = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 7)
+    const expectedStr = newExpectedDelivery
+      ? formatIsoInputDate(newExpectedDelivery)
+      : formatDate(fallbackExpected)
 
     const orderItems: PurchaseOrderItem[] = newItems.map((item, idx) => {
       const sub = item.quantity * item.unitCost
@@ -589,7 +601,7 @@ export function OperationsPurchases({
         const dateStr = `${String(today.getDate()).padStart(2, '0')} ${['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'][today.getMonth()]} ${today.getFullYear()}`
         const newMov: StockMovement = {
           id: `mov_${Date.now()}_${item.sku}`,
-          folio: `MOV-2026-${String(movementsCount + 1).padStart(3, '0')}`,
+          folio: formatLocalFolio('MOV', movementsCount + 1, { scheme: regional.folioPrefixScheme }),
           date: dateStr,
           type: 'Entrada',
           sku: item.sku,
@@ -1297,8 +1309,7 @@ export function OperationsPurchases({
                 <label className="form-field">
                   <span>Fecha esperada de entrega</span>
                   <input
-                    type="text"
-                    placeholder="Ej. 18 nov 2026"
+                    type="date"
                     value={newExpectedDelivery}
                     onChange={(e) => setNewExpectedDelivery(e.target.value)}
                   />

@@ -15,6 +15,7 @@ authRouter.post('/login/fido2/verify', controller.loginFido2Verify)
 authRouter.post('/password-reset/request', controller.requestPasswordReset)
 authRouter.post('/password-reset/confirm', controller.confirmPasswordReset)
 authRouter.post('/password-reset/mfa', controller.resetPasswordWithMfa)
+authRouter.post('/password-expired/change', controller.changeExpiredPassword)
 authRouter.post('/refresh', controller.refresh)
 authRouter.post('/logout', controller.logout)
 

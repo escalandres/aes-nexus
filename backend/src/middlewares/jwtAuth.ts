@@ -230,6 +230,62 @@ export function verifyMfaChallengeToken(token: string): { sub: string; orgIds: s
   }
 }
 
+export function signPasswordChangeToken(userId: string, organizationIds: string[] = []): string {
+  return jwt.sign(
+    {
+      actorType: 'password_change_required',
+      tokenType: 'password_change',
+      orgIds: organizationIds,
+    },
+    env.jwtSecret,
+    {
+      algorithm: 'HS256',
+      issuer: env.jwtIssuer,
+      audience: env.jwtAudience,
+      subject: userId,
+      jwtid: crypto.randomUUID(),
+      expiresIn: 600,
+    }
+  )
+}
+
+export function verifyPasswordChangeToken(token: string): { sub: string; orgIds: string[] } {
+  try {
+    const decoded = jwt.verify(token, env.jwtSecret, {
+      algorithms: ['HS256'],
+      issuer: env.jwtIssuer,
+      audience: env.jwtAudience,
+    })
+
+    if (
+      typeof decoded !== 'object' ||
+      decoded === null ||
+      typeof decoded.sub !== 'string' ||
+      !decoded.sub.trim() ||
+      decoded.actorType !== 'password_change_required' ||
+      decoded.tokenType !== 'password_change'
+    ) {
+      throw new AppError(401, 'UNAUTHORIZED', 'El token para cambio de contraseña obligatorio es inválido.')
+    }
+
+    const orgIds = Array.isArray(decoded.orgIds)
+      ? decoded.orgIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+      : []
+
+    return { sub: decoded.sub, orgIds }
+  } catch (err) {
+    if (err instanceof AppError) throw err
+    if (err instanceof jwt.TokenExpiredError) {
+      throw new AppError(
+        401,
+        'UNAUTHORIZED',
+        'La sesión temporal para actualizar tu contraseña expiró. Inicia sesión nuevamente.'
+      )
+    }
+    throw new AppError(401, 'UNAUTHORIZED', 'Token de cambio de contraseña inválido o expirado.')
+  }
+}
+
 export function verifyJwtRefreshToken(token: string): JwtRefreshPayload {
   try {
     const decoded = jwt.verify(token, env.jwtSecret, {
@@ -322,21 +378,25 @@ export async function authenticateJwtAndTenantMiddleware(
 
     const token = extractBearerToken(req)
     const orgId = extractValidatedOrganizationId(req)
-
-    const org = await authRepo.findActiveOrganization(orgId)
-    if (!org) {
-      throw new AppError(
-        403,
-        'TENANT_MISMATCH',
-        'Organización inexistente, inactiva o suspendida en X-Organization-Id.'
-      )
-    }
-
     const externalSystemHeader = req.header('X-External-System')?.trim().toLowerCase() || null
 
     // 1) External Integration API Keys (nexus_live_ / nexus_sbx_) scoped to X-Organization-Id
     if (token.startsWith('nexus_live_') || token.startsWith('nexus_sbx_')) {
-      const setupMap = await authRepo.getOrganizationsSetupMap([orgId])
+      const keyHash = hashSecretSha256(token)
+      const [org, setupMap, keyRec] = await Promise.all([
+        authRepo.findActiveOrganization(orgId),
+        authRepo.getOrganizationsSetupMap([orgId]),
+        authRepo.findActiveApiKeyByHash(orgId, keyHash),
+      ])
+
+      if (!org) {
+        throw new AppError(
+          403,
+          'TENANT_MISMATCH',
+          'Organización inexistente, inactiva o suspendida en X-Organization-Id.'
+        )
+      }
+
       if (setupMap[orgId] !== true) {
         throw new AppError(
           403,
@@ -345,8 +405,6 @@ export async function authenticateJwtAndTenantMiddleware(
         )
       }
 
-      const keyHash = hashSecretSha256(token)
-      const keyRec = await authRepo.findActiveApiKeyByHash(orgId, keyHash)
       if (!keyRec) {
         throw new AppError(401, 'UNAUTHORIZED', 'API Key inválida, pausada o revocada.')
       }
@@ -402,28 +460,37 @@ export async function authenticateJwtAndTenantMiddleware(
       return
     }
 
-    // 2) Standard RFC 7519 HS256 JWT authentication + tenant membership check
+    // 2) Standard RFC 7519 HS256 JWT authentication + tenant membership check (single DB round-trip)
     const payload = verifyJwtSessionToken(token)
     req.jwtPayload = payload
-
-    const user = await authRepo.findUserById(payload.sub)
-    if (!user || user.status !== 'active') {
-      throw new AppError(401, 'UNAUTHORIZED', 'Usuario no encontrado o suspendido.')
-    }
-
-    if (!user.organizationIds.includes(orgId)) {
-      throw new AppError(
-        403,
-        'TENANT_MISMATCH',
-        'El usuario autenticado no tiene membresía activa para el X-Organization-Id solicitado.'
-      )
-    }
 
     if (Array.isArray(payload.orgIds) && payload.orgIds.length > 0 && !payload.orgIds.includes(orgId)) {
       throw new AppError(
         403,
         'TENANT_MISMATCH',
         'El token JWT no autoriza el acceso a la organización solicitada.'
+      )
+    }
+
+    const authSnapshot = await authRepo.getJwtTenantAuthContext(payload.sub, orgId)
+    if (!authSnapshot.organizationActive) {
+      throw new AppError(
+        403,
+        'TENANT_MISMATCH',
+        'Organización inexistente, inactiva o suspendida en X-Organization-Id.'
+      )
+    }
+
+    const user = authSnapshot.user
+    if (!user || user.status !== 'active') {
+      throw new AppError(401, 'UNAUTHORIZED', 'Usuario no encontrado o suspendido.')
+    }
+
+    if (!user.hasOrgMembership) {
+      throw new AppError(
+        403,
+        'TENANT_MISMATCH',
+        'El usuario autenticado no tiene membresía activa para el X-Organization-Id solicitado.'
       )
     }
 
@@ -436,8 +503,7 @@ export async function authenticateJwtAndTenantMiddleware(
       )
     }
 
-    const setupMap = await authRepo.getOrganizationsSetupMap([orgId])
-    if (setupMap[orgId] !== true && !PRE_SETUP_ALLOWED_V1_ENDPOINTS.has(normalizedRoute)) {
+    if (!authSnapshot.setupCompleted && !PRE_SETUP_ALLOWED_V1_ENDPOINTS.has(normalizedRoute)) {
       throw new AppError(
         403,
         'INVALID_STATE_TRANSITION',
@@ -445,7 +511,7 @@ export async function authenticateJwtAndTenantMiddleware(
       )
     }
 
-    const roleIds = user.rolesByOrg[orgId] || []
+    const roleIds = user.roleIds
     req.tenantContext = {
       organizationId: orgId,
       actorType: 'user',

@@ -1,15 +1,19 @@
 import crypto from 'node:crypto'
-import type {
-  CustomerReturnLineItemEntity,
-  CustomerReturnWorkflowHistoryEntryEntity,
-  PurchaseOrderLineItemEntity,
-  RequisitionPriority,
-  RequisitionStatus,
-  SupplierBillEntity,
-  SupplierBillStatus,
-  SupplierReturnEntity,
-  SupplierReturnStatus,
+import {
+  isPostgresEnabled,
+  readDb,
+  type CustomerReturnLineItemEntity,
+  type CustomerReturnWorkflowHistoryEntryEntity,
+  type PurchaseOrderLineItemEntity,
+  type RequisitionPriority,
+  type RequisitionStatus,
+  type SupplierBillEntity,
+  type SupplierBillStatus,
+  type SupplierReturnEntity,
+  type SupplierReturnStatus,
 } from '../db/storage.ts'
+import { getOrganizationFolioScheme } from '../db/postgres.ts'
+import { normalizeFolioPrefixScheme, resolveFolioPrefix } from '../constants/folioSchemes.ts'
 import { AppError } from '../errors/AppError.ts'
 import { AdminRepository } from '../repositories/admin.repository.ts'
 import { AuditRepository } from '../repositories/audit.repository.ts'
@@ -1671,12 +1675,22 @@ export class CompraService {
         )
       }
 
-      const creditNoteFolio =
-        targetStatus === 'Acreditada / compensada'
-          ? input.creditNoteFolio?.trim() ||
-            existing.creditNoteFolio ||
-            `NC-PRV-${existing.folio.replace(/^DEV-PRV-?/, '')}`
-          : existing.creditNoteFolio
+      let creditNoteFolio = existing.creditNoteFolio
+      if (targetStatus === 'Acreditada / compensada') {
+        if (input.creditNoteFolio?.trim()) {
+          creditNoteFolio = input.creditNoteFolio.trim()
+        } else if (!existing.creditNoteFolio) {
+          const scheme = isPostgresEnabled()
+            ? await getOrganizationFolioScheme(ctx.organizationId)
+            : normalizeFolioPrefixScheme(
+                readDb().workspaceSettings.find(
+                  (s) => s.organizationId === ctx.organizationId && !s.deletedAt
+                )?.localeSettings?.folioPrefixScheme
+              )
+          const cnPrefix = resolveFolioPrefix('NC-PRV', scheme)
+          creditNoteFolio = `${cnPrefix}-${existing.folio.replace(/^(DEV-PRV|RET-SUP)-?/, '')}`
+        }
+      }
 
       const rmaSupplierCode = input.rmaSupplierCode?.trim() || existing.rmaSupplierCode
 
@@ -1855,12 +1869,22 @@ export class CompraService {
       return updated
     }
 
-    const creditNoteFolio =
-      input.targetStatus === 'Acreditada / compensada'
-        ? input.creditNoteFolio?.trim() ||
-          existing.creditNoteFolio ||
-          `NC-PRV-${existing.folio.replace(/^DEV-PRV-?/, '')}`
-        : effectiveCreditNote
+    let creditNoteFolio = effectiveCreditNote
+    if (input.targetStatus === 'Acreditada / compensada') {
+      if (input.creditNoteFolio?.trim()) {
+        creditNoteFolio = input.creditNoteFolio.trim()
+      } else if (!existing.creditNoteFolio) {
+        const scheme = isPostgresEnabled()
+          ? await getOrganizationFolioScheme(ctx.organizationId)
+          : normalizeFolioPrefixScheme(
+              readDb().workspaceSettings.find(
+                (s) => s.organizationId === ctx.organizationId && !s.deletedAt
+              )?.localeSettings?.folioPrefixScheme
+            )
+        const cnPrefix = resolveFolioPrefix('NC-PRV', scheme)
+        creditNoteFolio = `${cnPrefix}-${existing.folio.replace(/^(DEV-PRV|RET-SUP)-?/, '')}`
+      }
+    }
 
     const nextHistory: CustomerReturnWorkflowHistoryEntryEntity[] = [
       ...existing.workflowHistory,

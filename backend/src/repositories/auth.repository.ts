@@ -1,6 +1,7 @@
 import crypto from 'node:crypto'
 import type { QueryResultRow } from 'pg'
 import {
+  hasUserPasswordChangedAtColumn,
   isPostgresEnabled,
   queryPg,
   toIsoString,
@@ -19,6 +20,11 @@ import {
   type RefreshTokenRecord,
   type RoleDefinitionEntity,
 } from '../db/storage.ts'
+import {
+  STANDARD_SYSTEM_ROLES,
+  hydrateMissingStandardRoleSections,
+  type BuiltInRoleKey,
+} from '../constants/standardRoles.ts'
 import type { RoleSectionPermissions } from '../types/common.ts'
 import { AppError } from '../errors/AppError.ts'
 import { hashPassword } from '../utils/passwordHash.ts'
@@ -43,6 +49,7 @@ interface UserRow extends QueryResultRow {
   full_name: string
   avatar_initials: string
   password_hash: string | null
+  password_changed_at?: Date | string | null
   status: 'active' | 'suspended'
   mfa_enrolled?: boolean
   external_id: string | null
@@ -82,47 +89,6 @@ export interface StoredMfaCredential {
   pendingWebAuthnChallenge?: PendingWebAuthnChallenge | null
 }
 
-const DEFAULT_BUILTIN_ROLES = [
-  {
-    id: 'Administrador',
-    name: 'Administrador General',
-    description: 'Control total del espacio de trabajo, configuración y módulos.',
-    builtInKey: 'admin' as const,
-    permissions: {
-      CRM: { Resumen: 'full', Clientes: 'full', Proveedores: 'full', Empleados: 'full', Nómina: 'full', Oportunidades: 'full', Actividades: 'full' },
-      Ventas: { Catálogo: 'full', Cotizaciones: 'full', Pedidos: 'full', Facturas: 'full', Devoluciones: 'full', Resumen: 'full' },
-      Compras: { Resumen: 'full', Requisiciones: 'full', 'Órdenes de compra': 'full', Recepciones: 'full', Facturas: 'full', Devoluciones: 'full' },
-      Operaciones: { Inventario: 'full', Traslados: 'full', Compras: 'full', Entregas: 'full', Resumen: 'full' },
-      Finanzas: { Cobros: 'full', Pagos: 'full', 'Pagos Bancarios': 'full', 'Cuentas contables': 'full', Resumen: 'full' },
-      Gastos: { 'Resumen y control': 'full', 'Registro y pólizas': 'full', 'Presupuestos y alertas': 'full', 'Gastos recurrentes': 'full' },
-      Reportes: { 'Resumen ejecutivo': 'full', 'Estado de Resultados': 'full', 'Finanzas y Tesorería': 'full', 'CxP y Pagos EBP': 'full', 'Ventas y CxC': 'full', 'Compras e Inventario': 'full', 'Nómina y RRHH': 'full' },
-      Administración: { Subsidiarias: 'full', Departamentos: 'full', Ubicaciones: 'full', 'Flujos de devoluciones': 'full', Resumen: 'full', 'Historial de Auditoría': 'full' },
-      Configuración: { General: 'full', Organización: 'full', 'Idioma y región': 'full', Monedas: 'full', Usuarios: 'full', 'Roles y permisos': 'full', Seguridad: 'full', Apariencia: 'full', Notificaciones: 'full', 'Umbrales de stock': 'full', Auditoría: 'full', Integraciones: 'full', 'Plan y facturación': 'full' },
-    },
-  },
-  {
-    id: 'Operaciones',
-    name: 'Gerencia de Operaciones',
-    description: 'Gestión de inventario, almacenes, compras y entregas.',
-    builtInKey: 'ops' as const,
-    permissions: {
-      CRM: { Proveedores: 'view' },
-      Compras: { Resumen: 'view', Requisiciones: 'create', 'Órdenes de compra': 'edit', Recepciones: 'edit', Facturas: 'view', Devoluciones: 'edit' },
-      Operaciones: { Inventario: 'edit', Traslados: 'edit', Compras: 'view', Entregas: 'edit', Resumen: 'view' },
-    },
-  },
-  {
-    id: 'Ventas',
-    name: 'Equipo Comercial & Ventas',
-    description: 'Gestión de clientes, catálogo, cotizaciones y pedidos.',
-    builtInKey: 'sales' as const,
-    permissions: {
-      CRM: { Resumen: 'view', Clientes: 'edit', Proveedores: 'view', Oportunidades: 'full', Actividades: 'full' },
-      Ventas: { Catálogo: 'view', Cotizaciones: 'full', Pedidos: 'edit', Facturas: 'create', Devoluciones: 'edit', Resumen: 'view' },
-    },
-  },
-] as const
-
 interface MembershipRow extends QueryResultRow {
   organization_id: string
   role_ids: string[] | null
@@ -134,7 +100,7 @@ interface RoleRow extends QueryResultRow {
   name: string
   description: string
   section_permissions: RoleSectionPermissions | null
-  built_in_key: 'admin' | 'ops' | 'sales' | 'fin' | null
+  built_in_key: BuiltInRoleKey | null
   for_api_integration: boolean
   external_id: string | null
   external_source: string | null
@@ -190,7 +156,7 @@ function mapRoleRow(row: RoleRow): RoleDefinitionEntity {
     organizationId: row.organization_id,
     name: row.name,
     description: row.description,
-    sectionPermissions: row.section_permissions || {},
+    sectionPermissions: hydrateMissingStandardRoleSections(row.id, row.built_in_key, row.section_permissions),
     builtInKey: row.built_in_key ?? undefined,
     forApiIntegration: Boolean(row.for_api_integration),
     externalId: row.external_id,
@@ -228,7 +194,92 @@ function mapApiKeyRow(row: ApiKeyRow): ExternalApiKeyRecord {
   }
 }
 
-async function hydratePgUser(userRow: UserRow): Promise<CoreUserRecord> {
+async function readFallbackPasswordChangedAt(
+  userId: string,
+  organizationIds: string[]
+): Promise<string | null> {
+  const candidates = Array.from(new Set([...organizationIds, DEFAULT_ORG_ID].filter(Boolean)))
+  if (candidates.length === 0) return null
+  try {
+    const res = await queryPg<{ changed_at: string | null }>(
+      `
+        SELECT security_settings->'_passwordChangedAt'->>$1 AS changed_at
+        FROM cfg_workspace_settings
+        WHERE organization_id = ANY($2::uuid[])
+          AND deleted_at IS NULL
+          AND security_settings->'_passwordChangedAt'->>$1 IS NOT NULL
+        ORDER BY updated_at DESC
+        LIMIT 1
+      `,
+      [userId, candidates]
+    )
+    const raw = res.rows[0]?.changed_at
+    if (raw && Number.isFinite(Date.parse(raw))) {
+      return raw
+    }
+  } catch {
+    // Fallback to updated_at / created_at on caller
+  }
+  return null
+}
+
+async function writeFallbackPasswordChangedAt(
+  userId: string,
+  organizationIds: string[],
+  changedAtIso = new Date().toISOString()
+): Promise<void> {
+  const candidates = Array.from(new Set([...organizationIds, DEFAULT_ORG_ID].filter(Boolean)))
+  const targetOrgId = candidates[0]
+  if (!targetOrgId) return
+  try {
+    await withPgTransaction(targetOrgId, async (client) => {
+      const res = await client.query<{ security_settings: Record<string, unknown> | null }>(
+        `
+          SELECT security_settings
+          FROM cfg_workspace_settings
+          WHERE organization_id = $1 AND deleted_at IS NULL
+          LIMIT 1
+          FOR UPDATE
+        `,
+        [targetOrgId]
+      )
+      if (!res.rows[0]) {
+        await client.query(
+          `
+            INSERT INTO cfg_workspace_settings (organization_id, security_settings)
+            VALUES ($1, jsonb_build_object('_passwordChangedAt', jsonb_build_object($2::text, $3::text)))
+            ON CONFLICT (organization_id) DO NOTHING
+          `,
+          [targetOrgId, userId, changedAtIso]
+        )
+        return
+      }
+      const sec =
+        res.rows[0].security_settings && typeof res.rows[0].security_settings === 'object'
+          ? { ...res.rows[0].security_settings }
+          : {}
+      const map =
+        sec._passwordChangedAt && typeof sec._passwordChangedAt === 'object'
+          ? { ...(sec._passwordChangedAt as Record<string, string>) }
+          : {}
+      map[userId] = changedAtIso
+      sec._passwordChangedAt = map
+      await client.query(
+        `
+          UPDATE cfg_workspace_settings
+          SET security_settings = $2::jsonb,
+              updated_at = NOW()
+          WHERE organization_id = $1
+        `,
+        [targetOrgId, JSON.stringify(sec)]
+      )
+    })
+  } catch {
+    // Best-effort fallback when runtime role lacks DDL
+  }
+}
+
+async function hydratePgUser(userRow: UserRow, hasPwChangedCol: boolean): Promise<CoreUserRecord> {
   const memRes = await queryPg<MembershipRow>(
     `
       SELECT organization_id, role_ids
@@ -244,12 +295,19 @@ async function hydratePgUser(userRow: UserRow): Promise<CoreUserRecord> {
     rolesByOrg[m.organization_id] = Array.isArray(m.role_ids) ? m.role_ids : []
   }
 
+  const passwordChangedAt = hasPwChangedCol
+    ? toNullableIsoString(userRow.password_changed_at) ||
+      toIsoString(userRow.updated_at ?? userRow.created_at)
+    : (await readFallbackPasswordChangedAt(userRow.id, organizationIds)) ||
+      toIsoString(userRow.updated_at ?? userRow.created_at)
+
   return {
     id: userRow.id,
     email: userRow.email,
     fullName: userRow.full_name,
     avatarInitials: userRow.avatar_initials,
     passwordHash: userRow.password_hash || '',
+    passwordChangedAt,
     status: userRow.status,
     mfaEnrolled: Boolean(userRow.mfa_enrolled),
     organizationIds,
@@ -345,9 +403,11 @@ export class AuthRepository {
   async findUserByEmail(email: string): Promise<CoreUserRecord | undefined> {
     const normalized = email.trim().toLowerCase()
     if (isPostgresEnabled()) {
+      const hasPwCol = await hasUserPasswordChangedAtColumn()
+      const pwSelect = hasPwCol ? 'password_hash, password_changed_at' : 'password_hash'
       const res = await queryPg<UserRow>(
         `
-          SELECT id, email, full_name, avatar_initials, password_hash, status, mfa_enrolled,
+          SELECT id, email, full_name, avatar_initials, ${pwSelect}, status, mfa_enrolled,
                  external_id, external_source, external_synced_at, created_at, updated_at
           FROM core_users
           WHERE LOWER(email) = $1 AND deleted_at IS NULL
@@ -355,7 +415,7 @@ export class AuthRepository {
         `,
         [normalized]
       )
-      return res.rows[0] ? hydratePgUser(res.rows[0]) : undefined
+      return res.rows[0] ? hydratePgUser(res.rows[0], hasPwCol) : undefined
     }
 
     const db = readDb()
@@ -364,9 +424,11 @@ export class AuthRepository {
 
   async findUserById(userId: string): Promise<CoreUserRecord | undefined> {
     if (isPostgresEnabled()) {
+      const hasPwCol = await hasUserPasswordChangedAtColumn()
+      const pwSelect = hasPwCol ? 'password_hash, password_changed_at' : 'password_hash'
       const res = await queryPg<UserRow>(
         `
-          SELECT id, email, full_name, avatar_initials, password_hash, status, mfa_enrolled,
+          SELECT id, email, full_name, avatar_initials, ${pwSelect}, status, mfa_enrolled,
                  external_id, external_source, external_synced_at, created_at, updated_at
           FROM core_users
           WHERE id = $1 AND deleted_at IS NULL
@@ -374,7 +436,7 @@ export class AuthRepository {
         `,
         [userId]
       )
-      return res.rows[0] ? hydratePgUser(res.rows[0]) : undefined
+      return res.rows[0] ? hydratePgUser(res.rows[0], hasPwCol) : undefined
     }
 
     const db = readDb()
@@ -384,9 +446,11 @@ export class AuthRepository {
   async findUserByExternal(externalSource: string, externalId: string): Promise<CoreUserRecord | undefined> {
     const src = externalSource.trim().toLowerCase()
     if (isPostgresEnabled()) {
+      const hasPwCol = await hasUserPasswordChangedAtColumn()
+      const pwSelect = hasPwCol ? 'password_hash, password_changed_at' : 'password_hash'
       const res = await queryPg<UserRow>(
         `
-          SELECT id, email, full_name, avatar_initials, password_hash, status, mfa_enrolled,
+          SELECT id, email, full_name, avatar_initials, ${pwSelect}, status, mfa_enrolled,
                  external_id, external_source, external_synced_at, created_at, updated_at
           FROM core_users
           WHERE external_source = $1 AND external_id = $2 AND deleted_at IS NULL
@@ -394,7 +458,7 @@ export class AuthRepository {
         `,
         [src, externalId]
       )
-      return res.rows[0] ? hydratePgUser(res.rows[0]) : undefined
+      return res.rows[0] ? hydratePgUser(res.rows[0], hasPwCol) : undefined
     }
 
     const db = readDb()
@@ -418,6 +482,112 @@ export class AuthRepository {
 
     const db = readDb()
     return db.organizations.find((o) => o.id === organizationId && o.status === 'active')
+  }
+
+  async getJwtTenantAuthContext(
+    userId: string,
+    organizationId: string
+  ): Promise<{
+    organizationActive: boolean
+    setupCompleted: boolean
+    user: {
+      id: string
+      email: string
+      fullName: string
+      status: 'active' | 'suspended'
+      mfaEnrolled: boolean
+      roleIds: string[]
+      hasOrgMembership: boolean
+    } | null
+  }> {
+    if (isPostgresEnabled()) {
+      const res = await queryPg<{
+        org_id: string
+        user_id: string | null
+        email: string | null
+        full_name: string | null
+        user_status: 'active' | 'suspended' | null
+        mfa_enrolled: boolean | null
+        org_role_ids: string[] | null
+        setup_completed: boolean | null
+      }>(
+        `
+          SELECT
+            o.id AS org_id,
+            u.id AS user_id,
+            u.email,
+            u.full_name,
+            u.status AS user_status,
+            u.mfa_enrolled,
+            m.role_ids AS org_role_ids,
+            COALESCE((ws.general_settings->>'setupCompleted') = 'true', FALSE) AS setup_completed
+          FROM core_organizations o
+          LEFT JOIN core_users u
+            ON u.id = $1 AND u.deleted_at IS NULL
+          LEFT JOIN core_organization_memberships m
+            ON m.organization_id = o.id AND m.user_id = u.id AND m.status = 'active' AND m.deleted_at IS NULL
+          LEFT JOIN cfg_workspace_settings ws
+            ON ws.organization_id = o.id AND ws.deleted_at IS NULL
+          WHERE o.id = $2 AND o.status = 'active' AND o.deleted_at IS NULL
+          LIMIT 1
+        `,
+        [userId, organizationId]
+      )
+
+      const row = res.rows[0]
+      if (!row) {
+        return { organizationActive: false, setupCompleted: false, user: null }
+      }
+
+      if (!row.user_id) {
+        return {
+          organizationActive: true,
+          setupCompleted: Boolean(row.setup_completed),
+          user: null,
+        }
+      }
+
+      return {
+        organizationActive: true,
+        setupCompleted: Boolean(row.setup_completed),
+        user: {
+          id: row.user_id,
+          email: row.email || '',
+          fullName: row.full_name || '',
+          status: row.user_status === 'active' ? 'active' : 'suspended',
+          mfaEnrolled: Boolean(row.mfa_enrolled),
+          roleIds: Array.isArray(row.org_role_ids) ? row.org_role_ids : [],
+          hasOrgMembership: Array.isArray(row.org_role_ids),
+        },
+      }
+    }
+
+    const db = readDb()
+    const org = db.organizations.find((o) => o.id === organizationId && o.status === 'active')
+    if (!org) {
+      return { organizationActive: false, setupCompleted: false, user: null }
+    }
+    const ws = db.workspaceSettings.find(
+      (item) => item.organizationId === organizationId && !item.deletedAt
+    )
+    const setupCompleted = ws?.generalSettings?.setupCompleted === true
+    const user = db.users.find((u) => u.id === userId)
+    if (!user) {
+      return { organizationActive: true, setupCompleted, user: null }
+    }
+    return {
+      organizationActive: true,
+      setupCompleted,
+      user: {
+        id: user.id,
+        email: user.email,
+        fullName: user.fullName,
+        status: user.status,
+        mfaEnrolled: Boolean(user.mfaEnrolled),
+        roleIds: user.rolesByOrg[organizationId] || [],
+        hasOrgMembership: user.organizationIds.includes(organizationId),
+      },
+    }
   }
 
   async findActiveApiKeyByHash(
@@ -551,9 +721,12 @@ export class AuthRepository {
     }
 
     const db = readDb()
-    return db.roles.filter(
-      (r) => r.organizationId === organizationId && !r.deletedAt && roleIds.includes(r.id)
-    )
+    return db.roles
+      .filter((r) => r.organizationId === organizationId && !r.deletedAt && roleIds.includes(r.id))
+      .map((r) => ({
+        ...r,
+        sectionPermissions: hydrateMissingStandardRoleSections(r.id, r.builtInKey, r.sectionPermissions),
+      }))
   }
 
   async listRolesForUserInOrg(userId: string, organizationId: string): Promise<RoleDefinitionEntity[]> {
@@ -584,6 +757,7 @@ export class AuthRepository {
     const externalSyncedAt = externalId ? new Date().toISOString() : null
 
     if (isPostgresEnabled()) {
+      const hasPwCol = await hasUserPasswordChangedAtColumn()
       return withPgTransaction(DEFAULT_ORG_ID, async (client) => {
         await client.query(`SELECT pg_advisory_xact_lock(748291)`)
         const countRes = await client.query<{ cnt: number }>(
@@ -599,15 +773,25 @@ export class AuthRepository {
 
         const userId = crypto.randomUUID()
         const userRes = await client.query<UserRow>(
-          `
-            INSERT INTO core_users (
-              id, oidc_subject, email, full_name, avatar_initials, password_hash, status,
-              external_id, external_source, external_synced_at
-            )
-            VALUES ($1, $2, $3, $4, $5, $6, 'active', $7, $8, $9)
-            RETURNING id, email, full_name, avatar_initials, password_hash, status,
-                      external_id, external_source, external_synced_at, created_at, updated_at
-          `,
+          hasPwCol
+            ? `
+                INSERT INTO core_users (
+                  id, oidc_subject, email, full_name, avatar_initials, password_hash, password_changed_at, status,
+                  external_id, external_source, external_synced_at
+                )
+                VALUES ($1, $2, $3, $4, $5, $6, NOW(), 'active', $7, $8, $9)
+                RETURNING id, email, full_name, avatar_initials, password_hash, password_changed_at, status,
+                          external_id, external_source, external_synced_at, created_at, updated_at
+              `
+            : `
+                INSERT INTO core_users (
+                  id, oidc_subject, email, full_name, avatar_initials, password_hash, status,
+                  external_id, external_source, external_synced_at
+                )
+                VALUES ($1, $2, $3, $4, $5, $6, 'active', $7, $8, $9)
+                RETURNING id, email, full_name, avatar_initials, password_hash, status,
+                          external_id, external_source, external_synced_at, created_at, updated_at
+              `,
           [
             userId,
             `local:${email}`,
@@ -632,15 +816,17 @@ export class AuthRepository {
           [DEFAULT_ORG_ID, userId, externalId, externalSource, externalSyncedAt]
         )
 
+        const nowIso = toIsoString(userRes.rows[0]?.created_at)
         await client.query(
           `
             INSERT INTO cfg_workspace_settings (organization_id, security_settings)
-            VALUES ($1, jsonb_build_object('_accountOwnerUserId', $2::text))
+            VALUES ($1, jsonb_build_object('_accountOwnerUserId', $2::text, '_passwordChangedAt', jsonb_build_object($2::text, $3::text)))
             ON CONFLICT (organization_id) DO UPDATE
-              SET security_settings = COALESCE(cfg_workspace_settings.security_settings, '{}'::jsonb) || jsonb_build_object('_accountOwnerUserId', $2::text),
+              SET security_settings = COALESCE(cfg_workspace_settings.security_settings, '{}'::jsonb)
+                    || jsonb_build_object('_accountOwnerUserId', $2::text, '_passwordChangedAt', jsonb_build_object($2::text, $3::text)),
                   updated_at = NOW()
           `,
-          [DEFAULT_ORG_ID, userId]
+          [DEFAULT_ORG_ID, userId, nowIso]
         )
 
         const u = userRes.rows[0]
@@ -650,6 +836,7 @@ export class AuthRepository {
           fullName: u.full_name,
           avatarInitials: u.avatar_initials,
           passwordHash: u.password_hash || '',
+          passwordChangedAt: toNullableIsoString(u.password_changed_at) || nowIso,
           status: u.status,
           organizationIds: [DEFAULT_ORG_ID],
           rolesByOrg: { [DEFAULT_ORG_ID]: ['Administrador'] },
@@ -678,6 +865,7 @@ export class AuthRepository {
       fullName,
       avatarInitials: initials,
       passwordHash,
+      passwordChangedAt: now,
       status: 'active',
       mfaEnrolled: false,
       organizationIds: [DEFAULT_ORG_ID],
@@ -738,6 +926,9 @@ export class AuthRepository {
       enforceIpAllowlist: false,
       passwordMinLength: 8,
       _accountOwnerUserId: userId,
+      _passwordChangedAt: {
+        [userId]: now,
+      },
       _mfaCredentials: {
         [userId]: {
           encryptedSecret: params.encryptedMfaSecret,
@@ -749,6 +940,7 @@ export class AuthRepository {
     }
 
     if (isPostgresEnabled()) {
+      const hasPwCol = await hasUserPasswordChangedAtColumn()
       return withPgTransaction(targetOrgId, async (client) => {
         await client.query(`SELECT pg_advisory_xact_lock(748291)`)
         const countRes = await client.query<{ cnt: number }>(
@@ -769,26 +961,29 @@ export class AuthRepository {
             `,
             [targetOrgId, initialSlug, 'Nueva Empresa']
           )
+        }
 
-          for (const role of DEFAULT_BUILTIN_ROLES) {
-            await client.query(
-              `
-                INSERT INTO cfg_roles (
-                  id, organization_id, name, description, capabilities, section_permissions, built_in_key, for_api_integration
-                )
-                VALUES ($1, $2, $3, $4, '{}', $5::jsonb, $6, FALSE)
-                ON CONFLICT (organization_id, id) DO NOTHING
-              `,
-              [
-                role.id,
-                targetOrgId,
-                role.name,
-                role.description,
-                JSON.stringify(role.permissions),
-                role.builtInKey,
-              ]
-            )
-          }
+        for (const role of STANDARD_SYSTEM_ROLES) {
+          await client.query(
+            `
+              INSERT INTO cfg_roles (
+                id, organization_id, name, description, capabilities, section_permissions, built_in_key, for_api_integration
+              )
+              VALUES ($1, $2, $3, $4, '{}', $5::jsonb, $6, FALSE)
+              ON CONFLICT (organization_id, id) DO UPDATE
+                SET built_in_key = COALESCE(cfg_roles.built_in_key, EXCLUDED.built_in_key),
+                    for_api_integration = FALSE,
+                    deleted_at = NULL
+            `,
+            [
+              role.id,
+              targetOrgId,
+              role.name,
+              role.description,
+              JSON.stringify(role.sectionPermissions),
+              role.builtInKey,
+            ]
+          )
         }
 
         await client.query(
@@ -806,14 +1001,23 @@ export class AuthRepository {
         )
 
         const userRes = await client.query<UserRow>(
-          `
-            INSERT INTO core_users (
-              id, oidc_subject, email, full_name, avatar_initials, password_hash, status, mfa_enrolled
-            )
-            VALUES ($1, $2, $3, $4, $5, $6, 'active', FALSE)
-            RETURNING id, email, full_name, avatar_initials, password_hash, status, mfa_enrolled,
-                      external_id, external_source, external_synced_at, created_at, updated_at
-          `,
+          hasPwCol
+            ? `
+                INSERT INTO core_users (
+                  id, oidc_subject, email, full_name, avatar_initials, password_hash, password_changed_at, status, mfa_enrolled
+                )
+                VALUES ($1, $2, $3, $4, $5, $6, NOW(), 'active', FALSE)
+                RETURNING id, email, full_name, avatar_initials, password_hash, password_changed_at, status, mfa_enrolled,
+                          external_id, external_source, external_synced_at, created_at, updated_at
+              `
+            : `
+                INSERT INTO core_users (
+                  id, oidc_subject, email, full_name, avatar_initials, password_hash, status, mfa_enrolled
+                )
+                VALUES ($1, $2, $3, $4, $5, $6, 'active', FALSE)
+                RETURNING id, email, full_name, avatar_initials, password_hash, status, mfa_enrolled,
+                          external_id, external_source, external_synced_at, created_at, updated_at
+              `,
           [userId, `local:${email}`, email, fullName, initials, passwordHash]
         )
 
@@ -836,6 +1040,7 @@ export class AuthRepository {
             fullName: u.full_name,
             avatarInitials: u.avatar_initials,
             passwordHash: u.password_hash || '',
+            passwordChangedAt: toNullableIsoString(u.password_changed_at) || now,
             status: u.status,
             mfaEnrolled: Boolean(u.mfa_enrolled),
             organizationIds: [targetOrgId],
@@ -872,13 +1077,18 @@ export class AuthRepository {
         createdAt: now,
         updatedAt: now,
       })
-      for (const role of DEFAULT_BUILTIN_ROLES) {
+    }
+    for (const role of STANDARD_SYSTEM_ROLES) {
+      const existingRoleIdx = db.roles.findIndex(
+        (r) => r.organizationId === targetOrgId && r.id === role.id
+      )
+      if (existingRoleIdx === -1) {
         db.roles.push({
           id: role.id,
           organizationId: targetOrgId,
           name: role.name,
           description: role.description,
-          sectionPermissions: role.permissions as unknown as RoleSectionPermissions,
+          sectionPermissions: structuredClone(role.sectionPermissions),
           builtInKey: role.builtInKey,
           forApiIntegration: false,
           externalId: null,
@@ -888,6 +1098,14 @@ export class AuthRepository {
           updatedAt: now,
           deletedAt: null,
         })
+      } else if (db.roles[existingRoleIdx].deletedAt || !db.roles[existingRoleIdx].builtInKey) {
+        db.roles[existingRoleIdx] = {
+          ...db.roles[existingRoleIdx],
+          builtInKey: db.roles[existingRoleIdx].builtInKey || role.builtInKey,
+          forApiIntegration: false,
+          deletedAt: null,
+          updatedAt: now,
+        }
       }
     }
 
@@ -936,6 +1154,7 @@ export class AuthRepository {
       fullName,
       avatarInitials: initials,
       passwordHash,
+      passwordChangedAt: now,
       status: 'active',
       mfaEnrolled: false,
       organizationIds: [targetOrgId],
@@ -1356,6 +1575,19 @@ export class AuthRepository {
 
         await client.query(
           `
+            UPDATE admin_subsidiaries
+            SET is_headquarters = FALSE,
+                updated_at = NOW()
+            WHERE organization_id = $1
+              AND UPPER(code) <> 'MATRIZ'
+              AND is_headquarters = TRUE
+              AND deleted_at IS NULL
+          `,
+          [organizationId]
+        )
+
+        await client.query(
+          `
             INSERT INTO admin_subsidiaries (
               organization_id, code, legal_name, trade_name, tax_id, country, currency, status, is_headquarters
             )
@@ -1425,8 +1657,17 @@ export class AuthRepository {
       }
     }
 
+    db.subsidiaries = db.subsidiaries.map((s) =>
+      s.organizationId === organizationId &&
+      !s.deletedAt &&
+      s.code.trim().toUpperCase() !== 'MATRIZ' &&
+      s.isHeadquarters
+        ? { ...s, isHeadquarters: false, updatedAt: now }
+        : s
+    )
+
     const subIdx = db.subsidiaries.findIndex(
-      (s) => s.organizationId === organizationId && s.code === 'MATRIZ' && !s.deletedAt
+      (s) => s.organizationId === organizationId && s.code.trim().toUpperCase() === 'MATRIZ' && !s.deletedAt
     )
     if (subIdx === -1) {
       db.subsidiaries.push({
@@ -1440,6 +1681,7 @@ export class AuthRepository {
         currency: input.reportingCurrency,
         status: 'Activa',
         isHeadquarters: true,
+        parentSubsidiaryId: null,
         linkedDepartmentIds: [],
         linkedLocationIds: [],
         externalId: null,
@@ -1459,6 +1701,7 @@ export class AuthRepository {
         currency: input.reportingCurrency,
         status: 'Activa',
         isHeadquarters: true,
+        parentSubsidiaryId: null,
         updatedAt: now,
       }
     }
@@ -1503,30 +1746,95 @@ export class AuthRepository {
     return out
   }
 
-  async updateUserPasswordHash(userId: string, passwordHash: string): Promise<void> {
+  async updateUserPasswordHash(
+    userId: string,
+    passwordHash: string,
+    opts?: { preservePasswordChangedAt?: boolean }
+  ): Promise<void> {
+    const updateChangedAt = !opts?.preservePasswordChangedAt
     if (isPostgresEnabled()) {
+      const hasPwCol = await hasUserPasswordChangedAtColumn()
+      if (hasPwCol) {
+        await queryPg(
+          updateChangedAt
+            ? `
+                UPDATE core_users
+                SET password_hash = $2,
+                    password_changed_at = NOW(),
+                    updated_at = NOW()
+                WHERE id = $1
+              `
+            : `
+                UPDATE core_users
+                SET password_hash = $2,
+                    updated_at = NOW()
+                WHERE id = $1
+              `,
+          [userId, passwordHash]
+        )
+        return
+      }
+
       await queryPg(
-        `
-          UPDATE core_users
-          SET password_hash = $2,
-              updated_at = NOW()
-          WHERE id = $1
-        `,
+        updateChangedAt
+          ? `UPDATE core_users SET password_hash = $2, updated_at = NOW() WHERE id = $1`
+          : `UPDATE core_users SET password_hash = $2 WHERE id = $1`,
         [userId, passwordHash]
       )
+      if (updateChangedAt) {
+        const memRes = await queryPg<{ organization_id: string }>(
+          `
+            SELECT organization_id
+            FROM core_organization_memberships
+            WHERE user_id = $1 AND status = 'active' AND deleted_at IS NULL
+          `,
+          [userId]
+        )
+        await writeFallbackPasswordChangedAt(
+          userId,
+          memRes.rows.map((r) => r.organization_id)
+        )
+      }
       return
     }
 
     const db = readDb()
     const idx = db.users.findIndex((u) => u.id === userId)
     if (idx !== -1) {
+      const now = new Date().toISOString()
       db.users[idx] = {
         ...db.users[idx],
         passwordHash,
-        updatedAt: new Date().toISOString(),
+        ...(updateChangedAt ? { passwordChangedAt: now } : {}),
+        updatedAt: now,
       }
       persistDb(db)
     }
+  }
+
+  async isPasswordExpiryEnforcedForUser(organizationIds: string[]): Promise<boolean> {
+    const ids = Array.from(new Set(organizationIds.filter(Boolean)))
+    if (ids.length === 0) return false
+
+    if (isPostgresEnabled()) {
+      const res = await queryPg<{ security_settings: Record<string, unknown> | null }>(
+        `
+          SELECT security_settings
+          FROM cfg_workspace_settings
+          WHERE organization_id = ANY($1::uuid[]) AND deleted_at IS NULL
+        `,
+        [ids]
+      )
+      return res.rows.some((row) => row.security_settings?.enforcePasswordExpiry === true)
+    }
+
+    const db = readDb()
+    return db.workspaceSettings.some(
+      (ws) =>
+        !ws.deletedAt &&
+        ids.includes(ws.organizationId) &&
+        ws.securitySettings?.enforcePasswordExpiry === true
+    )
   }
 
   async createExternalApiKey(params: {
@@ -2034,15 +2342,27 @@ export class AuthRepository {
             [row.id]
           )
           if (params.newPasswordHash) {
+            const hasPwCol = await hasUserPasswordChangedAtColumn()
             await client.query(
-              `
-                UPDATE core_users
-                SET password_hash = $2,
-                    updated_at = NOW()
-                WHERE id = $1
-              `,
+              hasPwCol
+                ? `
+                    UPDATE core_users
+                    SET password_hash = $2,
+                        password_changed_at = NOW(),
+                        updated_at = NOW()
+                    WHERE id = $1
+                  `
+                : `
+                    UPDATE core_users
+                    SET password_hash = $2,
+                        updated_at = NOW()
+                    WHERE id = $1
+                  `,
               [params.userId, params.newPasswordHash]
             )
+            if (!hasPwCol) {
+              await writeFallbackPasswordChangedAt(params.userId, params.organizationIds || [])
+            }
           }
           return { ok: true }
         })
@@ -2054,6 +2374,7 @@ export class AuthRepository {
       }
 
       // CRUD-only Postgres fallback via cfg_workspace_settings.security_settings._passwordResetTokens
+      const hasPwCol = await hasUserPasswordChangedAtColumn()
       const candidateOrgIds = Array.from(
         new Set([...(params.organizationIds || []), DEFAULT_ORG_ID].filter(Boolean))
       )
@@ -2127,13 +2448,23 @@ export class AuthRepository {
 
           map[params.userId] = { ...current, usedAt: now }
           sec._passwordResetTokens = map
+          if (params.newPasswordHash && !hasPwCol) {
+            const pwMap =
+              sec._passwordChangedAt && typeof sec._passwordChangedAt === 'object'
+                ? { ...(sec._passwordChangedAt as Record<string, string>) }
+                : {}
+            pwMap[params.userId] = now
+            sec._passwordChangedAt = pwMap
+          }
           await client.query(
             `UPDATE cfg_workspace_settings SET security_settings = $2::jsonb, updated_at = NOW() WHERE organization_id = $1`,
             [orgId, JSON.stringify(sec)]
           )
           if (params.newPasswordHash) {
             await client.query(
-              `UPDATE core_users SET password_hash = $2, updated_at = NOW() WHERE id = $1`,
+              hasPwCol
+                ? `UPDATE core_users SET password_hash = $2, password_changed_at = NOW(), updated_at = NOW() WHERE id = $1`
+                : `UPDATE core_users SET password_hash = $2, updated_at = NOW() WHERE id = $1`,
               [params.userId, params.newPasswordHash]
             )
           }
@@ -2205,6 +2536,7 @@ export class AuthRepository {
         db.users[uIdx] = {
           ...db.users[uIdx],
           passwordHash: params.newPasswordHash,
+          passwordChangedAt: now,
           updatedAt: now,
         }
       }

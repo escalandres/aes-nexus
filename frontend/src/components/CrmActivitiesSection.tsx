@@ -8,6 +8,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock3,
+  Download,
   Edit3,
   ListTodo,
   Plus,
@@ -20,6 +21,8 @@ import {
   type CrmActivity,
   type CrmActivityStatus,
 } from '../data/dashboard'
+import { buildAndDownloadUtf8Csv } from '../services/csvImportService'
+import { useToast } from './Toast'
 
 interface CrmActivitiesSectionProps {
   activities: CrmActivity[]
@@ -28,6 +31,7 @@ interface CrmActivitiesSectionProps {
   onOpenCreate: (presetDate?: string) => void
   onOpenEdit: (index: number, activity: CrmActivity) => void
   onToggleComplete: (index: number) => void
+  onExportAudit?: (count: number, fileName: string) => void
 }
 
 const WEEKDAY_LABELS = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom']
@@ -108,7 +112,9 @@ export function CrmActivitiesSection({
   onOpenCreate,
   onOpenEdit,
   onToggleComplete,
+  onExportAudit,
 }: CrmActivitiesSectionProps) {
+  const toast = useToast()
   const [viewMode, setViewMode] = useState<'list' | 'calendar'>('list')
   const [calendarScale, setCalendarScale] = useState<'month' | 'week'>('month')
   const [selectedDate, setSelectedDate] = useState<string>(CRM_TODAY_ISO)
@@ -235,6 +241,33 @@ export function CrmActivitiesSection({
   const activeMonthTitle = `${MONTH_NAMES_ES[cursorMonth.month]} ${cursorMonth.year}`
   const weekRangeLabel = `${formatShortDayEs(weekDays[0].iso)} – ${formatShortDayEs(weekDays[6].iso)}`
 
+  const handleExportActivitiesCsv = () => {
+    if (filteredActivities.length === 0) {
+      toast.warning('No hay actividades visibles para exportar con los filtros actuales.', 'Sin registros')
+      return
+    }
+    const headers = ['id', 'title', 'company', 'type', 'date', 'time', 'status', 'owner', 'notes']
+    const rows = filteredActivities.map(({ item }) => [
+      item.id || '',
+      item.title || '',
+      item.company || '',
+      getActivityTypeLabel(item.icon),
+      item.date || CRM_TODAY_ISO,
+      item.time || '',
+      item.status || 'Pendiente',
+      item.owner || '',
+      item.notes || '',
+    ])
+    const today = new Date().toISOString().slice(0, 10)
+    const fileName = `actividades_utf8_${today}.csv`
+    buildAndDownloadUtf8Csv(fileName, headers, rows, 'comma')
+    onExportAudit?.(filteredActivities.length, fileName)
+    toast.success(
+      `${filteredActivities.length} actividades exportadas en formato CSV UTF-8.`,
+      'Exportación completada'
+    )
+  }
+
   return (
     <>
       <div className="crm-section-heading">
@@ -266,6 +299,14 @@ export function CrmActivitiesSection({
               <Calendar size={14} /> Calendario
             </button>
           </div>
+          <button
+            type="button"
+            className="button button-secondary"
+            onClick={handleExportActivitiesCsv}
+            title={`Exportar ${filteredActivities.length} actividades visibles a archivo CSV UTF-8`}
+          >
+            <Download size={14} /> Exportar CSV
+          </button>
           {canCreate && (
             <button
               type="button"

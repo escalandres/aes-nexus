@@ -1,7 +1,14 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import type { Prisma } from '@prisma/client'
 import { Pool, type PoolClient, type QueryResult, type QueryResultRow } from 'pg'
 import { env, isValidPostgresUrl } from '../config/env.ts'
+import {
+  normalizeFolioPrefixScheme,
+  resolveFolioPrefix,
+  type FolioPrefixScheme,
+} from '../constants/folioSchemes.ts'
+import { STANDARD_SYSTEM_ROLES } from '../constants/standardRoles.ts'
 import type { PaginationMeta, PaginationQuery } from '../types/common.ts'
 
 export const DEFAULT_ORG_ID = '00000000-0000-4000-8000-000000000001'
@@ -24,6 +31,8 @@ let schemaReadyPromise: Promise<Pool | null> | null = null
 let empSubTableCache: { value: boolean; checkedAt: number } | null = null
 let supSubTableCache: { value: boolean; checkedAt: number } | null = null
 let payrollSubColumnCache: { value: boolean; checkedAt: number } | null = null
+let subsidiaryParentColCache: { value: boolean; checkedAt: number } | null = null
+let userPwChangedColCache: { value: boolean; checkedAt: number } | null = null
 let warnedPendingDdl = false
 
 function isLocalOrDockerHost(hostname: string): boolean {
@@ -197,7 +206,7 @@ export function getPgPool(): Pool | null {
       ? new Pool({
           connectionString: target.connectionString,
           ssl: target.ssl,
-          max: 10,
+          max: 20,
           idleTimeoutMillis: 30000,
           connectionTimeoutMillis: 15000,
         })
@@ -208,7 +217,7 @@ export function getPgPool(): Pool | null {
           user: target.user,
           password: target.password,
           ssl: target.ssl,
-          max: 10,
+          max: 20,
           idleTimeoutMillis: 30000,
           connectionTimeoutMillis: 15000,
         })
@@ -231,10 +240,15 @@ async function runIdempotentSchemaEnhancements(client: PoolClient): Promise<void
 
     ALTER TABLE core_users
       ADD COLUMN IF NOT EXISTS password_hash TEXT NULL,
+      ADD COLUMN IF NOT EXISTS password_changed_at TIMESTAMPTZ NULL,
       ADD COLUMN IF NOT EXISTS status VARCHAR(20) NOT NULL DEFAULT 'active',
       ADD COLUMN IF NOT EXISTS external_id VARCHAR(120) NULL,
       ADD COLUMN IF NOT EXISTS external_source VARCHAR(80) NULL,
       ADD COLUMN IF NOT EXISTS external_synced_at TIMESTAMPTZ NULL;
+
+    UPDATE core_users
+      SET password_changed_at = COALESCE(updated_at, created_at, NOW())
+      WHERE password_changed_at IS NULL AND password_hash IS NOT NULL;
 
     ALTER TABLE cfg_external_integrations
       ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -388,6 +402,13 @@ async function runIdempotentSchemaEnhancements(client: PoolClient): Promise<void
 
     CREATE INDEX IF NOT EXISTS idx_crm_payroll_runs_org_sub
       ON crm_payroll_runs (organization_id, subsidiary_id);
+
+    ALTER TABLE admin_subsidiaries
+      ADD COLUMN IF NOT EXISTS parent_subsidiary_id UUID NULL REFERENCES admin_subsidiaries(id) ON DELETE SET NULL;
+
+    CREATE INDEX IF NOT EXISTS idx_admin_subsidiaries_org_parent
+      ON admin_subsidiaries (organization_id, parent_subsidiary_id)
+      WHERE deleted_at IS NULL;
   `)
 
   // Seed default organization & built-in roles idempotently
@@ -400,57 +421,26 @@ async function runIdempotentSchemaEnhancements(client: PoolClient): Promise<void
     [DEFAULT_ORG_ID, 'brujula-estudio', 'Brújula Estudio S.A. de C.V.']
   )
 
-  const defaultRoles = [
-    {
-      id: 'Administrador',
-      name: 'Administrador General',
-      description: 'Control total del espacio de trabajo, configuración y módulos.',
-      builtInKey: 'admin',
-      permissions: {
-        CRM: { Resumen: 'full', Clientes: 'full', Proveedores: 'full', Empleados: 'full', Nómina: 'full', Oportunidades: 'full', Actividades: 'full' },
-        Ventas: { Catálogo: 'full', Cotizaciones: 'full', Pedidos: 'full', Facturas: 'full', Devoluciones: 'full', Resumen: 'full' },
-        Compras: { Resumen: 'full', Requisiciones: 'full', 'Órdenes de compra': 'full', Recepciones: 'full', Facturas: 'full', Devoluciones: 'full' },
-        Operaciones: { Inventario: 'full', Traslados: 'full', Compras: 'full', Entregas: 'full', Resumen: 'full' },
-        Finanzas: { Cobros: 'full', Pagos: 'full', 'Pagos Bancarios': 'full', 'Cuentas contables': 'full', Resumen: 'full' },
-        Gastos: { 'Resumen y control': 'full', 'Registro y pólizas': 'full', 'Presupuestos y alertas': 'full', 'Gastos recurrentes': 'full' },
-        Reportes: { 'Resumen ejecutivo': 'full', 'Estado de Resultados': 'full', 'Finanzas y Tesorería': 'full', 'CxP y Pagos EBP': 'full', 'Ventas y CxC': 'full', 'Compras e Inventario': 'full', 'Nómina y RRHH': 'full' },
-        Administración: { Subsidiarias: 'full', Departamentos: 'full', Ubicaciones: 'full', 'Flujos de devoluciones': 'full', Resumen: 'full', 'Historial de Auditoría': 'full' },
-        Configuración: { General: 'full', Organización: 'full', 'Idioma y región': 'full', Monedas: 'full', Usuarios: 'full', 'Roles y permisos': 'full', Seguridad: 'full', Apariencia: 'full', Notificaciones: 'full', 'Umbrales de stock': 'full', Auditoría: 'full', Integraciones: 'full', 'Plan y facturación': 'full' },
-      },
-    },
-    {
-      id: 'Operaciones',
-      name: 'Gerencia de Operaciones',
-      description: 'Gestión de inventario, almacenes, compras y entregas.',
-      builtInKey: 'ops',
-      permissions: {
-        CRM: { Proveedores: 'view' },
-        Compras: { Resumen: 'view', Requisiciones: 'create', 'Órdenes de compra': 'edit', Recepciones: 'edit', Facturas: 'view', Devoluciones: 'edit' },
-        Operaciones: { Inventario: 'edit', Traslados: 'edit', Compras: 'view', Entregas: 'edit', Resumen: 'view' },
-      },
-    },
-    {
-      id: 'Ventas',
-      name: 'Equipo Comercial & Ventas',
-      description: 'Gestión de clientes, catálogo, cotizaciones y pedidos.',
-      builtInKey: 'sales',
-      permissions: {
-        CRM: { Resumen: 'view', Clientes: 'edit', Proveedores: 'view', Oportunidades: 'full', Actividades: 'full' },
-        Ventas: { Catálogo: 'view', Cotizaciones: 'full', Pedidos: 'edit', Facturas: 'create', Devoluciones: 'edit', Resumen: 'view' },
-      },
-    },
-  ]
-
-  for (const role of defaultRoles) {
+  for (const role of STANDARD_SYSTEM_ROLES) {
     await client.query(
       `
         INSERT INTO cfg_roles (
           id, organization_id, name, description, capabilities, section_permissions, built_in_key, for_api_integration
         )
         VALUES ($1, $2, $3, $4, '{}', $5::jsonb, $6, FALSE)
-        ON CONFLICT (organization_id, id) DO NOTHING
+        ON CONFLICT (organization_id, id) DO UPDATE
+          SET built_in_key = COALESCE(cfg_roles.built_in_key, EXCLUDED.built_in_key),
+              for_api_integration = FALSE,
+              deleted_at = NULL
       `,
-      [role.id, DEFAULT_ORG_ID, role.name, role.description, JSON.stringify(role.permissions), role.builtInKey]
+      [
+        role.id,
+        DEFAULT_ORG_ID,
+        role.name,
+        role.description,
+        JSON.stringify(role.sectionPermissions),
+        role.builtInKey,
+      ]
     )
   }
 
@@ -817,6 +807,62 @@ export async function hasPayrollSubsidiaryColumn(): Promise<boolean> {
   }
 }
 
+export async function hasSubsidiaryParentColumn(): Promise<boolean> {
+  if (subsidiaryParentColCache?.value) return true
+  if (subsidiaryParentColCache && Date.now() - subsidiaryParentColCache.checkedAt < 60_000) {
+    return false
+  }
+  const pool = await ensurePostgresReady().catch(() => getPgPool())
+  if (!pool) return false
+  try {
+    const res = await pool.query<{ exists: boolean }>(
+      `
+        SELECT EXISTS (
+          SELECT 1
+          FROM information_schema.columns
+          WHERE table_schema = 'public'
+            AND table_name = 'admin_subsidiaries'
+            AND column_name = 'parent_subsidiary_id'
+        ) AS exists
+      `
+    )
+    const exists = Boolean(res.rows[0]?.exists)
+    subsidiaryParentColCache = { value: exists, checkedAt: Date.now() }
+    return exists
+  } catch {
+    subsidiaryParentColCache = { value: false, checkedAt: Date.now() }
+    return false
+  }
+}
+
+export async function hasUserPasswordChangedAtColumn(): Promise<boolean> {
+  if (userPwChangedColCache?.value) return true
+  if (userPwChangedColCache && Date.now() - userPwChangedColCache.checkedAt < 60_000) {
+    return false
+  }
+  const pool = await ensurePostgresReady().catch(() => getPgPool())
+  if (!pool) return false
+  try {
+    const res = await pool.query<{ exists: boolean }>(
+      `
+        SELECT EXISTS (
+          SELECT 1
+          FROM information_schema.columns
+          WHERE table_schema = 'public'
+            AND table_name = 'core_users'
+            AND column_name = 'password_changed_at'
+        ) AS exists
+      `
+    )
+    const exists = Boolean(res.rows[0]?.exists)
+    userPwChangedColCache = { value: exists, checkedAt: Date.now() }
+    return exists
+  } catch {
+    userPwChangedColCache = { value: false, checkedAt: Date.now() }
+    return false
+  }
+}
+
 export async function ensurePostgresReady(): Promise<Pool | null> {
   const pool = getPgPool()
   if (!pool) return null
@@ -832,6 +878,8 @@ export async function ensurePostgresReady(): Promise<Pool | null> {
           empSubTableCache = null
           supSubTableCache = null
           payrollSubColumnCache = null
+          subsidiaryParentColCache = null
+          userPwChangedColCache = null
           return pool
         } catch (migrateErr) {
           const fallback = await checkCoreTablesAndSeedsReady(pool).catch(() => ({
@@ -897,12 +945,69 @@ export async function withPgTransaction<T>(
   }
 }
 
+export async function getOrganizationFolioScheme(organizationId: string): Promise<FolioPrefixScheme> {
+  if (!isPostgresEnabled()) return 'es'
+  try {
+    const res = await queryPg<{ scheme: string | null }>(
+      `
+        SELECT locale_settings->>'folioPrefixScheme' AS scheme
+        FROM cfg_workspace_settings
+        WHERE organization_id = $1 AND deleted_at IS NULL
+        LIMIT 1
+      `,
+      [organizationId]
+    )
+    return normalizeFolioPrefixScheme(res.rows[0]?.scheme)
+  } catch {
+    return 'es'
+  }
+}
+
+async function getOrganizationFolioSchemePg(
+  client: PoolClient,
+  organizationId: string
+): Promise<FolioPrefixScheme> {
+  try {
+    const res = await client.query<{ scheme: string | null }>(
+      `
+        SELECT locale_settings->>'folioPrefixScheme' AS scheme
+        FROM cfg_workspace_settings
+        WHERE organization_id = $1 AND deleted_at IS NULL
+        LIMIT 1
+      `,
+      [organizationId]
+    )
+    return normalizeFolioPrefixScheme(res.rows[0]?.scheme)
+  } catch {
+    return 'es'
+  }
+}
+
+async function getOrganizationFolioSchemePrisma(
+  tx: Prisma.TransactionClient,
+  organizationId: string
+): Promise<FolioPrefixScheme> {
+  try {
+    const rows = await tx.$queryRaw<Array<{ scheme: string | null }>>`
+      SELECT locale_settings->>'folioPrefixScheme' AS scheme
+      FROM cfg_workspace_settings
+      WHERE organization_id = ${organizationId}::uuid AND deleted_at IS NULL
+      LIMIT 1
+    `
+    return normalizeFolioPrefixScheme(rows[0]?.scheme)
+  } catch {
+    return 'es'
+  }
+}
+
 export async function nextPgFolio(
   client: PoolClient,
   organizationId: string,
   prefix: string,
   year = new Date().getUTCFullYear()
 ): Promise<string> {
+  const scheme = await getOrganizationFolioSchemePg(client, organizationId)
+  const resolvedPrefix = resolveFolioPrefix(prefix, scheme)
   const res = await client.query<{ current_value: number }>(
     `
       INSERT INTO sys_folio_sequences (organization_id, prefix, fiscal_year, current_value)
@@ -911,10 +1016,29 @@ export async function nextPgFolio(
       DO UPDATE SET current_value = sys_folio_sequences.current_value + 1
       RETURNING current_value
     `,
-    [organizationId, prefix, year]
+    [organizationId, resolvedPrefix, year]
   )
   const seq = res.rows[0]?.current_value ?? 1
-  return `${prefix}-${year}-${String(seq).padStart(3, '0')}`
+  return `${resolvedPrefix}-${year}-${String(seq).padStart(3, '0')}`
+}
+
+export async function nextPrismaFolio(
+  tx: Prisma.TransactionClient,
+  organizationId: string,
+  prefix: string,
+  year = new Date().getUTCFullYear()
+): Promise<string> {
+  const scheme = await getOrganizationFolioSchemePrisma(tx, organizationId)
+  const resolvedPrefix = resolveFolioPrefix(prefix, scheme)
+  const rows = await tx.$queryRaw<Array<{ current_value: number }>>`
+    INSERT INTO sys_folio_sequences (organization_id, prefix, fiscal_year, current_value)
+    VALUES (${organizationId}::uuid, ${resolvedPrefix}, ${year}, 1)
+    ON CONFLICT (organization_id, prefix, fiscal_year)
+    DO UPDATE SET current_value = sys_folio_sequences.current_value + 1
+    RETURNING current_value
+  `
+  const seq = rows[0]?.current_value ?? 1
+  return `${resolvedPrefix}-${year}-${String(seq).padStart(3, '0')}`
 }
 
 export interface PgListOptions {
@@ -968,6 +1092,62 @@ export async function executePaginatedPgQuery<Row extends QueryResultRow, Mapped
   }
 
   const whereSql = whereClauses.join(' AND ')
+  const sortCol =
+    opts.sortColumnMap[opts.query.sortBy] ||
+    opts.defaultSortColumn ||
+    'updated_at'
+  const sortDir = opts.query.sortDir === 'asc' ? 'ASC' : 'DESC'
+
+  if (opts.query.page <= 1) {
+    const dataParams = [...params, opts.query.pageSize + 1]
+    const dataRes = await queryPg<Row>(
+      `
+        SELECT ${opts.selectColumns}
+        FROM ${opts.table}
+        WHERE ${whereSql}
+        ORDER BY ${sortCol} ${sortDir} NULLS LAST, id DESC
+        LIMIT $${dataParams.length}
+      `,
+      dataParams
+    )
+
+    if (dataRes.rows.length <= opts.query.pageSize) {
+      const totalItems = dataRes.rows.length
+      return {
+        data: dataRes.rows.map(mapRow),
+        meta: {
+          page: 1,
+          pageSize: opts.query.pageSize,
+          totalItems,
+          totalPages: 1,
+          hasNext: false,
+          hasPrev: false,
+          requestId: opts.requestId,
+        },
+      }
+    }
+
+    const countRes = await queryPg<{ total: number }>(
+      `SELECT COUNT(*)::int AS total FROM ${opts.table} WHERE ${whereSql}`,
+      params
+    )
+    const totalItems = countRes.rows[0]?.total ?? dataRes.rows.length
+    const totalPages = Math.max(1, Math.ceil(totalItems / opts.query.pageSize))
+
+    return {
+      data: dataRes.rows.slice(0, opts.query.pageSize).map(mapRow),
+      meta: {
+        page: 1,
+        pageSize: opts.query.pageSize,
+        totalItems,
+        totalPages,
+        hasNext: totalPages > 1,
+        hasPrev: false,
+        requestId: opts.requestId,
+      },
+    }
+  }
+
   const countRes = await queryPg<{ total: number }>(
     `SELECT COUNT(*)::int AS total FROM ${opts.table} WHERE ${whereSql}`,
     params
@@ -976,12 +1156,6 @@ export async function executePaginatedPgQuery<Row extends QueryResultRow, Mapped
   const totalPages = Math.max(1, Math.ceil(totalItems / opts.query.pageSize))
   const safePage = Math.min(Math.max(1, opts.query.page), totalPages)
   const offset = (safePage - 1) * opts.query.pageSize
-
-  const sortCol =
-    opts.sortColumnMap[opts.query.sortBy] ||
-    opts.defaultSortColumn ||
-    'updated_at'
-  const sortDir = opts.query.sortDir === 'asc' ? 'ASC' : 'DESC'
 
   const dataParams = [...params, opts.query.pageSize, offset]
   const dataRes = await queryPg<Row>(
@@ -1056,6 +1230,8 @@ export async function closePgPool(): Promise<void> {
   empSubTableCache = null
   supSubTableCache = null
   payrollSubColumnCache = null
+  subsidiaryParentColCache = null
+  userPwChangedColCache = null
   if (pgPool) {
     const poolToClose = pgPool
     pgPool = null

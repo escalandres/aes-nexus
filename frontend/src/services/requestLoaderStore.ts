@@ -112,7 +112,9 @@ export function subscribeRequestLoader(
   }
 }
 
-export function beginBackendRequest(meta: BackendRequestMeta): () => void {
+export type FinishBackendRequest = (options?: { releaseDelayMs?: number }) => void
+
+export function beginBackendRequest(meta: BackendRequestMeta): FinishBackendRequest {
   const id = nextRequestId++
   const kind = meta.kind
   const defaultMin = kind === 'sync' ? 280 : 420
@@ -149,13 +151,13 @@ export function beginBackendRequest(meta: BackendRequestMeta): () => void {
       visibleSince = 0
       clearTimers()
       emit()
-    }, 35_000)
+    }, 60_000)
   }
 
   emit()
 
   let closed = false
-  return () => {
+  return (options?: { releaseDelayMs?: number }) => {
     if (closed) return
     closed = true
 
@@ -169,7 +171,8 @@ export function beginBackendRequest(meta: BackendRequestMeta): () => void {
 
     const elapsed = Date.now() - visibleSince
     const minMs = finished?.minVisibleMs ?? 320
-    const remaining = Math.max(0, minMs - elapsed)
+    const releaseDelayMs = Math.max(0, options?.releaseDelayMs ?? 0)
+    const remaining = Math.max(releaseDelayMs, minMs - elapsed)
 
     if (typeof window === 'undefined' || remaining === 0) {
       currentVisible = false
@@ -263,7 +266,11 @@ export function describeBackendRequest(path: string, method = 'GET'): BackendReq
       kind: 'auth',
     }
   }
-  if (cleanPath.includes('/auth/password-reset/confirm') || cleanPath.includes('/auth/password-reset/mfa')) {
+  if (
+    cleanPath.includes('/auth/password-reset/confirm') ||
+    cleanPath.includes('/auth/password-reset/mfa') ||
+    cleanPath.includes('/auth/password-expired/change')
+  ) {
     return {
       title: 'Actualizando contraseña...',
       detail: 'Validando identidad y guardando la nueva clave de acceso.',

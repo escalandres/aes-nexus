@@ -7,6 +7,7 @@ import type {
   SupplierBill,
   SupplierReturn,
 } from '@prisma/client'
+import { nextPrismaFolio } from '../db/postgres.ts'
 import { getPrismaClientReady } from '../db/prisma.ts'
 import {
   DEFAULT_ORG_ID,
@@ -37,15 +38,7 @@ async function allocatePrismaFolio(
   prefix: string,
   year = new Date().getUTCFullYear()
 ): Promise<string> {
-  const rows = await tx.$queryRaw<Array<{ current_value: number }>>`
-    INSERT INTO sys_folio_sequences (organization_id, prefix, fiscal_year, current_value)
-    VALUES (${organizationId}::uuid, ${prefix}, ${year}, 1)
-    ON CONFLICT (organization_id, prefix, fiscal_year)
-    DO UPDATE SET current_value = sys_folio_sequences.current_value + 1
-    RETURNING current_value
-  `
-  const seq = rows[0]?.current_value ?? 1
-  return `${prefix}-${year}-${String(seq).padStart(3, '0')}`
+  return nextPrismaFolio(tx, organizationId, prefix, year)
 }
 
 const ORDER_SORT_MAP: Record<string, keyof Prisma.PurchaseOrderOrderByWithRelationInput> = {

@@ -19,6 +19,12 @@ import type {
   SectionAccessLevel,
   TenantContext,
 } from '../types/common.ts'
+import {
+  STANDARD_SYSTEM_ROLES,
+  isGeneralAdminRole,
+  isProtectedStandardRole,
+} from '../constants/standardRoles.ts'
+import { normalizeFolioPrefixScheme } from '../constants/folioSchemes.ts'
 import { validateIpAllowlist } from '../utils/ipAllowlist.ts'
 import { verifyPassword } from '../utils/passwordHash.ts'
 import { decryptMfaSecret, hashRecoveryCode, verifyTotpCode } from '../utils/totp.ts'
@@ -170,6 +176,21 @@ export class ConfiguracionService {
       if (rawCurrenciesCfg !== undefined) {
         normalizedPatch.currenciesConfig = this.normalizeCurrenciesConfig(rawCurrenciesCfg, effectiveRep)
       }
+    }
+
+    if (section === 'localeSettings' && 'folioPrefixScheme' in patch) {
+      const rawScheme =
+        typeof patch.folioPrefixScheme === 'string'
+          ? patch.folioPrefixScheme.trim().toLowerCase()
+          : ''
+      if (rawScheme !== 'es' && rawScheme !== 'en') {
+        throw new AppError(
+          400,
+          'VALIDATION_ERROR',
+          "El esquema de folios transaccionales debe ser 'es' (Español) o 'en' (Inglés)."
+        )
+      }
+      normalizedPatch.folioPrefixScheme = normalizeFolioPrefixScheme(rawScheme)
     }
 
     const updated = await this.repo.updateSettingsSection(ctx.organizationId, section, normalizedPatch)
@@ -716,6 +737,20 @@ export class ConfiguracionService {
         .replace(/[^a-z0-9]+/g, '_')
         .replace(/^_+|_+$/g, '')}_${crypto.randomBytes(2).toString('hex')}`
 
+    const cleanNameNorm = input.name.trim().toLowerCase()
+    const cleanIdNorm = slugId.toLowerCase()
+    if (
+      STANDARD_SYSTEM_ROLES.some(
+        (std) => std.id.toLowerCase() === cleanIdNorm || std.name.toLowerCase() === cleanNameNorm
+      )
+    ) {
+      throw new AppError(
+        409,
+        'DUPLICATE_FOLIO',
+        `El nombre o identificador '${input.name.trim()}' está reservado para los roles estándar del sistema.`
+      )
+    }
+
     const existing = await this.repo.findRoleById(ctx.organizationId, slugId)
     if (existing) {
       throw new AppError(409, 'DUPLICATE_FOLIO', `Ya existe un rol con identificador '${slugId}'.`)
@@ -767,18 +802,24 @@ export class ConfiguracionService {
     }
   ) {
     const existing = await this.getRole(ctx, roleId)
-    if (existing.id === 'Administrador' || existing.builtInKey === 'admin') {
+    if (isGeneralAdminRole(existing)) {
       throw new AppError(
         409,
         'INVALID_STATE_TRANSITION',
         'El rol nativo Administrador General es inmutable por seguridad.'
       )
     }
+
+    const isStandard = isProtectedStandardRole(existing)
     const updated = await this.repo.updateRole(ctx.organizationId, roleId, {
-      ...(input.name !== undefined ? { name: input.name.trim() } : {}),
-      ...(input.description !== undefined ? { description: input.description.trim() } : {}),
+      ...(!isStandard && input.name !== undefined ? { name: input.name.trim() } : {}),
+      ...(!isStandard && input.description !== undefined ? { description: input.description.trim() } : {}),
       ...(input.sectionPermissions !== undefined ? { sectionPermissions: input.sectionPermissions } : {}),
-      ...(input.forApiIntegration !== undefined ? { forApiIntegration: input.forApiIntegration } : {}),
+      ...(isStandard
+        ? { forApiIntegration: false }
+        : input.forApiIntegration !== undefined
+        ? { forApiIntegration: input.forApiIntegration }
+        : {}),
     })
     if (!updated) throw new AppError(404, 'RESOURCE_NOT_FOUND', 'Rol no encontrado.')
 
@@ -797,11 +838,11 @@ export class ConfiguracionService {
 
   async deleteRole(ctx: TenantContext, roleId: string) {
     const existing = await this.getRole(ctx, roleId)
-    if (existing.id === 'Administrador' || existing.builtInKey) {
+    if (isProtectedStandardRole(existing)) {
       throw new AppError(
         409,
         'INVALID_STATE_TRANSITION',
-        'Los roles integrados del sistema no pueden eliminarse.'
+        'Los roles estándar del sistema son obligatorios para todas las empresas y no pueden eliminarse.'
       )
     }
     const users = await this.repo.listUsers(ctx.organizationId)

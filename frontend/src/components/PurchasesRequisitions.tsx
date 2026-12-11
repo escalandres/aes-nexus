@@ -20,6 +20,8 @@ import type {
 import type { Warehouse, InventoryItemLocation } from '../data/operations'
 import { useToast } from './Toast'
 import { useI18n } from '../i18n/I18nContext'
+import { fromIsoToShortDate, toIsoDate } from '../services/erpApiService'
+import { formatLocalFolio } from '../utils/folioSchemes'
 
 interface CatalogProductOption {
   id: string
@@ -81,7 +83,7 @@ export function PurchasesRequisitions({
   onNavigateToOrder,
 }: PurchasesRequisitionsProps) {
   const toast = useToast()
-  const { countryProfile, reportingCurrency } = useI18n()
+  const { countryProfile, reportingCurrency, regional } = useI18n()
   const standardVatPct = countryProfile.vat.standardRatePct
   const standardVatRate = standardVatPct / 100
   const [statusFilter, setStatusFilter] = useState<string>('Todas')
@@ -95,7 +97,7 @@ export function PurchasesRequisitions({
 
   // Convert to PO modal form
   const [convertSupplier, setConvertSupplier] = useState(suppliers[0]?.company || '')
-  const [convertExpectedDate, setConvertExpectedDate] = useState('18 nov 2026')
+  const [convertExpectedDate, setConvertExpectedDate] = useState('')
 
   // New requisition form state
   const [newDepartment, setNewDepartment] = useState(
@@ -217,15 +219,15 @@ export function PurchasesRequisitions({
       const n = parseInt(r.folio.split('-').pop() || '0', 10)
       return Number.isNaN(n) ? max : Math.max(max, n)
     }, requisitions.length)
-    const folio = `REQ-2026-${String(maxNum + 1).padStart(3, '0')}`
+    const folio = formatLocalFolio('REQ', maxNum + 1, { scheme: regional.folioPrefixScheme })
     const today = new Date()
     const months = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic']
     const dateStr = `${String(today.getDate()).padStart(2, '0')} ${months[today.getMonth()]} ${today.getFullYear()}`
     const needed = new Date()
     needed.setDate(today.getDate() + 7)
-    const neededStr =
-      newNeededDate.trim() ||
-      `${String(needed.getDate()).padStart(2, '0')} ${months[needed.getMonth()]} ${needed.getFullYear()}`
+    const neededStr = newNeededDate.trim()
+      ? fromIsoToShortDate(newNeededDate)
+      : `${String(needed.getDate()).padStart(2, '0')} ${months[needed.getMonth()]} ${needed.getFullYear()}`
 
     const items: RequisitionLineItem[] = newLines.map((l, idx) => ({
       id: `reqi_${Date.now()}_${idx}`,
@@ -256,6 +258,7 @@ export function PurchasesRequisitions({
 
     onCreateRequisition(created)
     setIsNewModalOpen(false)
+    setNewNeededDate('')
     setNewLines([])
     setNewNotes('')
   }
@@ -263,7 +266,7 @@ export function PurchasesRequisitions({
   const handleOpenConvertModal = (req: PurchaseRequisition) => {
     setConvertReq(req)
     setConvertSupplier(suppliers[0]?.company || '')
-    setConvertExpectedDate(req.neededByDate || '18 nov 2026')
+    setConvertExpectedDate(toIsoDate(req.neededByDate, true))
   }
 
   const handleConfirmConvert = (e: React.FormEvent) => {
@@ -272,7 +275,10 @@ export function PurchasesRequisitions({
       toast.warning('Selecciona un proveedor para generar la orden.', 'Proveedor requerido')
       return
     }
-    onConvertToPurchaseOrder(convertReq, convertSupplier, convertExpectedDate)
+    const formattedExpectedDate = convertExpectedDate.trim()
+      ? fromIsoToShortDate(convertExpectedDate)
+      : convertReq.neededByDate
+    onConvertToPurchaseOrder(convertReq, convertSupplier, formattedExpectedDate)
     setConvertReq(null)
   }
 
@@ -614,7 +620,7 @@ export function PurchasesRequisitions({
                 <label className="form-field">
                   <span>Fecha requerida</span>
                   <input
-                    placeholder="Ej. 18 nov 2026"
+                    type="date"
                     value={newNeededDate}
                     onChange={(e) => setNewNeededDate(e.target.value)}
                   />
@@ -982,9 +988,9 @@ export function PurchasesRequisitions({
               <label className="form-field">
                 <span>Fecha esperada en almacén</span>
                 <input
+                  type="date"
                   value={convertExpectedDate}
                   onChange={(e) => setConvertExpectedDate(e.target.value)}
-                  placeholder="Ej. 18 nov 2026"
                 />
               </label>
 

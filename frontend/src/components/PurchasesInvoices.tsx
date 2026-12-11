@@ -18,6 +18,8 @@ import type { PurchaseOrder } from '../data/operations'
 import type { EbpAggregationMode } from '../data/ebp'
 import { useToast } from './Toast'
 import { useI18n } from '../i18n/I18nContext'
+import { fromIsoToShortDate } from '../services/erpApiService'
+import { formatLocalFolio } from '../utils/folioSchemes'
 
 interface SupplierOption {
   name: string
@@ -52,7 +54,7 @@ export function PurchasesInvoices({
   onOpenEbpBatchFromBills,
 }: PurchasesInvoicesProps) {
   const toast = useToast()
-  const { countryProfile, reportingCurrency } = useI18n()
+  const { countryProfile, reportingCurrency, regional } = useI18n()
   const standardVatPct = countryProfile.vat.standardRatePct
   const standardVatRate = standardVatPct / 100
   const [searchQuery, setSearchQuery] = useState('')
@@ -148,7 +150,7 @@ export function PurchasesInvoices({
       const n = parseInt(b.folio.split('-').pop() || '0', 10)
       return Number.isNaN(n) ? max : Math.max(max, n)
     }, payables.length)
-    const folio = `CXP-2026-${String(maxNum + 1).padStart(3, '0')}`
+    const folio = formatLocalFolio('CXP', maxNum + 1, { scheme: regional.folioPrefixScheme })
 
     const today = new Date()
     const months = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic']
@@ -167,7 +169,7 @@ export function PurchasesInvoices({
       supplierCompany,
       supplierContact: sup?.email || 'facturacion@proveedor.com',
       issueDate: fmt(today),
-      dueDate: dueDate.trim() || fmt(due),
+      dueDate: dueDate.trim() ? fromIsoToShortDate(dueDate) : fmt(due),
       subtotal,
       tax,
       total,
@@ -523,9 +525,9 @@ export function PurchasesInvoices({
                 <label className="form-field">
                   <span>Fecha de vencimiento</span>
                   <input
+                    type="date"
                     value={dueDate}
                     onChange={(e) => setDueDate(e.target.value)}
-                    placeholder="Ej. 28 nov 2026"
                   />
                 </label>
               </div>

@@ -16,8 +16,10 @@ import {
   UserPlus,
 } from 'lucide-react'
 import { AccountSetupWizard } from './AccountSetupWizard'
+import { PasswordStrengthMeter } from './PasswordStrengthMeter'
 import {
   authenticateWithFido2Login,
+  changeExpiredPassword,
   confirmPasswordResetWithCode,
   fetchBootstrapStatus,
   isFido2SupportedInBrowser,
@@ -69,6 +71,14 @@ export function LoginView({ onAuthenticated, redirectedFromPath }: LoginViewProp
   } | null>(null)
   const [mfaTab, setMfaTab] = useState<'fido2' | 'totp'>('totp')
   const [mfaCode, setMfaCode] = useState('')
+
+  // Forced password change challenge state (90-day expiry)
+  const [passwordChangeChallenge, setPasswordChangeChallenge] = useState<{
+    passwordChangeToken: string
+    email: string
+    fullName: string
+    maxAgeDays: number
+  } | null>(null)
 
   const fido2Supported = isFido2SupportedInBrowser()
 
@@ -213,6 +223,20 @@ export function LoginView({ onAuthenticated, redirectedFromPath }: LoginViewProp
         return
       }
 
+      if (result.requiresPasswordChange) {
+        setPasswordChangeChallenge({
+          passwordChangeToken: result.passwordChangeToken,
+          email: result.email,
+          fullName: result.fullName,
+          maxAgeDays: result.maxAgeDays,
+        })
+        setNewPassword('')
+        setConfirmNewPassword('')
+        setShowNewPassword(false)
+        setPassword('')
+        return
+      }
+
       onAuthenticated(result.session)
     } catch (err) {
       setErrorMessage(
@@ -242,11 +266,25 @@ export function LoginView({ onAuthenticated, redirectedFromPath }: LoginViewProp
     setIsSubmitting(true)
     setErrorMessage('')
     try {
-      const session = await verifyLoginMfa({
+      const result = await verifyLoginMfa({
         mfaChallengeToken: mfaChallenge.mfaChallengeToken,
         code: cleanCode,
       })
-      onAuthenticated(session)
+      if (result.requiresPasswordChange) {
+        setMfaChallenge(null)
+        setMfaCode('')
+        setPasswordChangeChallenge({
+          passwordChangeToken: result.passwordChangeToken,
+          email: result.email,
+          fullName: result.fullName,
+          maxAgeDays: result.maxAgeDays,
+        })
+        setNewPassword('')
+        setConfirmNewPassword('')
+        setShowNewPassword(false)
+        return
+      }
+      onAuthenticated(result.session)
     } catch (err) {
       setErrorMessage(
         err instanceof Error
@@ -264,13 +302,62 @@ export function LoginView({ onAuthenticated, redirectedFromPath }: LoginViewProp
     setIsSubmitting(true)
     setErrorMessage('')
     try {
-      const session = await authenticateWithFido2Login(mfaChallenge.mfaChallengeToken)
-      onAuthenticated(session)
+      const result = await authenticateWithFido2Login(mfaChallenge.mfaChallengeToken)
+      if (result.requiresPasswordChange) {
+        setMfaChallenge(null)
+        setMfaCode('')
+        setPasswordChangeChallenge({
+          passwordChangeToken: result.passwordChangeToken,
+          email: result.email,
+          fullName: result.fullName,
+          maxAgeDays: result.maxAgeDays,
+        })
+        setNewPassword('')
+        setConfirmNewPassword('')
+        setShowNewPassword(false)
+        return
+      }
+      onAuthenticated(result.session)
     } catch (err) {
       setErrorMessage(
         err instanceof Error
           ? err.message
           : 'No se pudo validar tu llave de seguridad FIDO2 / Passkey.'
+      )
+    } finally {
+      setIsSubmitting(false)
+    }
+  }
+
+  const handleChangeExpiredPassword = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (isSubmitting || !passwordChangeChallenge) return
+
+    if (newPassword.length < 8) {
+      setErrorMessage('La nueva contraseña debe tener al menos 8 caracteres.')
+      return
+    }
+    if (newPassword !== confirmNewPassword) {
+      setErrorMessage('Las contraseñas nuevas no coinciden.')
+      return
+    }
+
+    setIsSubmitting(true)
+    setErrorMessage('')
+    try {
+      const session = await changeExpiredPassword({
+        passwordChangeToken: passwordChangeChallenge.passwordChangeToken,
+        newPassword,
+      })
+      setPasswordChangeChallenge(null)
+      setNewPassword('')
+      setConfirmNewPassword('')
+      onAuthenticated(session)
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error
+          ? err.message
+          : 'No fue posible actualizar tu contraseña expirada.'
       )
     } finally {
       setIsSubmitting(false)
@@ -417,14 +504,18 @@ export function LoginView({ onAuthenticated, redirectedFromPath }: LoginViewProp
                 : 'ACCESO CORPORATIVO AUTORIZADO'}
             </div>
             <h1 id="login-heading">
-              {mfaChallenge
+              {passwordChangeChallenge
+                ? 'Actualización obligatoria de contraseña'
+                : mfaChallenge
                 ? 'Confirmar identidad 2FA'
                 : recoveryOpen
                 ? 'Restablecer contraseña'
                 : 'Iniciar sesión'}
             </h1>
             <p>
-              {mfaChallenge
+              {passwordChangeChallenge
+                ? `Tu contraseña superó la política de vigencia de ${passwordChangeChallenge.maxAgeDays} días para ${passwordChangeChallenge.email}. Define una nueva clave para continuar.`
+                : mfaChallenge
                 ? mfaTab === 'fido2' && mfaChallenge.mfaMethods.fido2
                   ? `Usa tu llave física FIDO2 o Passkey biométrica para autorizar el acceso de ${mfaChallenge.email}.`
                   : mfaChallenge.mfaMethods.totp
@@ -489,6 +580,97 @@ export function LoginView({ onAuthenticated, redirectedFromPath }: LoginViewProp
               <div className="login-skeleton-line" />
               <div className="login-skeleton-btn" />
             </div>
+          ) : passwordChangeChallenge ? (
+            <form className="login-form" onSubmit={handleChangeExpiredPassword} noValidate>
+              <div className="login-mfa-account-chip">
+                <KeyRound size={16} />
+                <div>
+                  <strong>{passwordChangeChallenge.fullName}</strong>
+                  <span>{passwordChangeChallenge.email}</span>
+                </div>
+              </div>
+
+              <div className="login-info-banner" role="status">
+                <AlertCircle size={15} />
+                <span>
+                  Por política de seguridad de la empresa, las contraseñas deben renovarse cada{' '}
+                  <strong>{passwordChangeChallenge.maxAgeDays} días</strong>. Tu nueva clave debe ser distinta a la anterior.
+                </span>
+              </div>
+
+              <label className="login-field">
+                <span>Nueva contraseña (mín. 8 caracteres)</span>
+                <div className="login-input-wrap">
+                  <KeyRound size={15} className="login-input-icon" aria-hidden="true" />
+                  <input
+                    type={showNewPassword ? 'text' : 'password'}
+                    name="expiredNewPassword"
+                    autoComplete="new-password"
+                    placeholder="Ingresa tu nueva contraseña"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    required
+                    disabled={isSubmitting}
+                    autoFocus
+                  />
+                  <button
+                    type="button"
+                    className="login-visibility-btn"
+                    onClick={() => setShowNewPassword((prev) => !prev)}
+                    aria-label={showNewPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                    tabIndex={-1}
+                  >
+                    {showNewPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+                  </button>
+                </div>
+              </label>
+
+              <PasswordStrengthMeter password={newPassword} />
+
+              <label className="login-field">
+                <span>Confirmar nueva contraseña</span>
+                <div className="login-input-wrap">
+                  <KeyRound size={15} className="login-input-icon" aria-hidden="true" />
+                  <input
+                    type={showNewPassword ? 'text' : 'password'}
+                    name="expiredConfirmNewPassword"
+                    autoComplete="new-password"
+                    placeholder="Repite tu nueva contraseña"
+                    value={confirmNewPassword}
+                    onChange={(e) => setConfirmNewPassword(e.target.value)}
+                    required
+                    disabled={isSubmitting}
+                  />
+                </div>
+              </label>
+
+              <button
+                type="submit"
+                className="button button-primary login-submit-btn"
+                disabled={isSubmitting}
+              >
+                <span>
+                  {isSubmitting ? 'Actualizando contraseña...' : 'Guardar nueva contraseña y entrar'}
+                </span>
+                <ArrowRight size={15} />
+              </button>
+
+              <button
+                type="button"
+                className="button button-secondary login-install-trigger-btn"
+                onClick={() => {
+                  setPasswordChangeChallenge(null)
+                  setNewPassword('')
+                  setConfirmNewPassword('')
+                  setShowNewPassword(false)
+                  setErrorMessage('')
+                }}
+                disabled={isSubmitting}
+              >
+                <ArrowLeft size={14} />
+                <span>Volver a iniciar sesión</span>
+              </button>
+            </form>
           ) : mfaChallenge ? (
             <div className="login-form">
               <div className="login-mfa-account-chip">
@@ -782,6 +964,8 @@ export function LoginView({ onAuthenticated, redirectedFromPath }: LoginViewProp
                       </div>
                     </label>
 
+                    <PasswordStrengthMeter password={newPassword} />
+
                     <label className="login-field">
                       <span>Confirmar nueva contraseña</span>
                       <div className="login-input-wrap">
@@ -886,6 +1070,8 @@ export function LoginView({ onAuthenticated, redirectedFromPath }: LoginViewProp
                       </button>
                     </div>
                   </label>
+
+                  <PasswordStrengthMeter password={newPassword} />
 
                   <label className="login-field">
                     <span>Confirmar nueva contraseña</span>

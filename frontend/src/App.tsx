@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo, useRef, type FormEvent } from 'react'
+import { useCallback, useEffect, useState, useMemo, useRef, type FormEvent } from 'react'
 import {
   ArrowRight, ArrowUpRight, Bell, BellRing, BriefcaseBusiness,
   ChevronDown, CircleHelp, Clock3, Edit3, Eye,
@@ -7,7 +7,7 @@ import {
   Target, Users, WalletCards, Warehouse as WarehouseIcon, ShieldCheck, X,
   Check, MapPin, AlertTriangle, SlidersHorizontal, CheckCircle2, Package,
   LockKeyhole, ShieldAlert, UserCheck, CheckCheck, Truck, Receipt, FileText, RotateCcw,
-  LogIn, LogOut, BarChart3, BadgeCheck, Trash2,
+  LogIn, LogOut, BarChart3, BadgeCheck, Trash2, Upload, Download,
 } from 'lucide-react'
 import {
   activities,
@@ -20,6 +20,7 @@ import { CrmActivitiesSection } from './components/CrmActivitiesSection'
 import { ExecutiveDashboard } from './components/ExecutiveDashboard'
 import { createClientApi, type ClientAddress } from './services/clientService'
 import { apiRequest } from './services/apiClient'
+import { beginBackendRequest, type FinishBackendRequest } from './services/requestLoaderStore'
 import {
   getInMemoryAuthSession,
   isSessionOnboardingPending,
@@ -37,7 +38,7 @@ import CountryDropdown, { countries, findCountry } from './components/CountryDro
 import { CountryFlag } from './components/CountryFlag'
 import { ToastProvider, useToast } from './components/Toast'
 import { I18nProvider, useI18n } from './i18n/I18nContext'
-import { normalizeLocale } from './i18n/types'
+import { normalizeFolioPrefixScheme, normalizeLocale } from './i18n/types'
 import type { TranslationKey } from './i18n/translations'
 import {
   saveStoredCurrenciesConfig,
@@ -45,6 +46,12 @@ import {
 } from './services/currencyService'
 import { getEntityCountryFields } from './data/countryLocalization'
 import { SettingsSection } from './components/SettingsSection'
+import { CsvImportModal } from './components/CsvImportWorkspace'
+import {
+  buildAndDownloadUtf8Csv,
+  type CsvImportEntityKey,
+  type CsvImportExecuteResult,
+} from './services/csvImportService'
 import { RoleSessionSelectorModal } from './components/RoleSessionSelectorModal'
 import { CrmEmployees } from './components/CrmEmployees'
 import { CrmPayroll } from './components/CrmPayroll'
@@ -92,10 +99,17 @@ import {
 import { initialPayrollRuns, type PayrollRunRecord } from './data/payroll'
 import { ProductsAndServices, type CatalogSaveSyncOptions } from './components/ProductsAndServices'
 import { QuotesSection } from './components/QuotesSection'
-import { OrdersSection } from './components/OrdersSection'
+import { OrdersSection, type CreateSalesOrderPayload } from './components/OrdersSection'
 import { SalesInvoices } from './components/SalesInvoices'
 import { SalesOverview } from './components/SalesOverview'
-import { initialQuotes, initialOrders, type Quote, type SalesOrder, type SalesSectionTab } from './data/sales'
+import {
+  initialQuotes,
+  initialOrders,
+  type Quote,
+  type SalesOrder,
+  type SalesSectionTab,
+  type OperationsSectionTab,
+} from './data/sales'
 import { initialProductsAndServices, type ProductServiceItem } from './data/products'
 import {
   deriveSyncedProducts,
@@ -103,6 +117,7 @@ import {
   syncCatalogToInventoryOnSave,
   syncInventoryToCatalogOnUpdate,
 } from './utils/catalogInventorySync'
+import { formatLocalFolio, resolveFolioPrefix } from './utils/folioSchemes'
 import { OperationsInventory } from './components/OperationsInventory'
 import { OperationsTransfers } from './components/OperationsTransfers'
 import { OperationsPurchases } from './components/OperationsPurchases'
@@ -190,6 +205,11 @@ import {
   type PhysicalLocationRecord,
   type SubsidiaryRecord,
 } from './components/AdministrationSection'
+import {
+  buildSubsidiaryHierarchy,
+  MAX_SUBSIDIARY_HIERARCHY_LEVEL,
+  normalizeSubsidiariesHierarchy,
+} from './utils/subsidiaryHierarchy'
 import { ReportsSection, type ReportsSectionTab } from './components/ReportsSection'
 import { HelpCenterSection } from './components/HelpCenterSection'
 import { HELP_ARTICLES, HELP_FAQS, type HelpModuleTarget } from './data/helpCenter'
@@ -214,9 +234,11 @@ import {
   createMovementApi,
   createOpportunityApi,
   createPayrollRunApi,
+  createReceivableApi,
   createRecurringExpenseApi,
   createRequisitionApi,
   createSalesInvoiceApi,
+  createSalesOrderApi,
   createSubsidiaryApi,
   createSupplierBillApi,
   createSupplierReturnApi,
@@ -249,6 +271,7 @@ import {
   deleteSupplierReturnApi,
   deleteTransferApi,
   deleteVendorRecordApi,
+  fromIsoToShortDate,
   hydrateErpWorkspaceFromApi,
   isApiAuthenticated,
   isUuid,
@@ -269,6 +292,7 @@ import {
   syncSubsidiariesDiffApi,
   syncSupplierBankAccountsApi,
   syncTransfersDiffApi,
+  toIsoDate,
   toggleBudgetApi,
   toggleRecurringExpenseApi,
   transitionCustomerReturnApi,
@@ -289,6 +313,7 @@ import {
   updateReturnWorkflowsApi,
   updateSupplierReturnDetailsApi,
   updateVendorRecordApi,
+  type AccountRefreshExecuteResult,
   type SupplierSubsidiaryAssignment,
 } from './services/erpApiService'
 import {
@@ -343,9 +368,9 @@ const sections: { labelKey: TranslationKey; items: { name: string; labelKey: Tra
 
 const moduleDetails = {
   CRM: { icon: Users, phase: 'H2 · Piloto comercial', description: 'Centraliza las relaciones y el seguimiento comercial de tu organización.', areas: ['Empresas y contactos', 'Empleados y colaboradores', 'Nómina de empleados', 'Oportunidades y pipeline', 'Actividades y seguimiento'] },
-  Ventas: { icon: ShoppingBag, phase: 'H2 · Piloto comercial', description: 'Acompaña el proceso desde una cotización y pedido hasta la factura de venta sincronizada con Finanzas.', areas: ['Catálogo de productos y servicios', 'Cotizaciones y aprobaciones', 'Pedidos de venta', 'Facturas de venta y CxC'] },
+  Ventas: { icon: ShoppingBag, phase: 'H2 · Piloto comercial', description: 'Acompaña el proceso desde una cotización y pedido hasta la factura de venta sincronizada con Finanzas.', areas: ['Cotizaciones y aprobaciones', 'Pedidos de venta', 'Facturas de venta y CxC', 'Devoluciones de clientes'] },
   Compras: { icon: ShoppingCart, phase: 'H3 · MVP operativo', description: 'Centraliza requisiciones internas, órdenes de compra a proveedores, recepciones en almacén y facturas sincronizadas con Finanzas.', areas: ['Requisiciones y aprobación', 'Órdenes de compra', 'Recepciones en andén', 'Facturas de proveedor (CxP)'] },
-  Operaciones: { icon: WarehouseIcon, phase: 'H3 · MVP operativo', description: 'Organiza el movimiento de productos desde compras y recepción hasta la entrega.', areas: ['Inventario por almacén', 'Traslados entre ubicaciones', 'Compras y recepciones', 'Entregas y devoluciones'] },
+  Operaciones: { icon: WarehouseIcon, phase: 'H3 · MVP operativo', description: 'Organiza el catálogo maestro, existencias por almacén, compras operativas y entregas.', areas: ['Inventario por almacén', 'Catálogo de productos y servicios', 'Traslados entre ubicaciones', 'Compras, recepciones y entregas'] },
   Finanzas: { icon: WalletCards, phase: 'H3 · MVP operativo', description: 'Da seguimiento a saldos, cobros, pagos y gastos con finanzas operativas.', areas: ['Cuentas por cobrar y cobros', 'Cuentas por pagar', 'Gastos y reportes'] },
   Gastos: { icon: Receipt, phase: 'OPS · Control de egresos', description: 'Control integral de egresos, flujo de autorización y pago, presupuestos por naturaleza y plantillas recurrentes.', areas: ['Resumen y control', 'Registro y pólizas', 'Presupuestos y alertas', 'Gastos recurrentes'] },
   Reportes: { icon: BarChart3, phase: 'BI · Analítica ERP', description: 'Inteligencia financiera y operativa consolidada en tiempo real con exportación CSV e impresión.', areas: ['Resumen ejecutivo', 'Estado de Resultados', 'Finanzas y Tesorería', 'CxP y Pagos EBP', 'Ventas, Inventario y Nómina'] },
@@ -546,6 +571,7 @@ const initialSubsidiaries: SubsidiaryRecord[] = [
     legalRep: 'Andrea Morales',
     fiscalAddress: 'Paseo de la Reforma 222, Piso 14, Cuauhtémoc, CDMX',
     isHolding: true,
+    parentSubsidiaryId: null,
     active: true,
   },
   {
@@ -559,6 +585,7 @@ const initialSubsidiaries: SubsidiaryRecord[] = [
     legalRep: 'Roberto Santos',
     fiscalAddress: 'Av. Constitución 1400, Monterrey, Nuevo León',
     isHolding: false,
+    parentSubsidiaryId: 'sub_1',
     active: true,
   },
   {
@@ -572,6 +599,7 @@ const initialSubsidiaries: SubsidiaryRecord[] = [
     legalRep: 'Carlos Méndez',
     fiscalAddress: 'Av. Chapultepec 480, Guadalajara, Jalisco',
     isHolding: false,
+    parentSubsidiaryId: 'sub_2',
     active: true,
   },
 ]
@@ -591,10 +619,14 @@ const initialLocations: PhysicalLocationRecord[] = [
   { id: 'loc_4', code: 'SUC-GDL', name: 'Punto de Operación Guadalajara', type: 'Punto de venta', address: 'Av. Chapultepec 480', city: 'Guadalajara', state: 'Jalisco', country: 'México', manager: 'Valentina Ruiz', subsidiaryIds: ['sub_1', 'sub_3'], active: true },
 ]
 
+function normalizeSingleHeadquarters(items: SubsidiaryRecord[]): SubsidiaryRecord[] {
+  return normalizeSubsidiariesHierarchy(items)
+}
+
 function loadStoredSubsidiaries(): SubsidiaryRecord[] {
   const raw = readStoredJson<SubsidiaryRecord[] | null>(STORAGE_KEYS.subsidiaries, null)
-  if (!Array.isArray(raw)) return initialSubsidiaries
-  return raw
+  if (!Array.isArray(raw)) return normalizeSingleHeadquarters(initialSubsidiaries)
+  const parsed = raw
     .filter((item): item is SubsidiaryRecord => Boolean(item && typeof item.id === 'string' && typeof item.name === 'string'))
     .map((item) => ({
       ...item,
@@ -602,8 +634,13 @@ function loadStoredSubsidiaries(): SubsidiaryRecord[] {
       country: item.country || 'México',
       currency: String(item.currency || 'MXN').toUpperCase(),
       isHolding: Boolean(item.isHolding),
+      parentSubsidiaryId:
+        typeof item.parentSubsidiaryId === 'string' && item.parentSubsidiaryId
+          ? item.parentSubsidiaryId
+          : null,
       active: item.active !== false,
     }))
+  return normalizeSingleHeadquarters(parsed)
 }
 
 function normalizeSubsidiaryIdsList(ids: unknown, validSubIds: Set<string>, fallbackIds: string[] = []): string[] {
@@ -848,9 +885,7 @@ const crmSectionFromPath = (pathname: string) =>
     : 'Resumen'
 
 const salesSectionFromPath = (pathname: string): SalesSectionTab =>
-  pathname === '/sales/quotes' || pathname === '/ventas/cotizaciones'
-    ? 'Cotizaciones'
-    : pathname === '/sales/orders' || pathname === '/ventas/pedidos'
+  pathname === '/sales/orders' || pathname === '/ventas/pedidos'
     ? 'Pedidos'
     : pathname === '/sales/invoices' || pathname === '/ventas/facturas'
     ? 'Facturas'
@@ -858,10 +893,12 @@ const salesSectionFromPath = (pathname: string): SalesSectionTab =>
     ? 'Devoluciones'
     : pathname === '/sales/summary' || pathname === '/ventas/resumen'
     ? 'Resumen'
-    : 'Catálogo'
+    : 'Cotizaciones'
 
-const operationsSectionFromPath = (pathname: string) =>
-  pathname === '/operations/transfers' || pathname === '/operations/traslados' || pathname === '/operaciones/traslados'
+const operationsSectionFromPath = (pathname: string): OperationsSectionTab =>
+  pathname === '/operations/inventory' || pathname === '/operations/inventario' || pathname === '/operaciones/inventario'
+    ? 'Inventario'
+    : pathname === '/operations/transfers' || pathname === '/operations/traslados' || pathname === '/operaciones/traslados'
     ? 'Traslados'
     : pathname === '/operations/purchases' || pathname === '/operations/compras' || pathname === '/operaciones/compras'
     ? 'Compras'
@@ -869,7 +906,7 @@ const operationsSectionFromPath = (pathname: string) =>
     ? 'Entregas'
     : pathname === '/operations/summary' || pathname === '/operations/resumen' || pathname === '/operaciones/resumen'
     ? 'Resumen'
-    : 'Inventario'
+    : 'Catálogo'
 
 const financeSectionFromPath = (pathname: string) =>
   pathname === '/finance/accounting' || pathname === '/finance/cuentas-contables' || pathname === '/finanzas/cuentas-contables'
@@ -943,12 +980,14 @@ const subsidiaryIdFromPath = (pathname: string): string | null => {
 interface AppContentProps {
   authSession: AuthSession
   onLogout: () => void
+  onWorkspaceHydrationStarted?: () => void
 }
 
-function AppContent({ authSession, onLogout }: AppContentProps) {
+function AppContent({ authSession, onLogout, onWorkspaceHydrationStarted }: AppContentProps) {
   const toast = useToast()
   const {
     t,
+    regional,
     countryProfile,
     reportingCurrency,
     activeOperatingCurrencies,
@@ -962,7 +1001,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
   const [crmSection, setCrmSection] = useState(() => crmSectionFromPath(window.location.pathname))
   const [salesSection, setSalesSection] = useState<SalesSectionTab>(() => salesSectionFromPath(window.location.pathname))
   const [purchasesSection, setPurchasesSection] = useState<PurchasesSectionTab>(() => purchasesSectionFromPath(window.location.pathname))
-  const [operationsSection, setOperationsSection] = useState<'Inventario' | 'Traslados' | 'Compras' | 'Entregas' | 'Resumen'>(() => operationsSectionFromPath(window.location.pathname))
+  const [operationsSection, setOperationsSection] = useState<OperationsSectionTab>(() => operationsSectionFromPath(window.location.pathname))
   const [financeSection, setFinanceSection] = useState<'Cobros' | 'Pagos' | 'Pagos Bancarios' | 'Cuentas contables' | 'Resumen'>(() => financeSectionFromPath(window.location.pathname))
   const [expensesSection, setExpensesSection] = useState<ExpensesSectionTab>(() => expensesSectionFromPath(window.location.pathname))
   const [reportsSection, setReportsSection] = useState<ReportsSectionTab>(() => reportsSectionFromPath(window.location.pathname))
@@ -2112,7 +2151,9 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
     const subTag = run.subsidiaryName ? ` · ${run.subsidiaryName}` : ''
     handleAddTransaction({
       id: `txn_${Date.now()}`,
-      folio: `TXN-2026-${String(transactions.length + 1).padStart(3, '0')}`,
+      folio: formatLocalFolio('TXN', transactions.length + 1, {
+        scheme: regional.folioPrefixScheme,
+      }),
       date: dateStr,
       type: 'Gasto operativo',
       entityName: `Nómina ${run.periodLabel}${subTag}`,
@@ -2123,7 +2164,9 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
     })
     handleAddExpense({
       id: `exp_${Date.now()}`,
-      folio: `GAS-2026-${String(expenses.length + 1).padStart(3, '0')}`,
+      folio: formatLocalFolio('GST', expenses.length + 1, {
+        scheme: regional.folioPrefixScheme,
+      }),
       date: dateStr,
       category: 'Nómina y honorarios',
       description: `Dispersión de nómina ${run.folio} (${run.periodLabel}${subTag}) · ${run.employeesCount} empleados`,
@@ -2149,7 +2192,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
       setPayables((prev) => [
         {
           id: `cxp_tax_${Date.now()}`,
-          folio: `CXP-${countryProfile.taxId.authority.slice(0, 6).toUpperCase().replace(/\s+/g, '')}-${run.folio.replace('NOM-', '')}`,
+          folio: `${resolveFolioPrefix('CXP', regional.folioPrefixScheme)}-${countryProfile.taxId.authority.slice(0, 6).toUpperCase().replace(/\s+/g, '')}-${run.folio.replace(/^(NOM|PAYR)-/, '')}`,
           purchaseOrderFolio: run.folio,
           supplierCompany: countryProfile.fiscalDoc.taxAuthorityVendorName,
           supplierContact: `Entero mensual de retenciones (${countryProfile.hr.socialSecurityLabel})`,
@@ -2231,7 +2274,9 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
           handleUpdateBankAccountBalance(bankAcc.id, -batch.totalAmount)
           handleAddTransaction({
             id: `txn_${Date.now()}`,
-            folio: `TXN-2026-${String(transactions.length + 1).padStart(3, '0')}`,
+            folio: formatLocalFolio('TXN', transactions.length + 1, {
+              scheme: regional.folioPrefixScheme,
+            }),
             date: dateStr,
             type: 'Gasto operativo',
             entityName: `Lote EBP Nómina ${batch.sourceFolio}`,
@@ -2291,7 +2336,9 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
         const reasonText = line.paymentReason ? ` · ${line.paymentReason}` : ''
         handleAddTransaction({
           id: `txn_${Date.now()}_${idx}`,
-          folio: `PAG-2026-${String(transactions.length + idx + 1).padStart(3, '0')}`,
+          folio: formatLocalFolio('PAG', transactions.length + idx + 1, {
+            scheme: regional.folioPrefixScheme,
+          }),
           date: dateStr,
           type: 'Pago a proveedor',
           entityName: line.beneficiaryName,
@@ -2543,6 +2590,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
         preferredBin: options?.locationBin,
         movementsCount: movements.length,
         actorName: activeSessionProfile.name,
+        folioPrefixScheme: regional.folioPrefixScheme,
       })
       const prevInv = inventoryRef.current
       inventoryRef.current = syncResult.nextInventory
@@ -2557,7 +2605,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
         'Artículo registrado y sincronizado'
       )
     } else {
-      toast.success(`"${newItem.name}" se guardó en el catálogo de ventas.`, 'Servicio registrado')
+      toast.success(`"${newItem.name}" se guardó en el catálogo maestro.`, 'Servicio registrado')
     }
 
     runApiSync(
@@ -2576,7 +2624,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
       crudOperation: 'CREATE',
       entityType: newItem.type === 'product' ? 'Producto' : 'Servicio',
       entityId: newItem.id,
-      action: 'Alta en catálogo comercial',
+      action: 'Alta en catálogo maestro',
       detail: `${newItem.sku} · ${newItem.name} · ${money(newItem.unitPrice)}`,
       user: activeSessionProfile.name,
       userId: activeActorUserId,
@@ -2604,6 +2652,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
       preferredBin: options?.locationBin,
       movementsCount: movements.length,
       actorName: activeSessionProfile.name,
+      folioPrefixScheme: regional.folioPrefixScheme,
     })
     const prevInv = inventoryRef.current
     inventoryRef.current = syncResult.nextInventory
@@ -2668,6 +2717,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
         warehouses,
         movementsCount: movements.length,
         actorName: activeSessionProfile.name,
+        folioPrefixScheme: regional.folioPrefixScheme,
       })
       const prevInv = inventoryRef.current
       inventoryRef.current = syncResult.nextInventory
@@ -2816,7 +2866,9 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
       const paidDate = `${String(now.getDate()).padStart(2, '0')} ${['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'][now.getMonth()]} ${now.getFullYear()}`
       handleAddTransaction({
         id: `txn_${Date.now()}`,
-        folio: `PAG-2026-${String(Math.floor(100 + Math.random() * 900))}`,
+        folio: formatLocalFolio('PAG', Math.floor(100 + Math.random() * 900), {
+          scheme: regional.folioPrefixScheme,
+        }),
         date: paidDate,
         type: 'Gasto operativo',
         entityName: target.beneficiary,
@@ -2951,7 +3003,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
   ) => {
     const tax = tpl.hasTax ? Number((tpl.amount * standardVatRate).toFixed(2)) : 0
     const total = Number((tpl.amount + tax).toFixed(2))
-    const folio = `GST-2026-${String(nextSeq).padStart(3, '0')}`
+    const folio = formatLocalFolio('GST', nextSeq, { scheme: regional.folioPrefixScheme })
     const runIso = tpl.nextRunDate || new Date().toISOString().split('T')[0]
     const [yStr, mStr, dStr] = runIso.split('-')
     const mIdx = Math.max(0, Math.min(11, (Number(mStr) || 1) - 1))
@@ -3085,22 +3137,69 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
   }
 
   const handleAddSubsidiary = (sub: SubsidiaryRecord) => {
-    setSubsidiaries((prev) => [sub, ...prev])
+    const hierarchy = buildSubsidiaryHierarchy(subsidiaries)
+    const existingHq = hierarchy.headquarters || subsidiaries[0]
+    if (subsidiaries.length > 0 && sub.isHolding) {
+      toast.warning(
+        `Solo puede existir una subsidiaria matriz (${
+          existingHq?.name || 'creada al configurar la empresa'
+        }). La nueva subsidiaria se registrará como filial operativa.`,
+        'Subsidiaria matriz única'
+      )
+    }
+
+    const isFirstHq = subsidiaries.length === 0 ? Boolean(sub.isHolding || true) : false
+    let resolvedParentId: string | null = null
+    if (!isFirstHq) {
+      const requestedParent = sub.parentSubsidiaryId || existingHq?.id || null
+      if (requestedParent && hierarchy.getLevel(requestedParent) >= MAX_SUBSIDIARY_HIERARCHY_LEVEL) {
+        toast.warning(
+          `La jerarquía admite un máximo de ${MAX_SUBSIDIARY_HIERARCHY_LEVEL} niveles. Se vinculó automáticamente bajo ${existingHq?.name || 'la matriz'}.`,
+          'Límite de 3 niveles'
+        )
+        resolvedParentId = existingHq?.id || null
+      } else {
+        resolvedParentId = requestedParent
+      }
+    }
+
+    const sanitizedSub: SubsidiaryRecord = {
+      ...sub,
+      isHolding: isFirstHq,
+      parentSubsidiaryId: resolvedParentId,
+    }
+
+    setSubsidiaries((prev) => normalizeSubsidiariesHierarchy([...prev, sanitizedSub]))
     runApiSync(
-      createSubsidiaryApi(sub).then((remoteId) => {
-        if (remoteId && remoteId !== sub.id) {
-          setSubsidiaries((prev) => prev.map((s) => (s.id === sub.id ? { ...s, id: remoteId } : s)))
+      createSubsidiaryApi(sanitizedSub).then((remoteId) => {
+        if (remoteId && remoteId !== sanitizedSub.id) {
+          setSubsidiaries((prev) =>
+            prev.map((s) =>
+              s.id === sanitizedSub.id
+                ? { ...s, id: remoteId }
+                : s.parentSubsidiaryId === sanitizedSub.id
+                ? { ...s, parentSubsidiaryId: remoteId }
+                : s
+            )
+          )
         }
       }),
       'Error al crear subsidiaria'
     )
+    const parentSub = resolvedParentId ? subsidiaries.find((s) => s.id === resolvedParentId) : null
     appendAuditLog({
       category: 'admin',
       crudOperation: 'CREATE',
       entityType: 'Subsidiaria',
-      entityId: sub.id,
+      entityId: sanitizedSub.id,
       action: 'Creación de subsidiaria',
-      detail: `${sub.code} · ${sub.name} (${countryProfile.taxId.shortLabel}: ${sub.taxId} · ${sub.currency}${sub.isHolding ? ' · Matriz' : ''})`,
+      detail: `${sanitizedSub.code} · ${sanitizedSub.name} (${countryProfile.taxId.shortLabel}: ${sanitizedSub.taxId} · ${sanitizedSub.currency}${
+        sanitizedSub.isHolding
+          ? ' · Matriz (Nivel 1)'
+          : parentSub
+          ? ` · Depende de ${parentSub.code}`
+          : ''
+      })`,
       user: activeSessionProfile.name,
       userId: activeActorUserId,
     })
@@ -3109,8 +3208,67 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
   const handleUpdateSubsidiaries = (updatedSubs: SubsidiaryRecord[]) => {
     const prevSubs = subsidiaries
     const prevById = new Map(subsidiaries.map((s) => [s.id, s]))
+    const hierarchy = buildSubsidiaryHierarchy(subsidiaries)
+    const foundingHq =
+      hierarchy.headquarters ||
+      subsidiaries.find((s) => s.code.trim().toUpperCase() === 'MATRIZ') ||
+      subsidiaries.find((s) => s.isHolding) ||
+      subsidiaries[0]
 
-    updatedSubs.forEach((next) => {
+    let blockedHqChange = false
+    let blockedDepthChange = false
+
+    const checkedSubs = updatedSubs.map((next) => {
+      const prev = prevById.get(next.id)
+      const lockedHolding = foundingHq
+        ? next.id === foundingHq.id
+        : Boolean(prev?.isHolding)
+      if (Boolean(next.isHolding) !== lockedHolding) {
+        blockedHqChange = true
+      }
+
+      if (lockedHolding) {
+        return { ...next, isHolding: true, parentSubsidiaryId: null }
+      }
+
+      const prevParentId = prev?.parentSubsidiaryId ?? foundingHq?.id ?? null
+      const requestedParentId =
+        next.parentSubsidiaryId !== undefined ? next.parentSubsidiaryId : prevParentId
+      if (requestedParentId === next.id) {
+        blockedDepthChange = true
+        return { ...next, isHolding: false, parentSubsidiaryId: prevParentId }
+      }
+      const validParents = new Set(hierarchy.getValidParentsFor(next.id).map((p) => p.subsidiary.id))
+      if (requestedParentId && validParents.size > 0 && !validParents.has(requestedParentId)) {
+        blockedDepthChange = true
+        return { ...next, isHolding: false, parentSubsidiaryId: prevParentId }
+      }
+
+      return {
+        ...next,
+        isHolding: false,
+        parentSubsidiaryId: requestedParentId || foundingHq?.id || null,
+      }
+    })
+
+    const safeUpdatedSubs = normalizeSubsidiariesHierarchy(checkedSubs)
+
+    if (blockedHqChange) {
+      toast.warning(
+        `Solo puede existir una subsidiaria matriz (${
+          foundingHq?.name || 'creada al configurar la empresa'
+        }) y no puede modificarse ni transferirse.`,
+        'Subsidiaria matriz única'
+      )
+    }
+    if (blockedDepthChange) {
+      toast.warning(
+        `La jerarquía de subsidiarias admite un máximo de ${MAX_SUBSIDIARY_HIERARCHY_LEVEL} niveles (Matriz → Regional → Filial).`,
+        'Jerarquía de 3 niveles'
+      )
+    }
+
+    safeUpdatedSubs.forEach((next) => {
       const prev = prevById.get(next.id)
       if (!prev) return
 
@@ -3127,8 +3285,10 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
       if ((prev.fiscalAddress || '') !== (next.fiscalAddress || '')) {
         changes.push('Domicilio fiscal actualizado')
       }
-      if (Boolean(prev.isHolding) !== Boolean(next.isHolding)) {
-        changes.push(`Matriz: ${prev.isHolding ? 'Sí' : 'No'} → ${next.isHolding ? 'Sí' : 'No'}`)
+      if ((prev.parentSubsidiaryId || null) !== (next.parentSubsidiaryId || null)) {
+        const oldParent = prev.parentSubsidiaryId ? prevById.get(prev.parentSubsidiaryId)?.code || 'Matriz' : 'Raíz'
+        const newParent = next.parentSubsidiaryId ? prevById.get(next.parentSubsidiaryId)?.code || 'Matriz' : 'Raíz'
+        changes.push(`Dependencia: ${oldParent} → ${newParent}`)
       }
       if (prev.active !== next.active) {
         changes.push(`Estado: ${prev.active ? 'Activa' : 'Inactiva'} → ${next.active ? 'Activa' : 'Inactiva'}`)
@@ -3151,12 +3311,27 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
       })
     })
 
-    setSubsidiaries(updatedSubs)
-    runApiSync(syncSubsidiariesDiffApi(prevSubs, updatedSubs), 'Error al actualizar subsidiarias')
+    setSubsidiaries(safeUpdatedSubs)
+    runApiSync(syncSubsidiariesDiffApi(prevSubs, safeUpdatedSubs), 'Error al actualizar subsidiarias')
   }
 
   const handleDeleteSubsidiary = (subsidiaryId: string) => {
     const target = subsidiaries.find((s) => s.id === subsidiaryId)
+    if (target?.isHolding) {
+      toast.warning(
+        'La subsidiaria matriz fue creada al configurar la empresa y no puede eliminarse.',
+        'Subsidiaria matriz protegida'
+      )
+      return
+    }
+    const dependentChildren = subsidiaries.filter((s) => s.parentSubsidiaryId === subsidiaryId)
+    if (dependentChildren.length > 0) {
+      toast.warning(
+        `No es posible eliminar “${target?.name || 'esta subsidiaria'}” porque tiene ${dependentChildren.length} filial(es) dependiente(s). Reasigna o elimina primero sus filiales.`,
+        'Filiales dependientes activas'
+      )
+      return
+    }
     const unlinkedDepts = departments.filter((d) => (d.subsidiaryIds || []).includes(subsidiaryId)).length
     const unlinkedLocs = locations.filter((l) => (l.subsidiaryIds || []).includes(subsidiaryId)).length
 
@@ -3639,7 +3814,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
       const n = parseInt(o.folio.split('-').pop() || '0', 10)
       return Number.isNaN(n) ? max : Math.max(max, n)
     }, orders.length)
-    const folio = `PED-2026-${String(maxNum + 1).padStart(3, '0')}`
+    const folio = formatLocalFolio('PED', maxNum + 1, { scheme: regional.folioPrefixScheme })
     const today = new Date()
     const delivery = new Date()
     delivery.setDate(today.getDate() + 7)
@@ -3697,11 +3872,21 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
     })
   }
 
-  const handleCreateSalesInvoice = (invoice: InvoiceReceivable) => {
-    setReceivables((prev) => [invoice, ...prev])
+  const handleCreateSalesInvoice = (
+    invoice: InvoiceReceivable,
+    immediatePayment?: {
+      bankAccountId: string
+      reference?: string
+    }
+  ) => {
+    setReceivables((prev) => {
+      const next = [invoice, ...prev]
+      receivablesRef.current = next
+      return next
+    })
     if (invoice.orderId || (invoice.orderFolio && invoice.orderFolio !== 'DIRECTA')) {
-      setOrders((prevOrders) =>
-        prevOrders.map((ord) => {
+      setOrders((prevOrders) => {
+        const next = prevOrders.map((ord) => {
           const isMatch =
             (invoice.orderId && ord.id === invoice.orderId) ||
             ord.folio === invoice.orderFolio
@@ -3712,31 +3897,273 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
             invoiceFolios: [...(ord.invoiceFolios || []), invoice.folio],
           }
         })
+        ordersRef.current = next
+        return next
+      })
+    }
+
+    const isImmediatePaid = invoice.status === 'Pagada' && Boolean(immediatePayment)
+    const targetBank =
+      isImmediatePaid && immediatePayment
+        ? bankAccounts.find((b) => b.id === immediatePayment.bankAccountId) || bankAccounts[0]
+        : undefined
+
+    if (isImmediatePaid && targetBank) {
+      const bankIndex = bankAccounts.findIndex((b) => b.id === targetBank.id)
+      const preferredBankCode =
+        targetBank.id === 'bank_2' || bankIndex === 1 ? '1002-002' : '1002-001'
+      const bankAccCode = chartAccountsRef.current.some((a) => a.code === preferredBankCode)
+        ? preferredBankCode
+        : '1002-001'
+
+      handleUpdateChartAccountsSynced((prev) =>
+        prev.map((acc) => {
+          if (acc.code === bankAccCode) return { ...acc, balance: acc.balance + invoice.total }
+          if (acc.code === '4001-001') return { ...acc, balance: acc.balance + invoice.subtotal }
+          if (acc.code === '2005-001') return { ...acc, balance: acc.balance + invoice.tax }
+          return acc
+        })
+      )
+      handleUpdateBankAccountBalance(targetBank.id, invoice.total)
+      handleAddTransaction({
+        id: `txn_${Date.now()}`,
+        folio: formatLocalFolio('PAG', transactions.length + 1, {
+          scheme: regional.folioPrefixScheme,
+        }),
+        date: invoice.issueDate,
+        type: 'Cobro de cliente',
+        entityName: invoice.clientCompany,
+        reference: `${immediatePayment?.reference?.trim() || invoice.paymentMethod || 'Contado'} · Cobro ${invoice.folio}`,
+        amount: invoice.total,
+        method: invoice.paymentMethod || 'Transferencia SPEI',
+        account: targetBank.bankName,
+      })
+    } else {
+      handleUpdateChartAccountsSynced((prev) =>
+        prev.map((acc) => {
+          if (acc.code === '1005-001') return { ...acc, balance: acc.balance + invoice.total }
+          if (acc.code === '4001-001') return { ...acc, balance: acc.balance + invoice.subtotal }
+          if (acc.code === '2005-001') return { ...acc, balance: acc.balance + invoice.tax }
+          return acc
+        })
       )
     }
-    setChartAccounts((prev) =>
-      prev.map((acc) => {
-        if (acc.code === '1005-001') return { ...acc, balance: acc.balance + invoice.total }
-        if (acc.code === '4001-001') return { ...acc, balance: acc.balance + invoice.subtotal }
-        if (acc.code === '2005-001') return { ...acc, balance: acc.balance + invoice.tax }
-        return acc
-      })
-    )
+
     runApiSync(
-      createSalesInvoiceApi(invoice).then((createdInv) => {
-        const remoteId = typeof createdInv?.id === 'string' ? createdInv.id : undefined
-        if (remoteId && remoteId !== invoice.id) {
-          setReceivables((prev) => prev.map((r) => (r.id === invoice.id ? { ...r, id: remoteId } : r)))
+      (async () => {
+        const createdInv = await createSalesInvoiceApi(invoice)
+        const remoteInvId = typeof createdInv?.id === 'string' ? createdInv.id : undefined
+        const createdRec = await createReceivableApi(invoice, { invoiceId: remoteInvId })
+        const remoteRecId = typeof createdRec?.id === 'string' ? createdRec.id : undefined
+        const persistedId = remoteRecId || remoteInvId
+        if (persistedId && persistedId !== invoice.id) {
+          setReceivables((prev) => {
+            const next = prev.map((r) => (r.id === invoice.id ? { ...r, id: persistedId } : r))
+            receivablesRef.current = next
+            return next
+          })
+          setOrders((prevOrders) => {
+            const next = prevOrders.map((ord) => ({
+              ...ord,
+              invoiceIds: ord.invoiceIds?.map((id) => (id === invoice.id ? persistedId : id)),
+            }))
+            ordersRef.current = next
+            return next
+          })
         }
-      }),
+      })(),
       'Error al registrar factura de venta'
     )
     appendAuditLog({
-      category: 'sales',
-      action: 'Creación de factura de venta',
-      detail: `Folio ${invoice.folio} · ${invoice.clientCompany} · ${money(invoice.total)}`,
+      category: isImmediatePaid ? 'finance' : 'sales',
+      action: isImmediatePaid
+        ? 'Emisión y cobro de factura de contado'
+        : 'Creación de factura de venta',
+      detail: `Folio ${invoice.folio} · ${invoice.clientCompany} · ${money(invoice.total)}${targetBank ? ` · ${targetBank.bankName}` : ''}`,
       user: activeSessionProfile.name,
     })
+  }
+
+  const handleCreateSalesOrder = (payload: CreateSalesOrderPayload) => {
+    const { order, immediatePayment } = payload
+    let linkedInvoice: InvoiceReceivable | null = null
+
+    if (immediatePayment) {
+      const currentReceivables = receivablesRef.current
+      const maxInvNum = currentReceivables.reduce((max, inv) => {
+        const n = parseInt(inv.folio.split('-').pop() || '0', 10)
+        return Number.isNaN(n) ? max : Math.max(max, n)
+      }, currentReceivables.length)
+      const invFolio = formatLocalFolio('FAC', maxInvNum + 1, {
+        scheme: regional.folioPrefixScheme,
+      })
+      const clientMatch = clientRecords.find(
+        (c) => c.company.toLowerCase() === order.clientCompany.toLowerCase()
+      )
+      linkedInvoice = {
+        id: `cxc_${Date.now()}`,
+        folio: invFolio,
+        orderId: order.id,
+        orderFolio: order.folio,
+        clientCompany: order.clientCompany,
+        clientName: order.clientName,
+        clientRfc: clientMatch?.rfc || 'XAXX010101000',
+        issueDate: order.date,
+        dueDate: order.date,
+        subtotal: order.subtotal,
+        tax: order.taxTotal,
+        total: order.total,
+        paidAmount: order.total,
+        balance: 0,
+        status: 'Pagada',
+        currency: order.currency,
+        paymentMethod: immediatePayment.paymentMethod || 'Efectivo',
+        paymentTerms: 'Contado',
+        cfdiUse: countryProfile.fiscalDoc.defaultUsageCode || 'G01 - Adquisición de mercancías',
+        billingPercentage: 100,
+        notes: `Cobro inmediato de contado · Pedido ${order.folio}`,
+        items: order.items,
+      }
+    }
+
+    const orderToStore: SalesOrder = linkedInvoice
+      ? {
+          ...order,
+          invoiceIds: [linkedInvoice.id],
+          invoiceFolios: [linkedInvoice.folio],
+        }
+      : order
+
+    setOrders((prev) => {
+      const next = [orderToStore, ...prev]
+      ordersRef.current = next
+      return next
+    })
+
+    if (linkedInvoice && immediatePayment) {
+      const createdInvoiceSnapshot = linkedInvoice
+      setReceivables((prev) => {
+        const next = [createdInvoiceSnapshot, ...prev]
+        receivablesRef.current = next
+        return next
+      })
+
+      const targetBank =
+        bankAccounts.find((b) => b.id === immediatePayment.bankAccountId) || bankAccounts[0]
+      if (targetBank) {
+        const bankIndex = bankAccounts.findIndex((b) => b.id === targetBank.id)
+        const preferredBankCode =
+          targetBank.id === 'bank_2' || bankIndex === 1 ? '1002-002' : '1002-001'
+        const bankAccCode = chartAccountsRef.current.some((a) => a.code === preferredBankCode)
+          ? preferredBankCode
+          : '1002-001'
+
+        handleUpdateChartAccountsSynced((prev) =>
+          prev.map((acc) => {
+            if (acc.code === bankAccCode) return { ...acc, balance: acc.balance + order.total }
+            if (acc.code === '4001-001') return { ...acc, balance: acc.balance + order.subtotal }
+            if (acc.code === '2005-001') return { ...acc, balance: acc.balance + order.taxTotal }
+            return acc
+          })
+        )
+        handleUpdateBankAccountBalance(targetBank.id, order.total)
+        handleAddTransaction({
+          id: `txn_${Date.now()}`,
+          folio: formatLocalFolio('PAG', transactions.length + 1, {
+            scheme: regional.folioPrefixScheme,
+          }),
+          date: order.date,
+          type: 'Cobro de cliente',
+          entityName: order.clientCompany,
+          reference: `${immediatePayment.reference?.trim() || immediatePayment.paymentMethod || 'Contado'} · Venta ${order.folio} (${createdInvoiceSnapshot.folio})`,
+          amount: order.total,
+          method: immediatePayment.paymentMethod || 'Efectivo',
+          account: targetBank.bankName,
+        })
+      }
+    }
+
+    runApiSync(
+      (async () => {
+        const createdOrder = await createSalesOrderApi(orderToStore)
+        const remoteOrderId = typeof createdOrder?.id === 'string' ? createdOrder.id : undefined
+        if (remoteOrderId && remoteOrderId !== orderToStore.id) {
+          setOrders((prev) => {
+            const next = prev.map((o) => (o.id === orderToStore.id ? { ...o, id: remoteOrderId } : o))
+            ordersRef.current = next
+            return next
+          })
+        }
+        if (linkedInvoice) {
+          const invPayload: InvoiceReceivable = {
+            ...linkedInvoice,
+            orderId: remoteOrderId || linkedInvoice.orderId,
+          }
+          const createdInv = await createSalesInvoiceApi(invPayload)
+          const remoteInvId = typeof createdInv?.id === 'string' ? createdInv.id : undefined
+          const createdRec = await createReceivableApi(invPayload, { invoiceId: remoteInvId })
+          const remoteRecId = typeof createdRec?.id === 'string' ? createdRec.id : undefined
+          const persistedInvId = remoteRecId || remoteInvId
+          setReceivables((prev) => {
+            const next = prev.map((r) =>
+              r.id === linkedInvoice!.id
+                ? {
+                    ...r,
+                    id: persistedInvId || r.id,
+                    orderId: remoteOrderId || r.orderId,
+                  }
+                : r
+            )
+            receivablesRef.current = next
+            return next
+          })
+          if (persistedInvId && persistedInvId !== linkedInvoice.id) {
+            const targetOrderId = remoteOrderId || orderToStore.id
+            setOrders((prev) => {
+              const next = prev.map((o) =>
+                o.id === targetOrderId
+                  ? {
+                      ...o,
+                      invoiceIds: o.invoiceIds?.map((id) =>
+                        id === linkedInvoice!.id ? persistedInvId : id
+                      ),
+                    }
+                  : o
+              )
+              ordersRef.current = next
+              return next
+            })
+          }
+        }
+      })(),
+      linkedInvoice
+        ? 'Error al sincronizar pedido y cobro de contado'
+        : 'Error al registrar pedido de venta'
+    )
+
+    if (linkedInvoice) {
+      appendAuditLog({
+        category: 'sales',
+        action: 'Venta de contado registrada',
+        detail: `${order.folio} (${order.status}) · Factura ${linkedInvoice.folio} · ${order.clientCompany} · ${money(order.total)}`,
+        user: activeSessionProfile.name,
+      })
+      toast.success(
+        `Pedido ${order.folio} (${order.status}) y factura ${linkedInvoice.folio} cobrada de contado por ${money(order.total)}.`,
+        'Venta de contado registrada'
+      )
+    } else {
+      appendAuditLog({
+        category: 'sales',
+        action: 'Registro de pedido de venta',
+        detail: `${order.folio} (${order.status}) · ${order.clientCompany} · ${money(order.total)}`,
+        user: activeSessionProfile.name,
+      })
+      toast.success(
+        `Pedido ${order.folio} registrado (${order.status}) por ${money(order.total)}.`,
+        'Pedido confirmado'
+      )
+    }
   }
 
   const formatShortReturnDate = () => {
@@ -3891,7 +4318,10 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
 
     if (nextStatus === 'Nota de crédito emitida' && !appliedFin) {
       creditNoteFolio =
-        creditNoteFolio || `NC-CLI-2026-${String(customerReturns.length + 101).padStart(3, '0')}`
+        creditNoteFolio ||
+        formatLocalFolio('NC-CLI', customerReturns.length + 101, {
+          scheme: regional.folioPrefixScheme,
+        })
       if (target.invoiceId || target.invoiceFolio) {
         setReceivables((prev) =>
           prev.map((inv) => {
@@ -4382,7 +4812,10 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
 
     if (nextStatus === 'Acreditada / compensada' && !appliedFin) {
       creditNoteFolio =
-        creditNoteFolio || `NC-PRV-2026-${String(supplierReturns.length + 201).padStart(3, '0')}`
+        creditNoteFolio ||
+        formatLocalFolio('NC-PRV', supplierReturns.length + 201, {
+          scheme: regional.folioPrefixScheme,
+        })
       if (target.billId || target.billFolio) {
         setPayables((prev) =>
           prev.map((bill) => {
@@ -4830,7 +5263,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
       const n = parseInt(po.folio.split('-').pop() || '0', 10)
       return Number.isNaN(n) ? max : Math.max(max, n)
     }, purchaseOrders.length)
-    const folio = `OC-2026-${String(maxNum + 1).padStart(3, '0')}`
+    const folio = formatLocalFolio('OC', maxNum + 1, { scheme: regional.folioPrefixScheme })
     const today = new Date()
     const months = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic']
     const dateStr = `${String(today.getDate()).padStart(2, '0')} ${months[today.getMonth()]} ${today.getFullYear()}`
@@ -4947,7 +5380,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
       const n = parseInt(b.folio.split('-').pop() || '0', 10)
       return Number.isNaN(n) ? max : Math.max(max, n)
     }, payables.length)
-    const folio = `CXP-2026-${String(maxNum + 1).padStart(3, '0')}`
+    const folio = formatLocalFolio('CXP', maxNum + 1, { scheme: regional.folioPrefixScheme })
     const today = new Date()
     const months = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic']
     const fmt = (d: Date) =>
@@ -5019,6 +5452,8 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
   }, [purchaseOrders, payables])
   const [clientQuery, setClientQuery] = useState('')
   const [clientStatus, setClientStatus] = useState('Todos')
+  const [clientCountryFilter, setClientCountryFilter] = useState('Todos')
+  const [supplierCountryFilter, setSupplierCountryFilter] = useState('Todos')
   const [supplierSubsidiaryFilter, setSupplierSubsidiaryFilter] = useState('Todos')
   const [clientRecords, setClientRecords] = useState<DirectoryRecord[]>(() =>
     loadPersistedArray(ERP_DATA_STORAGE_KEYS.clients, clients)
@@ -5144,10 +5579,18 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
   useEffect(() => {
     if (!authSession.token) {
       setIsHydratingWorkspace(false)
+      onWorkspaceHydrationStarted?.()
       return
     }
     let cancelled = false
     setIsHydratingWorkspace(true)
+    const finishHydrationLoader = beginBackendRequest({
+      title: 'Sincronizando tu espacio de trabajo...',
+      detail: 'Cargando módulos operativos, finanzas y panel ejecutivo.',
+      kind: 'sync',
+      minVisibleMs: 320,
+    })
+    onWorkspaceHydrationStarted?.()
     const hydratePromise = hydrateErpWorkspaceFromApi(hydrationContextRef.current)
       .then((hydrated) => {
         if (cancelled) return
@@ -5322,12 +5765,14 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
             typeof localeSettings.timezone === 'string' && localeSettings.timezone
               ? localeSettings.timezone
               : 'America/Mexico_City'
+          const folioScheme = normalizeFolioPrefixScheme(localeSettings.folioPrefixScheme)
           updateRegional({
             language: lang,
             timezone: tz,
             dateFormat: df,
             numberFormat: nf,
             firstDayOfWeek: fd,
+            folioPrefixScheme: folioScheme,
           })
         }
       })
@@ -5336,13 +5781,23 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
       })
 
     void Promise.allSettled([hydratePromise, summaryPromise]).finally(() => {
-      if (!cancelled) setIsHydratingWorkspace(false)
+      if (!cancelled) {
+        setIsHydratingWorkspace(false)
+        if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+          window.requestAnimationFrame(() => finishHydrationLoader())
+        } else {
+          finishHydrationLoader()
+        }
+      } else {
+        finishHydrationLoader()
+      }
     })
 
     return () => {
       cancelled = true
+      finishHydrationLoader()
     }
-  }, [authSession.token, authSession.activeOrganizationId])
+  }, [authSession.token, authSession.activeOrganizationId, onWorkspaceHydrationStarted])
 
   const handleUpdateQuotesSynced = (updater: Quote[] | ((prev: Quote[]) => Quote[])) => {
     const prev = quotesRef.current
@@ -5473,6 +5928,157 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
     skipDataPersistRef.current = true
     clearAllErpWorkspaceStorage()
     window.location.reload()
+  }
+
+  const handleBackendAccountRefreshed = async (result: AccountRefreshExecuteResult) => {
+    clearTransactionalErpStorage()
+    try {
+      window.localStorage.removeItem(STORAGE_KEYS.audit)
+    } catch {
+      // ignore storage errors
+    }
+
+    quotesRef.current = []
+    setQuotes([])
+    ordersRef.current = []
+    setOrders([])
+    setCustomerReturns([])
+    saveStoredCustomerReturns([])
+    setSupplierReturns([])
+    saveStoredSupplierReturns([])
+    inventoryRef.current = []
+    setInventory([])
+    transfersRef.current = []
+    setTransfers([])
+    setMovements([])
+    purchaseOrdersRef.current = []
+    setPurchaseOrders([])
+    setRequisitions([])
+    shipmentsRef.current = []
+    setShipments([])
+    receivablesRef.current = []
+    setReceivables([])
+    payablesRef.current = []
+    setPayables([])
+    setExpenses([])
+    setExpenseBudgets([])
+    setRecurringExpenses([])
+    setTransactions([])
+    setPayrollRuns([])
+    setEbpBatches([])
+    setOpportunityRecords([])
+    setActivityRecords([])
+
+    setBankAccounts((prev) => prev.map((b) => ({ ...b, balance: 0 })))
+    setChartAccounts((prev) => {
+      const zeroed = prev.map((a) => ({ ...a, balance: 0 }))
+      chartAccountsRef.current = zeroed
+      return zeroed
+    })
+
+    setPresetCatalogSearchSku('')
+    setPresetInventorySearchSku('')
+    setPresetTransferItem(null)
+    setPresetOrderToInvoice(null)
+    setPresetInvoiceIdToView(null)
+    setPresetOrderFolioToView(null)
+    setNotice('')
+
+    appendAuditLog({
+      category: 'security',
+      crudOperation: 'DELETE',
+      entityType: 'Refresh de cuenta',
+      action: 'Formateo completo de registros transaccionales (conservando datos maestros)',
+      detail: `${result.totalDeletedRecords} registros eliminados · Factores: ${result.verifiedFactors.join(' + ')}`,
+      user: result.executedBy.fullName,
+      userId: result.executedBy.id,
+    })
+
+    if (authSession.token) {
+      setIsHydratingWorkspace(true)
+      try {
+        const hydrated = await hydrateErpWorkspaceFromApi(hydrationContextRef.current)
+        if (hydrated.subsidiaries) setSubsidiaries(hydrated.subsidiaries)
+        if (hydrated.departments) setDepartments(hydrated.departments)
+        if (hydrated.locations) {
+          setLocations(hydrated.locations)
+          if (!hydrated.warehouses) {
+            setWarehouses(buildWarehousesFromLocations(hydrated.locations))
+          }
+        }
+        if (hydrated.warehouses) setWarehouses(hydrated.warehouses)
+        if (hydrated.returnWorkflows) {
+          setReturnWorkflows(hydrated.returnWorkflows)
+          saveStoredReturnWorkflows(hydrated.returnWorkflows)
+        }
+        if (hydrated.clients) setClientRecords(hydrated.clients)
+        if (hydrated.suppliers) setSupplierRecords(hydrated.suppliers)
+        if (hydrated.employees) setEmployees(hydrated.employees)
+        if (hydrated.products) {
+          productsRef.current = hydrated.products
+          setProducts(hydrated.products)
+        }
+        if (hydrated.bankAccounts) setBankAccounts(hydrated.bankAccounts)
+        if (hydrated.chartAccounts) {
+          chartAccountsRef.current = hydrated.chartAccounts
+          setChartAccounts(hydrated.chartAccounts)
+        }
+        if (hydrated.ebpPacks) setEbpPacks(hydrated.ebpPacks)
+      } catch {
+        // State is already cleanly reset locally
+      } finally {
+        setIsHydratingWorkspace(false)
+      }
+    }
+  }
+
+  const [csvImportModalEntity, setCsvImportModalEntity] = useState<CsvImportEntityKey | null>(null)
+
+  const handleCsvImportSuccess = async (result: CsvImportExecuteResult) => {
+    appendAuditLog({
+      category: 'settings',
+      crudOperation: 'CREATE',
+      entityType: 'Importación CSV',
+      action: `Importación CSV (${result.entityLabel})`,
+      detail: `${result.fileName} · ${result.summary.created} creados, ${result.summary.updated} actualizados, ${result.summary.errors} errores`,
+      user: activeSessionProfile.name,
+      userId: activeActorUserId,
+    })
+
+    if (authSession.token) {
+      setIsHydratingWorkspace(true)
+      try {
+        const hydrated = await hydrateErpWorkspaceFromApi(hydrationContextRef.current)
+        if (hydrated.subsidiaries) setSubsidiaries(hydrated.subsidiaries)
+        if (hydrated.departments) setDepartments(hydrated.departments)
+        if (hydrated.locations) {
+          setLocations(hydrated.locations)
+          if (!hydrated.warehouses) {
+            setWarehouses(buildWarehousesFromLocations(hydrated.locations))
+          }
+        }
+        if (hydrated.warehouses) setWarehouses(hydrated.warehouses)
+        if (hydrated.clients) setClientRecords(hydrated.clients)
+        if (hydrated.suppliers) setSupplierRecords(hydrated.suppliers)
+        if (hydrated.employees) setEmployees(hydrated.employees)
+        if (hydrated.products) {
+          productsRef.current = hydrated.products
+          setProducts(hydrated.products)
+        }
+        if (hydrated.inventory) {
+          inventoryRef.current = hydrated.inventory
+          setInventory(hydrated.inventory)
+        }
+        if (hydrated.chartAccounts) {
+          chartAccountsRef.current = hydrated.chartAccounts
+          setChartAccounts(hydrated.chartAccounts)
+        }
+      } catch {
+        // Keep current in-memory workspace if re-hydration fails
+      } finally {
+        setIsHydratingWorkspace(false)
+      }
+    }
   }
   const [createKind, setCreateKind] = useState<CreateKind | null>(null)
   const [createForm, setCreateForm] = useState({
@@ -5641,7 +6247,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
         activeSessionProfile.isActive,
         activeSectionAccess
       )
-      setSalesSection((first as typeof salesSection) || 'Catálogo')
+      setSalesSection((first as typeof salesSection) || 'Cotizaciones')
     }
     if (page === 'CRM') {
       const first = getFirstAccessibleSection(
@@ -5671,7 +6277,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
         activeSessionProfile.isActive,
         activeSectionAccess
       )
-      setOperationsSection((first as typeof operationsSection) || 'Inventario')
+      setOperationsSection((first as typeof operationsSection) || 'Catálogo')
     }
     if (page === 'Finanzas') {
       const first = getFirstAccessibleSection(
@@ -5892,7 +6498,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
     if (window.location.pathname !== route) window.history.pushState({}, '', route)
   }
 
-  const navigateToOperationsSection = (section: 'Inventario' | 'Traslados' | 'Compras' | 'Entregas' | 'Resumen') => {
+  const navigateToOperationsSection = (section: OperationsSectionTab) => {
     if (
       !canAccessSection(
         'Operaciones',
@@ -5909,7 +6515,9 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
     setActivePage('Operaciones')
     setOperationsSection(section)
     const route =
-      section === 'Traslados'
+      section === 'Inventario'
+        ? '/operations/inventory'
+        : section === 'Traslados'
         ? '/operations/transfers'
         : section === 'Compras'
         ? '/operations/purchases'
@@ -7121,7 +7729,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
     }
 
     // 5. Ventas, compras, inventario, finanzas operativas y gastos
-    if (canViewSec('Ventas', 'Catálogo')) {
+    if (canViewSec('Operaciones', 'Catálogo')) {
       syncedProducts.forEach((prod) => {
         const stockText =
           prod.type === 'product' ? ` · Stock ${prod.stock ?? 0} ${prod.unitOfMeasure}` : ''
@@ -7138,7 +7746,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
           onSelect: () => {
             setMenuOpen(false)
             setPresetCatalogSearchSku(prod.sku)
-            navigateToSalesSection('Catálogo')
+            navigateToOperationsSection('Catálogo')
           },
         })
       })
@@ -7544,10 +8152,85 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
   const handleCreate = () => {
     openCreate('opportunity')
   }
+  const getDirectoryCountryFilterEntry = (record: DirectoryRecord): { key: string; label: string } => {
+    const raw = (record.country || record.addresses?.[0]?.country || '').trim()
+    if (!raw) {
+      return { key: '__unassigned__', label: 'Sin país especificado' }
+    }
+    const matched = findCountry(raw)
+    if (matched) {
+      return { key: matched.code, label: matched.name }
+    }
+    return { key: raw.toUpperCase(), label: raw }
+  }
+
+  const activeDirectoryCountryFilter =
+    crmSection === 'Proveedores' ? supplierCountryFilter : clientCountryFilter
+  const setActiveDirectoryCountryFilter = (value: string) => {
+    if (crmSection === 'Proveedores') {
+      setSupplierCountryFilter(value)
+    } else {
+      setClientCountryFilter(value)
+    }
+  }
+
   const directoryRecords = crmSection === 'Proveedores' ? supplierRecords : clientRecords
+
+  const directoryCountryOptions = useMemo(() => {
+    const buckets = new Map<string, { key: string; label: string; count: number }>()
+    for (const record of directoryRecords) {
+      const entry = getDirectoryCountryFilterEntry(record)
+      const existing = buckets.get(entry.key)
+      if (existing) {
+        existing.count += 1
+      } else {
+        buckets.set(entry.key, { ...entry, count: 1 })
+      }
+    }
+    if (activeDirectoryCountryFilter !== 'Todos' && !buckets.has(activeDirectoryCountryFilter)) {
+      const fallbackLabel =
+        activeDirectoryCountryFilter === '__unassigned__'
+          ? 'Sin país especificado'
+          : findCountry(activeDirectoryCountryFilter)?.name || activeDirectoryCountryFilter
+      buckets.set(activeDirectoryCountryFilter, {
+        key: activeDirectoryCountryFilter,
+        label: fallbackLabel,
+        count: 0,
+      })
+    }
+    return Array.from(buckets.values()).sort((a, b) => {
+      if (a.key === '__unassigned__') return 1
+      if (b.key === '__unassigned__') return -1
+      return a.label.localeCompare(b.label, 'es')
+    })
+  }, [directoryRecords, activeDirectoryCountryFilter])
+
+  const hasActiveDirectoryFilters =
+    clientQuery.trim() !== '' ||
+    clientStatus !== 'Todos' ||
+    activeDirectoryCountryFilter !== 'Todos' ||
+    (crmSection === 'Proveedores' && supplierSubsidiaryFilter !== 'Todos')
+
+  const resetDirectoryFilters = () => {
+    setClientQuery('')
+    setClientStatus('Todos')
+    if (crmSection === 'Proveedores') {
+      setSupplierCountryFilter('Todos')
+      setSupplierSubsidiaryFilter('Todos')
+    } else {
+      setClientCountryFilter('Todos')
+    }
+  }
+
   const filteredDirectory = directoryRecords.filter((client) => {
     const query = clientQuery.trim().toLowerCase()
     const countryName = findCountry(client.country)?.name || ''
+    const addressSearchText = (client.addresses || [])
+      .map((addr) => {
+        const addrCountryName = findCountry(addr.country)?.name || ''
+        return `${addr.street || ''} ${addr.colony || ''} ${addr.city || ''} ${addr.state || ''} ${addr.zipCode || ''} ${addr.country || ''} ${addrCountryName}`
+      })
+      .join(' ')
     const allSubIds =
       crmSection === 'Proveedores'
         ? Array.from(
@@ -7570,18 +8253,171 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
         : ''
     const matchesQuery =
       !query ||
-      `${client.clientCode || ''} ${client.supplierCode || ''} ${client.name} ${client.company} ${client.email} ${client.rfc || ''} ${client.country || ''} ${countryName} ${subSearchText}`
+      `${client.clientCode || ''} ${client.supplierCode || ''} ${client.name} ${client.company} ${client.email} ${client.phone || ''} ${client.rfc || ''} ${client.city || ''} ${client.state || ''} ${client.country || ''} ${countryName} ${client.paymentTerms || ''} ${client.currency || ''} ${addressSearchText} ${subSearchText}`
         .toLowerCase()
         .includes(query)
     const matchesStatus = clientStatus === 'Todos' || client.status === clientStatus
+    const matchesCountry =
+      activeDirectoryCountryFilter === 'Todos' ||
+      getDirectoryCountryFilterEntry(client).key === activeDirectoryCountryFilter
     const matchesSubsidiary =
       crmSection !== 'Proveedores' ||
       supplierSubsidiaryFilter === 'Todos' ||
       (supplierSubsidiaryFilter === '__unassigned__'
         ? allSubIds.length === 0
         : allSubIds.includes(supplierSubsidiaryFilter))
-    return matchesQuery && matchesStatus && matchesSubsidiary
+    return matchesQuery && matchesStatus && matchesCountry && matchesSubsidiary
   })
+
+  const handleExportClientsCsv = () => {
+    if (filteredDirectory.length === 0) {
+      toast.warning('No hay clientes visibles para exportar con los filtros actuales.', 'Sin registros')
+      return
+    }
+    const headers = [
+      'clientCode',
+      'entityType',
+      'company',
+      'name',
+      'email',
+      'phone',
+      'rfc',
+      'status',
+      'country',
+      'currency',
+      'paymentTerms',
+      'city',
+      'state',
+      'notes',
+    ]
+    const rows = filteredDirectory.map((c) => {
+      const primaryAddr = c.addresses?.find((a) => a.isBilling) || c.addresses?.[0]
+      return [
+        c.clientCode || '',
+        c.entityType || 'company',
+        c.company || '',
+        c.name || '',
+        c.email || '',
+        c.phone || '',
+        c.rfc || '',
+        c.status || 'Activo',
+        c.country || 'MX',
+        c.currency || 'MXN',
+        c.paymentTerms || 'Contado',
+        c.city || primaryAddr?.city || '',
+        c.state || primaryAddr?.state || '',
+        c.notes || '',
+      ]
+    })
+    const today = new Date().toISOString().slice(0, 10)
+    const fileName = `clientes_utf8_${today}.csv`
+    buildAndDownloadUtf8Csv(fileName, headers, rows, 'comma')
+    appendAuditLog({
+      category: 'sales',
+      crudOperation: 'CREATE',
+      entityType: 'Clientes',
+      action: 'Exportación CSV de clientes',
+      detail: `${filteredDirectory.length} registros exportados en ${fileName} (UTF-8)`,
+      user: activeSessionProfile.name,
+      userId: activeActorUserId,
+    })
+    toast.success(
+      `${filteredDirectory.length} clientes exportados en formato CSV UTF-8.`,
+      'Exportación completada'
+    )
+  }
+
+  const handleExportVendorsCsv = () => {
+    if (filteredDirectory.length === 0) {
+      toast.warning('No hay proveedores visibles para exportar con los filtros actuales.', 'Sin registros')
+      return
+    }
+    const headers = [
+      'vendorCode',
+      'entityType',
+      'company',
+      'name',
+      'email',
+      'phone',
+      'rfc',
+      'category',
+      'status',
+      'country',
+      'currency',
+      'paymentTerms',
+      'primarySubsidiaryCode',
+      'notes',
+    ]
+    const rows = filteredDirectory.map((v) => {
+      const subCode = v.subsidiaryId
+        ? subsidiaries.find((s) => s.id === v.subsidiaryId)?.code || ''
+        : ''
+      const categoryVal = (v as DirectoryRecord & { category?: string }).category || ''
+      return [
+        v.supplierCode || '',
+        v.entityType || 'company',
+        v.company || '',
+        v.name || '',
+        v.email || '',
+        v.phone || '',
+        v.rfc || '',
+        categoryVal,
+        v.status || 'Activo',
+        v.country || 'MX',
+        v.currency || 'MXN',
+        v.paymentTerms || 'Contado',
+        subCode,
+        v.notes || '',
+      ]
+    })
+    const today = new Date().toISOString().slice(0, 10)
+    const fileName = `proveedores_utf8_${today}.csv`
+    buildAndDownloadUtf8Csv(fileName, headers, rows, 'comma')
+    appendAuditLog({
+      category: 'sales',
+      crudOperation: 'CREATE',
+      entityType: 'Proveedores',
+      action: 'Exportación CSV de proveedores',
+      detail: `${filteredDirectory.length} registros exportados en ${fileName} (UTF-8)`,
+      user: activeSessionProfile.name,
+      userId: activeActorUserId,
+    })
+    toast.success(
+      `${filteredDirectory.length} proveedores exportados en formato CSV UTF-8.`,
+      'Exportación completada'
+    )
+  }
+
+  const handleExportOpportunitiesCsv = () => {
+    if (opportunityRecords.length === 0) {
+      toast.warning('No hay oportunidades registradas para exportar.', 'Sin registros')
+      return
+    }
+    const headers = ['company', 'person', 'stage', 'value', 'date']
+    const rows = opportunityRecords.map((opp) => [
+      opp.company || '',
+      opp.person || '',
+      opp.stage || '',
+      Number.isFinite(opp.value) ? opp.value.toFixed(2) : '0.00',
+      opp.date || '',
+    ])
+    const today = new Date().toISOString().slice(0, 10)
+    const fileName = `oportunidades_utf8_${today}.csv`
+    buildAndDownloadUtf8Csv(fileName, headers, rows, 'comma')
+    appendAuditLog({
+      category: 'sales',
+      crudOperation: 'CREATE',
+      entityType: 'Oportunidades',
+      action: 'Exportación CSV de oportunidades',
+      detail: `${opportunityRecords.length} registros exportados en ${fileName} (UTF-8)`,
+      user: activeSessionProfile.name,
+      userId: activeActorUserId,
+    })
+    toast.success(
+      `${opportunityRecords.length} oportunidades exportadas en formato CSV UTF-8.`,
+      'Exportación completada'
+    )
+  }
 
   return (
     <div className="app-frame" data-accent={accentTheme} data-theme={darkMode ? 'dark' : 'light'}>
@@ -7701,44 +8537,44 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
         </nav>
 
         <div className="sidebar-spacer" />
-        <button
-          type="button"
-          className={`progress-card ${isAllSetupComplete ? 'is-complete' : ''}`}
-          onClick={() => setIsSetupChecklistOpen(true)}
-          aria-label={`${isAllSetupComplete ? t('nav.progressTitleComplete') : t('nav.progressTitle')}: ${t('nav.progressStepsDynamic', { completed: completedSetupCount, total: totalSetupCount })}`}
-        >
-          <div className="progress-heading">
-            <span className="progress-heading-label">
-              {isAllSetupComplete ? <CheckCircle2 size={15} /> : <Sparkles size={15} />}
-              <span>{isAllSetupComplete ? t('nav.progressTitleComplete') : t('nav.progressTitle')}</span>
-            </span>
-            <strong className="progress-pct">{setupProgressPercent}%</strong>
-          </div>
-          <p>
-            {isAllSetupComplete
-              ? t('nav.progressBodyComplete')
-              : completedSetupCount >= 3
-              ? t(
-                  remainingSetupCount === 1
-                    ? 'nav.progressBodyAlmost'
-                    : 'nav.progressBodyAlmostPlural',
-                  { remaining: remainingSetupCount }
-                )
-              : t('nav.progressBody')}
-          </p>
-          <div className="progress-track">
-            <span style={{ width: `${setupProgressPercent}%` }} />
-          </div>
-          <small className="progress-meta-row">
-            <span>
-              {t('nav.progressStepsDynamic', {
-                completed: completedSetupCount,
-                total: totalSetupCount,
-              })}
-            </span>
-            <span className="progress-checklist-link">{t('nav.progressViewChecklist')}</span>
-          </small>
-        </button>
+        {!isAllSetupComplete && setupProgressPercent < 100 && (
+          <button
+            type="button"
+            className="progress-card"
+            onClick={() => setIsSetupChecklistOpen(true)}
+            aria-label={`${t('nav.progressTitle')}: ${t('nav.progressStepsDynamic', { completed: completedSetupCount, total: totalSetupCount })}`}
+          >
+            <div className="progress-heading">
+              <span className="progress-heading-label">
+                <Sparkles size={15} />
+                <span>{t('nav.progressTitle')}</span>
+              </span>
+              <strong className="progress-pct">{setupProgressPercent}%</strong>
+            </div>
+            <p>
+              {completedSetupCount >= 3
+                ? t(
+                    remainingSetupCount === 1
+                      ? 'nav.progressBodyAlmost'
+                      : 'nav.progressBodyAlmostPlural',
+                    { remaining: remainingSetupCount }
+                  )
+                : t('nav.progressBody')}
+            </p>
+            <div className="progress-track">
+              <span style={{ width: `${setupProgressPercent}%` }} />
+            </div>
+            <small className="progress-meta-row">
+              <span>
+                {t('nav.progressStepsDynamic', {
+                  completed: completedSetupCount,
+                  total: totalSetupCount,
+                })}
+              </span>
+              <span className="progress-checklist-link">{t('nav.progressViewChecklist')}</span>
+            </small>
+          </button>
+        )}
         <button
           type="button"
           className={`nav-item quiet ${activePage === 'Centro de ayuda' ? 'active' : ''}`}
@@ -7959,7 +8795,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
       <main className="main-area">
         <header className="topbar">
           <button className="icon-button mobile-menu" aria-label="Abrir menú" onClick={() => setMenuOpen(true)}><Menu size={19} /></button>
-          <div className="breadcrumbs"><span>AES Nexus</span><span className="crumb-slash">/</span><strong>{activePage === 'Inicio' ? t('nav.home') : activePage === 'CRM' ? t('nav.crm') : activePage === 'Ventas' ? t('nav.sales') : activePage === 'Compras' ? t('nav.purchases') : activePage === 'Operaciones' ? t('nav.operations') : activePage === 'Finanzas' ? t('nav.finance') : activePage === 'Gastos' ? t('nav.expenses') : activePage === 'Reportes' ? t('nav.reports') : activePage === 'Administración' ? t('nav.admin') : activePage === 'Configuración' ? t('nav.settings') : activePage === 'Centro de ayuda' ? t('nav.help') : activePage}</strong>{activePage === 'CRM' ? <> <span className="crumb-slash">/</span> <span>{crmSection === 'Clientes' ? t('tabs.crm.clients') : crmSection === 'Proveedores' ? t('tabs.crm.suppliers') : crmSection === 'Empleados' ? t('tabs.crm.employees') : crmSection === 'Nómina' ? t('tabs.crm.payroll') : crmSection === 'Oportunidades' ? t('tabs.crm.opportunities') : crmSection === 'Actividades' ? t('tabs.crm.activities') : t('tabs.crm.summary')}</span> </> : activePage === 'Ventas' ? <> <span className="crumb-slash">/</span> <span>{salesSection === 'Catálogo' ? t('tabs.sales.catalog') : salesSection === 'Cotizaciones' ? t('tabs.sales.quotes') : salesSection === 'Pedidos' ? t('tabs.sales.orders') : salesSection === 'Facturas' ? t('tabs.sales.invoices') : salesSection === 'Devoluciones' ? t('tabs.sales.returns') : t('tabs.sales.summary')}</span> </> : activePage === 'Compras' ? <> <span className="crumb-slash">/</span> <span>{purchasesSection === 'Requisiciones' ? t('tabs.purchases.requisitions') : purchasesSection === 'Órdenes de compra' ? t('tabs.purchases.orders') : purchasesSection === 'Recepciones' ? t('tabs.purchases.receptions') : purchasesSection === 'Facturas' ? t('tabs.purchases.invoices') : purchasesSection === 'Devoluciones' ? t('tabs.purchases.returns') : t('tabs.purchases.summary')}</span> </> : activePage === 'Operaciones' ? <> <span className="crumb-slash">/</span> <span>{operationsSection === 'Inventario' ? t('tabs.ops.inventory') : operationsSection === 'Traslados' ? t('tabs.ops.transfers') : operationsSection === 'Compras' ? t('tabs.ops.purchases') : operationsSection === 'Entregas' ? t('tabs.ops.deliveries') : t('tabs.ops.summary')}</span> </> : activePage === 'Finanzas' ? <> <span className="crumb-slash">/</span> <span>{financeSection === 'Cobros' ? t('tabs.fin.receivables') : financeSection === 'Pagos' ? t('tabs.fin.payables') : financeSection === 'Pagos Bancarios' ? t('tabs.fin.ebp') : financeSection === 'Cuentas contables' ? t('tabs.fin.accounting') : t('tabs.fin.summary')}</span> </> : activePage === 'Gastos' ? <> <span className="crumb-slash">/</span> <span>{expensesSection === 'Registro y pólizas' ? t('tabs.expenses.ledger') : expensesSection === 'Presupuestos y alertas' ? t('tabs.expenses.budgets') : expensesSection === 'Gastos recurrentes' ? t('tabs.expenses.recurring') : t('tabs.expenses.summary')}</span> </> : activePage === 'Reportes' ? <> <span className="crumb-slash">/</span> <span>{reportsSection === 'Estado de Resultados' ? t('tabs.reports.incomeStatement') : reportsSection === 'Finanzas y Tesorería' ? t('tabs.reports.financial') : reportsSection === 'CxP y Pagos EBP' ? t('tabs.reports.payablesEbp') : reportsSection === 'Ventas y CxC' ? t('tabs.reports.sales') : reportsSection === 'Compras e Inventario' ? t('tabs.reports.inventory') : reportsSection === 'Nómina y RRHH' ? t('tabs.reports.payroll') : t('tabs.reports.executive')}</span> </> : activePage === 'Administración' ? <> <span className="crumb-slash">/</span> <span>{adminSection === 'Subsidiarias' ? t('tabs.admin.subsidiaries') : adminSection === 'Departamentos' ? t('tabs.admin.departments') : adminSection === 'Ubicaciones' ? t('tabs.admin.locations') : adminSection === 'Flujos de devoluciones' ? t('tabs.admin.returnWorkflows') : adminSection === 'Historial de Auditoría' ? t('tabs.admin.audit') : t('tabs.admin.summary')}</span> {adminSection === 'Subsidiarias' && selectedSubsidiaryId ? <> <span className="crumb-slash">/</span> <span>{selectedSubsidiaryId === '__new__' ? 'Nueva subsidiaria' : subsidiaries.find((s) => s.id === selectedSubsidiaryId)?.code || selectedSubsidiaryId}</span> </> : null} </> : null}</div>
+          <div className="breadcrumbs"><span>AES Nexus</span><span className="crumb-slash">/</span><strong>{activePage === 'Inicio' ? t('nav.home') : activePage === 'CRM' ? t('nav.crm') : activePage === 'Ventas' ? t('nav.sales') : activePage === 'Compras' ? t('nav.purchases') : activePage === 'Operaciones' ? t('nav.operations') : activePage === 'Finanzas' ? t('nav.finance') : activePage === 'Gastos' ? t('nav.expenses') : activePage === 'Reportes' ? t('nav.reports') : activePage === 'Administración' ? t('nav.admin') : activePage === 'Configuración' ? t('nav.settings') : activePage === 'Centro de ayuda' ? t('nav.help') : activePage}</strong>{activePage === 'CRM' ? <> <span className="crumb-slash">/</span> <span>{crmSection === 'Clientes' ? t('tabs.crm.clients') : crmSection === 'Proveedores' ? t('tabs.crm.suppliers') : crmSection === 'Empleados' ? t('tabs.crm.employees') : crmSection === 'Nómina' ? t('tabs.crm.payroll') : crmSection === 'Oportunidades' ? t('tabs.crm.opportunities') : crmSection === 'Actividades' ? t('tabs.crm.activities') : t('tabs.crm.summary')}</span> </> : activePage === 'Ventas' ? <> <span className="crumb-slash">/</span> <span>{salesSection === 'Cotizaciones' ? t('tabs.sales.quotes') : salesSection === 'Pedidos' ? t('tabs.sales.orders') : salesSection === 'Facturas' ? t('tabs.sales.invoices') : salesSection === 'Devoluciones' ? t('tabs.sales.returns') : t('tabs.sales.summary')}</span> </> : activePage === 'Compras' ? <> <span className="crumb-slash">/</span> <span>{purchasesSection === 'Requisiciones' ? t('tabs.purchases.requisitions') : purchasesSection === 'Órdenes de compra' ? t('tabs.purchases.orders') : purchasesSection === 'Recepciones' ? t('tabs.purchases.receptions') : purchasesSection === 'Facturas' ? t('tabs.purchases.invoices') : purchasesSection === 'Devoluciones' ? t('tabs.purchases.returns') : t('tabs.purchases.summary')}</span> </> : activePage === 'Operaciones' ? <> <span className="crumb-slash">/</span> <span>{operationsSection === 'Inventario' ? t('tabs.ops.inventory') : operationsSection === 'Catálogo' ? t('tabs.ops.catalog') : operationsSection === 'Traslados' ? t('tabs.ops.transfers') : operationsSection === 'Compras' ? t('tabs.ops.purchases') : operationsSection === 'Entregas' ? t('tabs.ops.deliveries') : t('tabs.ops.summary')}</span> </> : activePage === 'Finanzas' ? <> <span className="crumb-slash">/</span> <span>{financeSection === 'Cobros' ? t('tabs.fin.receivables') : financeSection === 'Pagos' ? t('tabs.fin.payables') : financeSection === 'Pagos Bancarios' ? t('tabs.fin.ebp') : financeSection === 'Cuentas contables' ? t('tabs.fin.accounting') : t('tabs.fin.summary')}</span> </> : activePage === 'Gastos' ? <> <span className="crumb-slash">/</span> <span>{expensesSection === 'Registro y pólizas' ? t('tabs.expenses.ledger') : expensesSection === 'Presupuestos y alertas' ? t('tabs.expenses.budgets') : expensesSection === 'Gastos recurrentes' ? t('tabs.expenses.recurring') : t('tabs.expenses.summary')}</span> </> : activePage === 'Reportes' ? <> <span className="crumb-slash">/</span> <span>{reportsSection === 'Estado de Resultados' ? t('tabs.reports.incomeStatement') : reportsSection === 'Finanzas y Tesorería' ? t('tabs.reports.financial') : reportsSection === 'CxP y Pagos EBP' ? t('tabs.reports.payablesEbp') : reportsSection === 'Ventas y CxC' ? t('tabs.reports.sales') : reportsSection === 'Compras e Inventario' ? t('tabs.reports.inventory') : reportsSection === 'Nómina y RRHH' ? t('tabs.reports.payroll') : t('tabs.reports.executive')}</span> </> : activePage === 'Administración' ? <> <span className="crumb-slash">/</span> <span>{adminSection === 'Subsidiarias' ? t('tabs.admin.subsidiaries') : adminSection === 'Departamentos' ? t('tabs.admin.departments') : adminSection === 'Ubicaciones' ? t('tabs.admin.locations') : adminSection === 'Flujos de devoluciones' ? t('tabs.admin.returnWorkflows') : adminSection === 'Historial de Auditoría' ? t('tabs.admin.audit') : t('tabs.admin.summary')}</span> {adminSection === 'Subsidiarias' && selectedSubsidiaryId ? <> <span className="crumb-slash">/</span> <span>{selectedSubsidiaryId === '__new__' ? 'Nueva subsidiaria' : subsidiaries.find((s) => s.id === selectedSubsidiaryId)?.code || selectedSubsidiaryId}</span> </> : null} </> : null}</div>
           <div className="topbar-actions">
             <span className="demo-pill"><i /> {t('topbar.demo')}</span>
 
@@ -8187,7 +9023,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                             )
                           } else if (notice.targetModule === 'Operaciones') {
                             navigateToOperationsSection(
-                              notice.targetSection as 'Inventario' | 'Traslados' | 'Compras' | 'Entregas' | 'Resumen'
+                              notice.targetSection as OperationsSectionTab
                             )
                           } else if (notice.targetModule === 'Finanzas') {
                             if (notice.targetSection === 'Gastos') {
@@ -8208,7 +9044,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                             )
                           } else {
                             navigateToSalesSection(
-                              notice.targetSection as 'Catálogo' | 'Cotizaciones' | 'Pedidos' | 'Facturas' | 'Resumen'
+                              notice.targetSection as SalesSectionTab
                             )
                           }
                         }
@@ -8557,6 +9393,8 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
               isHydratingWorkspace={isHydratingWorkspace}
               onResetTransactionalData={handleResetTransactionalData}
               onResetAllWorkspaceData={handleResetAllWorkspaceData}
+              onAccountRefreshed={handleBackendAccountRefreshed}
+              onCsvImportSuccess={handleCsvImportSuccess}
             />
           ) : activePage === 'CRM' ? (
             isHydratingWorkspace ? (
@@ -8595,6 +9433,17 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                   locations={locations}
                   subsidiaries={subsidiaries}
                   installedPacks={ebpPacks}
+                  onImportCsv={
+                    canCreateInSection(
+                      'CRM',
+                      'Empleados',
+                      activeSectionAccess,
+                      isFullAdmin,
+                      activeSessionProfile.isActive
+                    )
+                      ? () => setCsvImportModalEntity('employees')
+                      : undefined
+                  }
                   onAddEmployee={(emp) => {
                     setEmployees((prev) => [emp, ...prev])
                     void runApiSync(
@@ -8728,9 +9577,9 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                   onOpenEbpWizard={openEbpWizardForPayrollRun}
                 />
               ) : crmSection === 'Oportunidades' ? <>
-                <div className="crm-section-heading"><div><div className="panel-kicker">SEGUIMIENTO COMERCIAL</div><h2>Oportunidades</h2><p>Da seguimiento a las conversaciones que pueden convertirse en negocio.</p></div><div className="crm-section-heading-actions">{canCreateInSection('CRM', 'Oportunidades', activeSectionAccess, isFullAdmin, activeSessionProfile.isActive) && <button className="button button-primary" onClick={() => openCreate('opportunity')}><Plus size={15} /> Nueva oportunidad</button>}<span className="demo-pill"><i /> DATOS DEMO</span></div></div>
+                <div className="crm-section-heading"><div><div className="panel-kicker">SEGUIMIENTO COMERCIAL</div><h2>Oportunidades</h2><p>Da seguimiento a las conversaciones que pueden convertirse en negocio.</p></div><div className="crm-section-heading-actions"><button type="button" className="button button-secondary" onClick={handleExportOpportunitiesCsv} title={`Exportar ${opportunityRecords.length} oportunidades a CSV UTF-8`}><Download size={14} /> Exportar CSV</button>{canCreateInSection('CRM', 'Oportunidades', activeSectionAccess, isFullAdmin, activeSessionProfile.isActive) && <button className="button button-primary" onClick={() => openCreate('opportunity')}><Plus size={15} /> Nueva oportunidad</button>}<span className="demo-pill"><i /> DATOS DEMO</span></div></div>
                 <div className="opportunity-summary"><article><span className="kpi-icon"><Target size={17} /></span><div><strong>{opportunityRecords.length}</strong><small>Abiertas</small></div></article><article><span className="kpi-icon icon-sand"><BriefcaseBusiness size={17} /></span><div><strong>{money(opportunityRecords.reduce((total, opportunity) => total + opportunity.value, 0))}</strong><small>Valor del pipeline</small></div></article><article><span className="kpi-icon icon-green"><ArrowUpRight size={17} /></span><div><strong>32%</strong><small>Tasa de conversión</small></div></article></div>
-                <div className="opportunities-board"><div className="opportunities-board-heading"><h3>Pipeline reciente</h3>{canCreateInSection('CRM', 'Oportunidades', activeSectionAccess, isFullAdmin, activeSessionProfile.isActive) && <button className="button button-secondary" onClick={() => openCreate('opportunity')}><Plus size={14} /> Nueva oportunidad</button>}</div><div className="opportunities-list">{opportunityRecords.map((opportunity, oppIdx) => <article className="opportunity-row" key={`${opportunity.company}-${opportunity.date}-${oppIdx}`}><div className={`company-avatar ${opportunity.color}`}>{opportunity.initials}</div><div className="opportunity-main"><strong>{opportunity.company}</strong><span>{opportunity.person}</span></div><span className={`stage-badge stage-${opportunity.stageTone}`}><i />{opportunity.stage}</span><strong className="opportunity-value">{money(opportunity.value)}</strong><span className="date-cell">{opportunity.date}</span>{canEditInSection('CRM', 'Oportunidades', activeSectionAccess, isFullAdmin, activeSessionProfile.isActive) && <button className="button-icon-action" aria-label={`Editar oportunidad ${opportunity.company}`} title="Editar o eliminar oportunidad" onClick={() => { setConfirmDeleteOpp(false); setEditingOpportunity({ index: oppIdx, company: opportunity.company, person: opportunity.person, value: String(opportunity.value), stage: opportunity.stage, date: opportunity.date }) }}><Edit3 size={12} /> Editar</button>}</article>)}</div></div>
+                <div className="opportunities-board"><div className="opportunities-board-heading"><h3>Pipeline reciente</h3>{canCreateInSection('CRM', 'Oportunidades', activeSectionAccess, isFullAdmin, activeSessionProfile.isActive) && <button className="button button-secondary" onClick={() => openCreate('opportunity')}><Plus size={14} /> Nueva oportunidad</button>}</div><div className="opportunities-list">{opportunityRecords.map((opportunity, oppIdx) => <article className="opportunity-row" key={`${opportunity.company}-${opportunity.date}-${oppIdx}`}><div className={`company-avatar ${opportunity.color}`}>{opportunity.initials}</div><div className="opportunity-main"><strong>{opportunity.company}</strong><span>{opportunity.person}</span></div><span className={`stage-badge stage-${opportunity.stageTone}`}><i />{opportunity.stage}</span><strong className="opportunity-value">{money(opportunity.value)}</strong><span className="date-cell">{opportunity.date}</span>{canEditInSection('CRM', 'Oportunidades', activeSectionAccess, isFullAdmin, activeSessionProfile.isActive) && <button className="button-icon-action" aria-label={`Editar oportunidad ${opportunity.company}`} title="Editar o eliminar oportunidad" onClick={() => { setConfirmDeleteOpp(false); setEditingOpportunity({ index: oppIdx, company: opportunity.company, person: opportunity.person, value: String(opportunity.value), stage: opportunity.stage, date: toIsoDate(opportunity.date, true) }) }}><Edit3 size={12} /> Editar</button>}</article>)}</div></div>
               </> : crmSection === 'Actividades' ? (
                 <CrmActivitiesSection
                   activities={activityRecords}
@@ -8783,9 +9632,20 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                       nextStatus === 'Completada' ? 'Actividad completada' : 'Actividad reabierta'
                     )
                   }}
+                  onExportAudit={(count, fileName) => {
+                    appendAuditLog({
+                      category: 'sales',
+                      crudOperation: 'CREATE',
+                      entityType: 'Actividades',
+                      action: 'Exportación CSV de actividades',
+                      detail: `${count} registros exportados en ${fileName} (UTF-8)`,
+                      user: activeSessionProfile.name,
+                      userId: activeActorUserId,
+                    })
+                  }}
                 />
               ) : crmSection === 'Clientes' || crmSection === 'Proveedores' ? <>
-                <div className="crm-section-heading"><div><div className="panel-kicker">DIRECTORIO COMERCIAL</div><h2>{crmSection}</h2><p>{crmSection === 'Clientes' ? 'Personas y empresas con una relación comercial en tu espacio.' : 'Empresas y contactos que suministran productos o servicios a tu organización.'}</p></div><div className="crm-section-heading-actions">{canCreateInSection('CRM', crmSection, activeSectionAccess, isFullAdmin, activeSessionProfile.isActive) && (crmSection === 'Clientes' ? <button className="button button-primary" onClick={() => openCreate('client')}><Plus size={15} /> Nuevo cliente</button> : <button className="button button-primary" onClick={() => openCreate('supplier')}><Plus size={15} /> Nuevo proveedor</button>)}<span className="demo-pill"><i /> DATOS DEMO</span></div></div>
+                <div className="crm-section-heading"><div><div className="panel-kicker">DIRECTORIO COMERCIAL</div><h2>{crmSection}</h2><p>{crmSection === 'Clientes' ? 'Personas y empresas con una relación comercial en tu espacio.' : 'Empresas y contactos que suministran productos o servicios a tu organización.'}</p></div><div className="crm-section-heading-actions"><button type="button" className="button button-secondary" onClick={crmSection === 'Clientes' ? handleExportClientsCsv : handleExportVendorsCsv} title={`Exportar ${filteredDirectory.length} ${crmSection.toLowerCase()} visibles a archivo CSV UTF-8`}><Download size={14} /> Exportar CSV</button>{canCreateInSection('CRM', crmSection, activeSectionAccess, isFullAdmin, activeSessionProfile.isActive) && (<><button type="button" className="button button-secondary" onClick={() => setCsvImportModalEntity(crmSection === 'Clientes' ? 'clients' : 'vendors')}><Upload size={14} /> Importar CSV</button>{crmSection === 'Clientes' ? <button className="button button-primary" onClick={() => openCreate('client')}><Plus size={15} /> Nuevo cliente</button> : <button className="button button-primary" onClick={() => openCreate('supplier')}><Plus size={15} /> Nuevo proveedor</button>}</>)}<span className="demo-pill"><i /> DATOS DEMO</span></div></div>
                 <div className="clients-toolbar">
                   <label className="clients-search">
                     <Search size={15} />
@@ -8795,20 +9655,47 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                       onChange={(event) => setClientQuery(event.target.value)}
                       placeholder={
                         crmSection === 'Proveedores'
-                          ? `Buscar por código, proveedor, correo, ${countryProfile.taxId.shortLabel} o subsidiaria`
-                          : `Buscar por código, nombre, empresa, correo o ${countryProfile.taxId.shortLabel}`
+                          ? `Buscar por código, proveedor, correo, teléfono, ciudad, ${countryProfile.taxId.shortLabel} o subsidiaria`
+                          : `Buscar por código, nombre, empresa, correo, teléfono, ciudad o ${countryProfile.taxId.shortLabel}`
                       }
                     />
+                    {clientQuery && (
+                      <button
+                        type="button"
+                        className="clients-search-clear"
+                        onClick={() => setClientQuery('')}
+                        aria-label="Limpiar búsqueda"
+                        title="Limpiar búsqueda"
+                      >
+                        <X size={13} />
+                      </button>
+                    )}
                   </label>
                   <select
                     aria-label="Filtrar por estado"
                     value={clientStatus}
                     onChange={(event) => setClientStatus(event.target.value)}
                   >
-                    <option>Todos</option>
-                    <option>Activo</option>
-                    <option>Prospecto</option>
-                    <option>Inactivo</option>
+                    <option value="Todos">Todos los estados</option>
+                    <option value="Activo">Activo</option>
+                    <option value="Prospecto">Prospecto</option>
+                    <option value="Inactivo">Inactivo</option>
+                  </select>
+                  <select
+                    aria-label={
+                      crmSection === 'Proveedores'
+                        ? 'Filtrar proveedores por país'
+                        : 'Filtrar clientes por país'
+                    }
+                    value={activeDirectoryCountryFilter}
+                    onChange={(event) => setActiveDirectoryCountryFilter(event.target.value)}
+                  >
+                    <option value="Todos">Todos los países</option>
+                    {directoryCountryOptions.map((opt) => (
+                      <option key={opt.key} value={opt.key}>
+                        {opt.label} ({opt.count})
+                      </option>
+                    ))}
                   </select>
                   {crmSection === 'Proveedores' && subsidiaries.length > 0 && (
                     <select
@@ -8825,8 +9712,27 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                       <option value="__unassigned__">Sin subsidiaria asignada</option>
                     </select>
                   )}
+                  {hasActiveDirectoryFilters && (
+                    <button
+                      type="button"
+                      className="clients-clear-btn"
+                      onClick={resetDirectoryFilters}
+                      title="Restablecer filtros de búsqueda"
+                    >
+                      <RotateCcw size={13} /> Limpiar filtros
+                    </button>
+                  )}
                 </div>
-                <div className="clients-summary"><span><strong>{filteredDirectory.length}</strong> de {crmSection === 'Clientes' ? clientRecords.length : supplierRecords.length} registros visibles</span><span>Última actualización: hace unos momentos</span></div>
+                <div className="clients-summary">
+                  <span>
+                    <strong>{filteredDirectory.length}</strong> de {crmSection === 'Clientes' ? clientRecords.length : supplierRecords.length} registros visibles
+                  </span>
+                  <span>
+                    {activeDirectoryCountryFilter !== 'Todos'
+                      ? `País: ${directoryCountryOptions.find((o) => o.key === activeDirectoryCountryFilter)?.label || activeDirectoryCountryFilter}`
+                      : 'Última actualización: hace unos momentos'}
+                  </span>
+                </div>
                 <div className="clients-table-wrap"><table className="clients-table"><thead><tr><th>{crmSection === 'Clientes' ? 'CLIENTE / EMPRESA' : 'PROVEEDOR'}</th><th>CONTACTO</th><th>ESTADO</th><th>ÚLTIMA ACTIVIDAD</th><th style={{ textAlign: 'right' }}>ACCIONES</th></tr></thead><tbody>{filteredDirectory.map((client) => {
   const countryObj = findCountry(client.country)
   const rowEntityFields = getEntityCountryFields(client.country, countryProfile.code)
@@ -9010,7 +9916,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
       </td>
     </tr>
   )
-})}</tbody></table>{filteredDirectory.length === 0 && <div className="clients-empty"><Users size={20} /><strong>No encontramos {crmSection.toLowerCase()}</strong><span>Prueba con otro nombre, empresa o estado.</span></div>}</div>
+})}</tbody></table>{filteredDirectory.length === 0 && <div className="clients-empty"><Users size={20} /><strong>No encontramos {crmSection.toLowerCase()}</strong><span>Prueba con otro término de búsqueda, estado o país.</span>{hasActiveDirectoryFilters && <button type="button" className="button button-secondary" onClick={resetDirectoryFilters} style={{ marginTop: 6 }}><RotateCcw size={13} /> Restablecer filtros</button>}</div>}</div>
               </> : (
                 <div className="crm-overview-grid">
                   {canAccessSection('CRM', 'Clientes', activeCapabilities, isFullAdmin, activeSessionProfile.isActive, activeSectionAccess) && (
@@ -9116,14 +10022,6 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
               </div>
               {notice && <div className="notice" role="status">{notice}<button aria-label={t('common.close')} onClick={() => setNotice('')}><X size={15} /></button></div>}
               <nav className="crm-tabs" aria-label="Secciones de Ventas">
-                {canAccessSection('Ventas', 'Catálogo', activeCapabilities, isFullAdmin, activeSessionProfile.isActive, activeSectionAccess) && (
-                  <button
-                    className={salesSection === 'Catálogo' ? 'active' : ''}
-                    onClick={() => navigateToSalesSection('Catálogo')}
-                  >
-                    {t('tabs.sales.catalog')}
-                  </button>
-                )}
                 {canAccessSection('Ventas', 'Cotizaciones', activeCapabilities, isFullAdmin, activeSessionProfile.isActive, activeSectionAccess) && (
                   <button
                     className={salesSection === 'Cotizaciones' ? 'active' : ''}
@@ -9166,34 +10064,10 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                 )}
               </nav>
 
-              {salesSection === 'Catálogo' ? (
-                <ProductsAndServices
-                  items={syncedProducts}
-                  inventory={effectiveInventory}
-                  warehouses={warehouses}
-                  initialSearchQuery={presetCatalogSearchSku}
-                  onClearInitialSearch={() => setPresetCatalogSearchSku('')}
-                  canDelete={canDeleteInSection(
-                    'Ventas',
-                    'Catálogo',
-                    activeSectionAccess,
-                    isFullAdmin,
-                    activeSessionProfile.isActive
-                  )}
-                  onCreateItem={handleCreateCatalogItem}
-                  onUpdateItem={handleUpdateCatalogItem}
-                  onDuplicateItem={handleDuplicateCatalogItem}
-                  onToggleStatus={handleToggleCatalogStatus}
-                  onDeleteItem={handleDeleteCatalogItem}
-                  onNavigateToInventory={(sku) => {
-                    if (sku) setPresetInventorySearchSku(sku)
-                    navigateToOperationsSection('Inventario')
-                  }}
-                />
-              ) : salesSection === 'Cotizaciones' ? (
+              {salesSection === 'Cotizaciones' ? (
                 <QuotesSection
                   quotes={quotes}
-                  products={syncedProducts}
+                  products={syncedProducts.filter((p) => p.availableForSale !== false)}
                   onUpdateQuotes={handleUpdateQuotesSynced}
                   onConvertToOrder={handleConvertToOrder}
                   onDeleteQuote={
@@ -9234,8 +10108,11 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
               ) : salesSection === 'Pedidos' ? (
                 <OrdersSection
                   orders={orders}
-                  products={syncedProducts}
+                  products={syncedProducts.filter((p) => p.availableForSale !== false)}
                   onUpdateOrders={handleUpdateOrdersSynced}
+                  onCreateOrder={handleCreateSalesOrder}
+                  bankAccounts={bankAccounts}
+                  defaultCurrency={activeCurrency || countryProfile.defaultCurrency}
                   onDeleteOrder={
                     canDeleteInSection(
                       'Ventas',
@@ -9280,13 +10157,14 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                     address: c.addresses?.[0]
                       ? `${c.addresses[0].street || ''}, ${c.addresses[0].city || ''}`
                       : undefined,
+                    paymentTerms: c.paymentTerms,
                   }))}
                 />
               ) : salesSection === 'Facturas' ? (
                 <SalesInvoices
                   receivables={receivables}
                   orders={orders}
-                  products={syncedProducts}
+                  products={syncedProducts.filter((p) => p.availableForSale !== false)}
                   clientsList={clientRecords.map((c) => ({
                     company: c.company,
                     name: c.name,
@@ -9295,6 +10173,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                     paymentTerms: c.paymentTerms,
                     currency: c.currency,
                   }))}
+                  bankAccounts={bankAccounts}
                   presetOrderToInvoice={presetOrderToInvoice}
                   onClearPresetOrder={() => setPresetOrderToInvoice(null)}
                   presetInvoiceIdToView={presetInvoiceIdToView}
@@ -9344,14 +10223,16 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                   orders={orders}
                   receivables={receivables}
                   warehouses={warehouses}
-                  catalogProducts={syncedProducts.map((p) => ({
-                    id: p.id,
-                    sku: p.sku,
-                    name: p.name,
-                    price: p.unitPrice ?? 0,
-                    taxRate: p.taxRate,
-                    unitOfMeasure: p.unitOfMeasure,
-                  }))}
+                  catalogProducts={syncedProducts
+                    .filter((p) => p.availableForSale !== false)
+                    .map((p) => ({
+                      id: p.id,
+                      sku: p.sku,
+                      name: p.name,
+                      price: p.unitPrice ?? 0,
+                      taxRate: p.taxRate,
+                      unitOfMeasure: p.unitOfMeasure,
+                    }))}
                   currentUserName={activeSessionProfile.name}
                   userRoleIds={activeSessionProfile.roles}
                   isFullAdmin={isFullAdmin}
@@ -9407,8 +10288,20 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                   quotes={quotes}
                   orders={orders}
                   receivables={receivables}
-                  products={syncedProducts}
+                  products={syncedProducts.filter((p) => p.availableForSale !== false)}
                   onNavigateSection={(sec) => navigateToSalesSection(sec)}
+                  onNavigateToCatalog={
+                    canAccessSection(
+                      'Operaciones',
+                      'Catálogo',
+                      activeCapabilities,
+                      isFullAdmin,
+                      activeSessionProfile.isActive,
+                      activeSectionAccess
+                    )
+                      ? () => navigateToOperationsSection('Catálogo')
+                      : undefined
+                  }
                   onOpenNewQuote={() => navigateToSalesSection('Cotizaciones')}
                   onOpenNewOrder={() => navigateToSalesSection('Pedidos')}
                 />
@@ -9582,13 +10475,15 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                   requisitions={requisitions}
                   warehouses={warehouses}
                   inventory={effectiveInventory}
-                  catalogProducts={syncedProducts.map((p) => ({
-                    id: p.id,
-                    sku: p.sku,
-                    name: p.name,
-                    cost: p.cost ?? 0,
-                    unitOfMeasure: p.unitOfMeasure,
-                  }))}
+                  catalogProducts={syncedProducts
+                    .filter((p) => p.availableForPurchase !== false)
+                    .map((p) => ({
+                      id: p.id,
+                      sku: p.sku,
+                      name: p.name,
+                      cost: p.cost ?? 0,
+                      unitOfMeasure: p.unitOfMeasure,
+                    }))}
                   suppliers={supplierRecords.map((s) => ({
                     name: s.name,
                     company: s.company,
@@ -9646,13 +10541,15 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                     company: s.company,
                     email: s.email,
                   }))}
-                  catalogProducts={syncedProducts.map((p) => ({
-                    id: p.id,
-                    sku: p.sku,
-                    name: p.name,
-                    cost: p.cost ?? 0,
-                    unitOfMeasure: p.unitOfMeasure,
-                  }))}
+                  catalogProducts={syncedProducts
+                    .filter((p) => p.availableForPurchase !== false)
+                    .map((p) => ({
+                      id: p.id,
+                      sku: p.sku,
+                      name: p.name,
+                      cost: p.cost ?? 0,
+                      unitOfMeasure: p.unitOfMeasure,
+                    }))}
                   onUpdatePurchaseOrders={handleUpdatePurchaseOrdersSynced}
                   onUpdateInventory={handleUpdateInventorySynced}
                   inventory={inventory}
@@ -9761,13 +10658,15 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                   purchaseOrders={purchaseOrders}
                   payables={payables}
                   warehouses={warehouses}
-                  catalogProducts={syncedProducts.map((p) => ({
-                    id: p.id,
-                    sku: p.sku,
-                    name: p.name,
-                    cost: p.cost ?? 0,
-                    unitOfMeasure: p.unitOfMeasure,
-                  }))}
+                  catalogProducts={syncedProducts
+                    .filter((p) => p.availableForPurchase !== false)
+                    .map((p) => ({
+                      id: p.id,
+                      sku: p.sku,
+                      name: p.name,
+                      cost: p.cost ?? 0,
+                      unitOfMeasure: p.unitOfMeasure,
+                    }))}
                   currentUserName={activeSessionProfile.name}
                   userRoleIds={activeSessionProfile.roles}
                   isFullAdmin={isFullAdmin}
@@ -9846,6 +10745,14 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
               </div>
 
               <nav className="crm-tabs" aria-label="Secciones de Operaciones">
+                {canAccessSection('Operaciones', 'Catálogo', activeCapabilities, isFullAdmin, activeSessionProfile.isActive, activeSectionAccess) && (
+                  <button
+                    className={operationsSection === 'Catálogo' ? 'active' : ''}
+                    onClick={() => navigateToOperationsSection('Catálogo')}
+                  >
+                    {t('tabs.ops.catalog')} <span>{syncedProducts.length}</span>
+                  </button>
+                )}
                 {canAccessSection('Operaciones', 'Inventario', activeCapabilities, isFullAdmin, activeSessionProfile.isActive, activeSectionAccess) && (
                   <button
                     className={operationsSection === 'Inventario' ? 'active' : ''}
@@ -9911,13 +10818,35 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                       ? () => navigateToSettingSection('Umbrales de stock')
                       : undefined
                   }
-                  onNavigateToCatalog={(sku) => {
-                    if (sku) setPresetCatalogSearchSku(sku)
-                    navigateToSalesSection('Catálogo')
-                  }}
+                  onNavigateToCatalog={
+                    canAccessSection(
+                      'Operaciones',
+                      'Catálogo',
+                      activeCapabilities,
+                      isFullAdmin,
+                      activeSessionProfile.isActive,
+                      activeSectionAccess
+                    )
+                      ? (sku) => {
+                          if (sku) setPresetCatalogSearchSku(sku)
+                          navigateToOperationsSection('Catálogo')
+                        }
+                      : undefined
+                  }
                   onUpdateInventory={handleUpdateInventorySynced}
                   onUpdateTransfers={handleUpdateTransfersSynced}
                   onAddMovement={handleAddMovement}
+                  onImportCsv={
+                    canCreateInSection(
+                      'Operaciones',
+                      'Inventario',
+                      activeSectionAccess,
+                      isFullAdmin,
+                      activeSessionProfile.isActive
+                    )
+                      ? () => setCsvImportModalEntity('inventory')
+                      : undefined
+                  }
                   onDeleteInventoryItem={
                     canDeleteInSection(
                       'Operaciones',
@@ -9973,6 +10902,55 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                     navigateToOperationsSection('Traslados')
                   }}
                 />
+              ) : operationsSection === 'Catálogo' ? (
+                <ProductsAndServices
+                  items={syncedProducts}
+                  inventory={effectiveInventory}
+                  warehouses={warehouses}
+                  initialSearchQuery={presetCatalogSearchSku}
+                  onClearInitialSearch={() => setPresetCatalogSearchSku('')}
+                  canCreate={canCreateInSection(
+                    'Operaciones',
+                    'Catálogo',
+                    activeSectionAccess,
+                    isFullAdmin,
+                    activeSessionProfile.isActive
+                  )}
+                  canEdit={canEditInSection(
+                    'Operaciones',
+                    'Catálogo',
+                    activeSectionAccess,
+                    isFullAdmin,
+                    activeSessionProfile.isActive
+                  )}
+                  canDelete={canDeleteInSection(
+                    'Operaciones',
+                    'Catálogo',
+                    activeSectionAccess,
+                    isFullAdmin,
+                    activeSessionProfile.isActive
+                  )}
+                  onCreateItem={handleCreateCatalogItem}
+                  onUpdateItem={handleUpdateCatalogItem}
+                  onDuplicateItem={handleDuplicateCatalogItem}
+                  onToggleStatus={handleToggleCatalogStatus}
+                  onDeleteItem={handleDeleteCatalogItem}
+                  onImportCsv={
+                    canCreateInSection(
+                      'Operaciones',
+                      'Catálogo',
+                      activeSectionAccess,
+                      isFullAdmin,
+                      activeSessionProfile.isActive
+                    )
+                      ? () => setCsvImportModalEntity('products')
+                      : undefined
+                  }
+                  onNavigateToInventory={(sku) => {
+                    if (sku) setPresetInventorySearchSku(sku)
+                    navigateToOperationsSection('Inventario')
+                  }}
+                />
               ) : operationsSection === 'Traslados' ? (
                 <OperationsTransfers
                   warehouses={warehouses}
@@ -10019,13 +10997,15 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                     company: s.company,
                     email: s.email,
                   }))}
-                  catalogProducts={syncedProducts.map((p) => ({
-                    id: p.id,
-                    sku: p.sku,
-                    name: p.name,
-                    cost: p.cost ?? 0,
-                    unitOfMeasure: p.unitOfMeasure,
-                  }))}
+                  catalogProducts={syncedProducts
+                    .filter((p) => p.availableForPurchase !== false)
+                    .map((p) => ({
+                      id: p.id,
+                      sku: p.sku,
+                      name: p.name,
+                      cost: p.cost ?? 0,
+                      unitOfMeasure: p.unitOfMeasure,
+                    }))}
                   onUpdatePurchaseOrders={handleUpdatePurchaseOrdersSynced}
                   onUpdateInventory={handleUpdateInventorySynced}
                   inventory={inventory}
@@ -10326,6 +11306,17 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                 <FinanceAccounting
                   accounts={chartAccounts}
                   onUpdateAccounts={handleUpdateChartAccountsSynced}
+                  onImportCsv={
+                    canCreateInSection(
+                      'Finanzas',
+                      'Cuentas contables',
+                      activeSectionAccess,
+                      isFullAdmin,
+                      activeSessionProfile.isActive
+                    )
+                      ? () => setCsvImportModalEntity('chart_accounts')
+                      : undefined
+                  }
                   onDeleteAccount={
                     canDeleteInSection(
                       'Finanzas',
@@ -10614,6 +11605,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                   activeSessionProfile.isActive
                 )
               }
+              onImportCsv={(entityKey) => setCsvImportModalEntity(entityKey)}
             />
             )
           ) : activePage === 'Centro de ayuda' ? (
@@ -12054,7 +13046,9 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                       value: cleanValue,
                       stage: editingOpportunity.stage,
                       stageTone,
-                      date: editingOpportunity.date.trim() || existingOpp.date,
+                      date: editingOpportunity.date.trim()
+                        ? fromIsoToShortDate(editingOpportunity.date)
+                        : existingOpp.date,
                     }
                   : null
                 setOpportunityRecords((prev) =>
@@ -12126,6 +13120,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                 <label className="form-field">
                   <span>Fecha / Seguimiento</span>
                   <input
+                    type="date"
                     value={editingOpportunity.date}
                     onChange={(e) =>
                       setEditingOpportunity({ ...editingOpportunity, date: e.target.value })
@@ -12546,8 +13541,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
             navigateToPurchasesSection((target.section as PurchasesSectionTab) || 'Resumen')
           } else if (target.module === 'Operaciones') {
             navigateToOperationsSection(
-              (target.section as 'Inventario' | 'Traslados' | 'Compras' | 'Entregas' | 'Resumen') ||
-                'Inventario'
+              (target.section as OperationsSectionTab) || 'Inventario'
             )
           } else if (target.module === 'Finanzas') {
             navigateToFinanceSection(
@@ -12582,6 +13576,13 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
         onNavigateStep={handleNavigateSetupStep}
         onCompleteAll={handleCompleteAllSetupSteps}
         onResetProgress={handleResetSetupProgress}
+      />
+
+      <CsvImportModal
+        isOpen={csvImportModalEntity !== null}
+        entityKey={csvImportModalEntity || 'clients'}
+        onClose={() => setCsvImportModalEntity(null)}
+        onImportSuccess={handleCsvImportSuccess}
       />
     </div>
   )
@@ -12684,12 +13685,42 @@ function AuthGate() {
     return () => window.removeEventListener('popstate', handleGatePopState)
   }, [authSession, isRestoringSession, onboardingPending])
 
+  const postLoginLoaderFinishRef = useRef<FinishBackendRequest | null>(null)
+  const releasePostLoginLoader = useCallback(() => {
+    if (postLoginLoaderFinishRef.current) {
+      postLoginLoaderFinishRef.current()
+      postLoginLoaderFinishRef.current = null
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!authSession || onboardingPending) {
+      releasePostLoginLoader()
+    }
+  }, [authSession, onboardingPending, releasePostLoginLoader])
+
+  useEffect(() => {
+    return () => {
+      releasePostLoginLoader()
+    }
+  }, [releasePostLoginLoader])
+
   const handleAuthenticated = (session: AuthSession) => {
     setInMemoryAuthSession(session)
     if (isSessionOnboardingPending(session)) {
+      releasePostLoginLoader()
       window.history.replaceState({}, '', '/setup')
       setAuthSession(session)
       return
+    }
+
+    if (!postLoginLoaderFinishRef.current) {
+      postLoginLoaderFinishRef.current = beginBackendRequest({
+        title: 'Preparando tu panel...',
+        detail: 'Redirigiendo y sincronizando los datos de tu empresa.',
+        kind: 'auth',
+        minVisibleMs: 320,
+      })
     }
 
     const target =
@@ -12705,6 +13736,7 @@ function AuthGate() {
   }
 
   const handleLogout = () => {
+    releasePostLoginLoader()
     setRedirectTarget(null)
     setAuthSession(null)
     void logoutFromServer()
@@ -12756,7 +13788,13 @@ function AuthGate() {
     )
   }
 
-  return <AppContent authSession={authSession} onLogout={handleLogout} />
+  return (
+    <AppContent
+      authSession={authSession}
+      onLogout={handleLogout}
+      onWorkspaceHydrationStarted={releasePostLoginLoader}
+    />
+  )
 }
 
 export default function App() {

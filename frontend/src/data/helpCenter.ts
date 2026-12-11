@@ -10,7 +10,7 @@ export type HelpModuleTarget =
   | { page: 'CRM'; section?: string }
   | {
       page: 'Ventas'
-      section: 'Resumen' | 'Catálogo' | 'Cotizaciones' | 'Pedidos' | 'Facturas' | 'Devoluciones'
+      section: 'Resumen' | 'Cotizaciones' | 'Pedidos' | 'Facturas' | 'Devoluciones'
     }
   | {
       page: 'Compras'
@@ -18,7 +18,7 @@ export type HelpModuleTarget =
     }
   | {
       page: 'Operaciones'
-      section: 'Resumen' | 'Inventario' | 'Traslados' | 'Compras' | 'Entregas'
+      section: 'Resumen' | 'Inventario' | 'Catálogo' | 'Traslados' | 'Compras' | 'Entregas'
     }
   | {
       page: 'Finanzas'
@@ -393,7 +393,7 @@ export const HELP_ARTICLES: HelpArticle[] = [
     targetLabel: 'Ventas · Cotizaciones',
     prerequisites: [
       'Cliente activo registrado en CRM · Clientes.',
-      'Productos y servicios activos en Ventas · Catálogo con stock disponible si aplica entrega física.',
+      'Productos y servicios activos en Operaciones · Productos y servicios con disponibilidad para venta y stock si aplica entrega física.',
     ],
     steps: [
       {
@@ -963,16 +963,16 @@ export const HELP_FAQS: HelpFaq[] = [
   },
   {
     id: 'faq-sales-catalog-stock',
-    categoryId: 'sales-rma',
-    moduleTag: 'Ventas',
+    categoryId: 'purchases-ops',
+    moduleTag: 'Compras y Operaciones',
     visualCategory: 'Operación diaria',
     tags: ['Catálogo SKU', 'Servicios'],
     complexity: 'Básico',
-    question: '¿El catálogo de Ventas distingue entre productos inventariables y servicios?',
+    question: '¿El catálogo de Productos y servicios distingue entre productos inventariables y servicios?',
     answer:
-      'Sí. En Ventas > Catálogo los artículos físicos muestran disponibilidad por almacén y descuentan existencias al despacharse, mientras que los servicios facturan sin requerir saldo en inventario ni generar entregas físicas.',
-    relatedTarget: { page: 'Ventas', section: 'Catálogo' },
-    relatedLabel: 'Explorar Ventas · Catálogo',
+      'Sí. En Operaciones > Productos y servicios los artículos físicos muestran disponibilidad por almacén, descuentan existencias al despacharse y pueden habilitarse para Venta, Compra o ambos; los servicios facturan sin requerir saldo en inventario ni generar entregas físicas.',
+    relatedTarget: { page: 'Operaciones', section: 'Catálogo' },
+    relatedLabel: 'Explorar Operaciones · Productos y servicios',
   },
   {
     id: 'faq-finance-ebp-scope',

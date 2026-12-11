@@ -1,9 +1,12 @@
+import type { SubsidiaryEntity } from '../db/storage.ts'
 import { AppError } from '../errors/AppError.ts'
 import { AuditRepository } from '../repositories/audit.repository.ts'
 import { EmpresaRepository } from '../repositories/empresa.repository.ts'
 import { ExternalMappingsRepository } from '../repositories/externalMappings.repository.ts'
 import type { PaginationQuery, TenantContext } from '../types/common.ts'
 import { resolveExternalFields } from './integrations.service.ts'
+
+export const MAX_SUBSIDIARY_HIERARCHY_LEVEL = 3
 
 export interface CreateEmpresaInput {
   code: string
@@ -14,6 +17,7 @@ export interface CreateEmpresaInput {
   currency?: string
   status?: 'Activa' | 'Inactiva'
   isHeadquarters?: boolean
+  parentSubsidiaryId?: string | null
   linkedDepartmentIds?: string[]
   linkedLocationIds?: string[]
   externalId?: string | null
@@ -29,10 +33,46 @@ export interface UpdateEmpresaInput {
   currency?: string
   status?: 'Activa' | 'Inactiva'
   isHeadquarters?: boolean
+  parentSubsidiaryId?: string | null
   linkedDepartmentIds?: string[]
   linkedLocationIds?: string[]
   externalId?: string | null
   externalSource?: string | null
+}
+
+function resolveSubsidiaryLevel(
+  targetId: string,
+  byId: Map<string, SubsidiaryEntity>,
+  hqId: string | null
+): number {
+  const visited = new Set<string>()
+  let level = 1
+  let cursor = byId.get(targetId)
+  while (cursor && !cursor.isHeadquarters && level <= 5) {
+    if (visited.has(cursor.id)) break
+    visited.add(cursor.id)
+    const nextParentId = cursor.parentSubsidiaryId || (hqId && hqId !== cursor.id ? hqId : null)
+    if (!nextParentId || !byId.has(nextParentId)) break
+    level += 1
+    cursor = byId.get(nextParentId)
+  }
+  return level
+}
+
+function hasHierarchyCycle(
+  subsidiaryId: string,
+  candidateParentId: string,
+  byId: Map<string, SubsidiaryEntity>
+): boolean {
+  const visited = new Set<string>([subsidiaryId])
+  let cursorId: string | null = candidateParentId
+  while (cursorId) {
+    if (visited.has(cursorId)) return true
+    visited.add(cursorId)
+    const node = byId.get(cursorId)
+    cursorId = node?.parentSubsidiaryId || null
+  }
+  return false
 }
 
 export class EmpresaService {
@@ -64,6 +104,119 @@ export class EmpresaService {
     return empresa
   }
 
+  private resolveValidatedParentOnCreate(
+    allSubs: SubsidiaryEntity[],
+    hq: SubsidiaryEntity | undefined,
+    isHeadquarters: boolean,
+    requestedParentId: string | null | undefined
+  ): string | null {
+    if (isHeadquarters) {
+      if (requestedParentId) {
+        throw new AppError(
+          409,
+          'INVALID_STATE_TRANSITION',
+          'La subsidiaria matriz es la raíz de nivel 1 y no puede depender de otra subsidiaria.'
+        )
+      }
+      return null
+    }
+
+    const byId = new Map(allSubs.map((s) => [s.id, s]))
+    const hqId = hq?.id || allSubs[0]?.id || null
+    const candidateParentId = requestedParentId || hqId
+    if (!candidateParentId) return null
+
+    const parent = byId.get(candidateParentId)
+    if (!parent) {
+      throw new AppError(
+        404,
+        'RESOURCE_NOT_FOUND',
+        'La subsidiaria superior seleccionada no existe o fue eliminada.'
+      )
+    }
+
+    const parentLevel = resolveSubsidiaryLevel(parent.id, byId, hqId)
+    if (parentLevel >= MAX_SUBSIDIARY_HIERARCHY_LEVEL) {
+      throw new AppError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        `La jerarquía admite un máximo de ${MAX_SUBSIDIARY_HIERARCHY_LEVEL} niveles (Matriz → Regional/Sub-holding → Filial). “${parent.tradeName || parent.legalName}” ya está en nivel ${parentLevel}.`
+      )
+    }
+
+    return parent.id
+  }
+
+  private resolveValidatedParentOnUpdate(
+    allSubs: SubsidiaryEntity[],
+    existing: SubsidiaryEntity,
+    hq: SubsidiaryEntity | undefined,
+    requestedParentId: string | null | undefined
+  ): string | null | undefined {
+    if (requestedParentId === undefined) {
+      return existing.isHeadquarters ? null : undefined
+    }
+
+    if (existing.isHeadquarters) {
+      if (requestedParentId !== null) {
+        throw new AppError(
+          409,
+          'INVALID_STATE_TRANSITION',
+          'La subsidiaria matriz es la raíz de nivel 1 y no puede depender de otra subsidiaria.'
+        )
+      }
+      return null
+    }
+
+    const byId = new Map(allSubs.map((s) => [s.id, s]))
+    const hqId = hq?.id || allSubs.find((s) => s.id !== existing.id)?.id || null
+    const candidateParentId = requestedParentId || hqId
+    if (!candidateParentId) return null
+
+    if (candidateParentId === existing.id) {
+      throw new AppError(409, 'INVALID_STATE_TRANSITION', 'Una subsidiaria no puede depender de sí misma.')
+    }
+
+    const parent = byId.get(candidateParentId)
+    if (!parent) {
+      throw new AppError(
+        404,
+        'RESOURCE_NOT_FOUND',
+        'La subsidiaria superior seleccionada no existe o fue eliminada.'
+      )
+    }
+
+    if (hasHierarchyCycle(existing.id, parent.id, byId)) {
+      throw new AppError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        'No es posible asignar esa dependencia porque generaría una referencia circular.'
+      )
+    }
+
+    const parentLevel = resolveSubsidiaryLevel(parent.id, byId, hqId)
+    if (parentLevel >= MAX_SUBSIDIARY_HIERARCHY_LEVEL) {
+      throw new AppError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        `La jerarquía admite un máximo de ${MAX_SUBSIDIARY_HIERARCHY_LEVEL} niveles. “${parent.tradeName || parent.legalName}” ya se encuentra en nivel ${parentLevel}.`
+      )
+    }
+
+    const hasChildren = allSubs.some(
+      (s) => s.id !== existing.id && (s.parentSubsidiaryId || (hqId && !s.isHeadquarters ? hqId : null)) === existing.id
+    )
+    if (hasChildren && parentLevel + 1 >= MAX_SUBSIDIARY_HIERARCHY_LEVEL) {
+      throw new AppError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        'No puedes mover esta subsidiaria a nivel 3 mientras tenga filiales dependientes; reasigna primero sus filiales.'
+      )
+    }
+
+    return parent.id
+  }
+
   async createEmpresa(ctx: TenantContext, input: CreateEmpresaInput) {
     const code = input.code.trim().toUpperCase()
     const duplicateCode = await this.empresaRepo.findByCode(ctx.organizationId, code)
@@ -87,6 +240,32 @@ export class EmpresaService {
       }
     }
 
+    const allSubs = await this.empresaRepo.listAllActive(ctx.organizationId)
+    const existingHq =
+      allSubs.find((s) => s.isHeadquarters && s.code.trim().toUpperCase() === 'MATRIZ') ||
+      allSubs.find((s) => s.isHeadquarters)
+    const activeSubsidiariesCount = allSubs.length
+
+    let resolvedIsHeadquarters = false
+    if (activeSubsidiariesCount === 0 && !existingHq) {
+      resolvedIsHeadquarters = input.isHeadquarters ?? true
+    } else if (input.isHeadquarters === true) {
+      throw new AppError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        `Solo puede existir una subsidiaria matriz (${
+          existingHq?.tradeName || existingHq?.legalName || 'creada al configurar la empresa'
+        }). Las nuevas subsidiarias no pueden marcarse como matriz.`
+      )
+    }
+
+    const resolvedParentSubsidiaryId = this.resolveValidatedParentOnCreate(
+      allSubs,
+      existingHq,
+      resolvedIsHeadquarters,
+      input.parentSubsidiaryId
+    )
+
     const created = await this.empresaRepo.create(ctx.organizationId, {
       code,
       legalName: input.legalName.trim(),
@@ -95,7 +274,8 @@ export class EmpresaService {
       country: input.country.trim(),
       currency: input.currency ?? 'MXN',
       status: input.status ?? 'Activa',
-      isHeadquarters: input.isHeadquarters ?? false,
+      isHeadquarters: resolvedIsHeadquarters,
+      parentSubsidiaryId: resolvedParentSubsidiaryId,
       linkedDepartmentIds: input.linkedDepartmentIds ?? [],
       linkedLocationIds: input.linkedLocationIds ?? [],
       ...ext,
@@ -178,6 +358,38 @@ export class EmpresaService {
       }
     }
 
+    const allSubs = await this.empresaRepo.listAllActive(ctx.organizationId)
+    const existingHq =
+      allSubs.find((s) => s.isHeadquarters && s.code.trim().toUpperCase() === 'MATRIZ') ||
+      allSubs.find((s) => s.isHeadquarters) ||
+      allSubs[0]
+
+    if (input.isHeadquarters !== undefined) {
+      if (existing.isHeadquarters && input.isHeadquarters === false) {
+        throw new AppError(
+          409,
+          'INVALID_STATE_TRANSITION',
+          'La subsidiaria matriz fue creada al configurar la empresa y no puede dejar de ser la matriz principal.'
+        )
+      }
+      if (!existing.isHeadquarters && input.isHeadquarters === true && existingHq && existingHq.id !== id) {
+        throw new AppError(
+          409,
+          'INVALID_STATE_TRANSITION',
+          `Solo puede existir una subsidiaria matriz (${
+            existingHq.tradeName || existingHq.legalName
+          }), creada en primer lugar al configurar la empresa.`
+        )
+      }
+    }
+
+    const resolvedParent = this.resolveValidatedParentOnUpdate(
+      allSubs,
+      existing,
+      existingHq,
+      input.parentSubsidiaryId
+    )
+
     const updated = await this.empresaRepo.update(ctx.organizationId, id, {
       ...(input.code !== undefined ? { code: input.code.trim().toUpperCase() } : {}),
       ...(input.legalName !== undefined ? { legalName: input.legalName.trim() } : {}),
@@ -187,6 +399,7 @@ export class EmpresaService {
       ...(input.currency !== undefined ? { currency: input.currency } : {}),
       ...(input.status !== undefined ? { status: input.status } : {}),
       ...(input.isHeadquarters !== undefined ? { isHeadquarters: input.isHeadquarters } : {}),
+      ...(resolvedParent !== undefined ? { parentSubsidiaryId: resolvedParent } : {}),
       ...(input.linkedDepartmentIds !== undefined ? { linkedDepartmentIds: input.linkedDepartmentIds } : {}),
       ...(input.linkedLocationIds !== undefined ? { linkedLocationIds: input.linkedLocationIds } : {}),
       ...extPatch,
@@ -214,6 +427,22 @@ export class EmpresaService {
 
   async deleteEmpresa(ctx: TenantContext, id: string) {
     const existing = await this.getEmpresa(ctx, id)
+    if (existing.isHeadquarters) {
+      throw new AppError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        'No es posible eliminar la subsidiaria matriz principal creada al configurar la empresa.'
+      )
+    }
+    const childrenCount = await this.empresaRepo.countActiveChildren(ctx.organizationId, id)
+    if (childrenCount > 0) {
+      throw new AppError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        `No es posible eliminar '${existing.tradeName}' porque tiene ${childrenCount} filial(es) dependiente(s). Reasigna o elimina primero sus filiales.`
+      )
+    }
+
     await this.empresaRepo.softDelete(ctx.organizationId, id)
 
     await this.auditRepo.append({

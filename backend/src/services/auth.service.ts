@@ -14,8 +14,10 @@ import { AppError } from '../errors/AppError.ts'
 import {
   signJwtRefreshToken,
   signMfaChallengeToken,
+  signPasswordChangeToken,
   verifyJwtRefreshToken,
   verifyMfaChallengeToken,
+  verifyPasswordChangeToken,
 } from '../middlewares/jwtAuth.ts'
 import { signSessionToken } from '../middlewares/tenantAuth.ts'
 import { AuditRepository } from '../repositories/audit.repository.ts'
@@ -59,6 +61,8 @@ const PASSWORD_RESET_TTL_MS = 15 * 60_000
 const PASSWORD_RESET_REQUEST_COOLDOWN_MS = 45_000
 const MFA_RESET_MAX_FAILURES = 5
 const MFA_RESET_LOCKOUT_MS = 15 * 60_000
+const PASSWORD_EXPIRY_DAYS = 90
+const PASSWORD_EXPIRY_MS = PASSWORD_EXPIRY_DAYS * 24 * 60 * 60 * 1000
 
 const passwordResetCooldowns = new Map<string, number>()
 const mfaResetFailures = new Map<string, { count: number; lockedUntil: number }>()
@@ -239,6 +243,15 @@ export class AuthService {
         externalSyncedAt: o.externalSyncedAt,
       })),
     }
+  }
+
+  private async isPasswordExpired(user: CoreUserRecord): Promise<boolean> {
+    const enforced = await this.authRepo.isPasswordExpiryEnforcedForUser(user.organizationIds)
+    if (!enforced) return false
+    const anchorIso = user.passwordChangedAt || user.updatedAt || user.createdAt
+    const changedMs = Date.parse(anchorIso)
+    if (!Number.isFinite(changedMs)) return false
+    return Date.now() - changedMs >= PASSWORD_EXPIRY_MS
   }
 
   private async findUserCredentialInOrgs(user: CoreUserRecord, orgHintIds: string[] = []) {
@@ -1079,7 +1092,9 @@ export class AuthService {
       }
       if (verification.needsRehash) {
         const upgradedHash = await hashPassword(input.password)
-        await this.authRepo.updateUserPasswordHash(user.id, upgradedHash)
+        await this.authRepo.updateUserPasswordHash(user.id, upgradedHash, {
+          preservePasswordChangedAt: true,
+        })
       }
     }
 
@@ -1098,6 +1113,19 @@ export class AuthService {
       }
     }
 
+    if (!matchesEnvPasscode && (await this.isPasswordExpired(user))) {
+      const passwordChangeToken = signPasswordChangeToken(user.id, user.organizationIds)
+      return {
+        requiresMfa: false as const,
+        requiresPasswordChange: true as const,
+        passwordChangeToken,
+        email: user.email,
+        fullName: user.fullName,
+        reason: 'password_expired' as const,
+        maxAgeDays: PASSWORD_EXPIRY_DAYS,
+      }
+    }
+
     const orgs = await this.authRepo.listOrganizationsForUser(user)
     const token = signSessionToken(user.id, user.organizationIds)
     const refresh = signJwtRefreshToken(user.id, user.organizationIds)
@@ -1111,6 +1139,7 @@ export class AuthService {
 
     return {
       requiresMfa: false as const,
+      requiresPasswordChange: false as const,
       ...(await this.buildPublicSessionPayload({
         user,
         orgs,
@@ -1156,6 +1185,18 @@ export class AuthService {
       throw new AppError(401, 'UNAUTHORIZED', 'Código 2FA o código de recuperación inválido.')
     }
 
+    if (await this.isPasswordExpired(user)) {
+      const passwordChangeToken = signPasswordChangeToken(user.id, user.organizationIds)
+      return {
+        requiresPasswordChange: true as const,
+        passwordChangeToken,
+        email: user.email,
+        fullName: user.fullName,
+        reason: 'password_expired' as const,
+        maxAgeDays: PASSWORD_EXPIRY_DAYS,
+      }
+    }
+
     const orgs = await this.authRepo.listOrganizationsForUser(user)
     const token = signSessionToken(user.id, user.organizationIds)
     const refresh = signJwtRefreshToken(user.id, user.organizationIds)
@@ -1167,12 +1208,15 @@ export class AuthService {
       expiresAt: refresh.expiresAtIso,
     })
 
-    return this.buildPublicSessionPayload({
-      user,
-      orgs,
-      token,
-      refreshToken: refresh.token,
-    })
+    return {
+      requiresPasswordChange: false as const,
+      ...(await this.buildPublicSessionPayload({
+        user,
+        orgs,
+        token,
+        refreshToken: refresh.token,
+      })),
+    }
   }
 
   async getLoginFido2Options(mfaChallengeToken: string, webauthnCtx: WebAuthnContext) {
@@ -1301,7 +1345,74 @@ export class AuthService {
       pendingWebAuthnChallenge: null,
     })
 
+    if (await this.isPasswordExpired(user)) {
+      const passwordChangeToken = signPasswordChangeToken(user.id, user.organizationIds)
+      return {
+        requiresPasswordChange: true as const,
+        passwordChangeToken,
+        email: user.email,
+        fullName: user.fullName,
+        reason: 'password_expired' as const,
+        maxAgeDays: PASSWORD_EXPIRY_DAYS,
+      }
+    }
+
     const orgs = await this.authRepo.listOrganizationsForUser(user)
+    const token = signSessionToken(user.id, user.organizationIds)
+    const refresh = signJwtRefreshToken(user.id, user.organizationIds)
+    await this.authRepo.registerRefreshToken({
+      id: refresh.tokenId,
+      familyId: refresh.familyId,
+      userId: user.id,
+      rawToken: refresh.token,
+      expiresAt: refresh.expiresAtIso,
+    })
+
+    return {
+      requiresPasswordChange: false as const,
+      ...(await this.buildPublicSessionPayload({
+        user,
+        orgs,
+        token,
+        refreshToken: refresh.token,
+      })),
+    }
+  }
+
+  async changeExpiredPassword(input: { passwordChangeToken: string; newPassword: string }) {
+    const challenge = verifyPasswordChangeToken(input.passwordChangeToken)
+    const user = await this.authRepo.findUserById(challenge.sub)
+    if (!user || user.status !== 'active') {
+      throw new AppError(401, 'UNAUTHORIZED', 'Usuario inactivo o no encontrado.')
+    }
+
+    if (user.passwordHash) {
+      const sameCheck = await verifyPassword(input.newPassword, user.passwordHash)
+      if (sameCheck.valid) {
+        throw new AppError(
+          422,
+          'VALIDATION_ERROR',
+          'La nueva contraseña debe ser diferente a tu contraseña anterior.'
+        )
+      }
+    }
+
+    const nextHash = await hashPassword(input.newPassword)
+    await this.authRepo.updateUserPasswordHash(user.id, nextHash)
+    await this.authRepo.revokeAllRefreshTokensForUser(user.id)
+
+    const orgs = await this.authRepo.listOrganizationsForUser(user)
+    const orgId = orgs[0]?.id || user.organizationIds[0] || DEFAULT_ORG_ID
+    await this.auditRepo.append({
+      organizationId: orgId,
+      category: 'security',
+      operation: 'update',
+      actorName: user.fullName,
+      entityType: 'Rotación de Contraseña',
+      entityId: user.id,
+      summary: `Contraseña actualizada por política de vigencia de ${PASSWORD_EXPIRY_DAYS} días (${user.email}).`,
+    })
+
     const token = signSessionToken(user.id, user.organizationIds)
     const refresh = signJwtRefreshToken(user.id, user.organizationIds)
     await this.authRepo.registerRefreshToken({
@@ -1641,15 +1752,17 @@ export class AuthService {
       }
     }
 
-    const user = await this.authRepo.findUserById(ctx.actorId)
+    const [user, roles, generalAdminId] = await Promise.all([
+      this.authRepo.findUserById(ctx.actorId),
+      this.authRepo.listRolesForOrgByIds(ctx.organizationId, ctx.roleIds || []),
+      this.authRepo.getAccountGeneralAdminUserId(ctx.organizationId),
+    ])
     if (!user) {
       throw new AppError(401, 'UNAUTHORIZED', 'Usuario no encontrado.')
     }
-    const orgs = await this.authRepo.listOrganizationsForUser(user)
-    const [roles, setupMap, generalAdminId] = await Promise.all([
-      this.authRepo.listRolesForUserInOrg(user.id, ctx.organizationId),
-      this.authRepo.getOrganizationsSetupMap(orgs.map((o) => o.id)),
-      this.authRepo.getAccountGeneralAdminUserId(ctx.organizationId),
+    const [orgs, setupMap] = await Promise.all([
+      this.authRepo.listOrganizationsForUser(user),
+      this.authRepo.getOrganizationsSetupMap(user.organizationIds),
     ])
 
     const effectiveSectionPermissions: RoleSectionPermissions = {}

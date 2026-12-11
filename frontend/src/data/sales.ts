@@ -14,11 +14,18 @@ export interface SalesLineItem {
 }
 
 export type SalesSectionTab =
-  | 'Catálogo'
   | 'Cotizaciones'
   | 'Pedidos'
   | 'Facturas'
   | 'Devoluciones'
+  | 'Resumen'
+
+export type OperationsSectionTab =
+  | 'Catálogo'
+  | 'Inventario'
+  | 'Traslados'
+  | 'Compras'
+  | 'Entregas'
   | 'Resumen'
 
 export type QuoteStatus = 'Borrador' | 'Enviada' | 'Aprobada' | 'Rechazada' | 'Vencida'
@@ -63,6 +70,10 @@ export interface SalesOrder {
   status: OrderStatus
   shippingAddress?: string
   notes?: string
+  paymentTerms?: string
+  saleType?: 'mostrador' | 'envio'
+  paymentMethod?: string
+  bankAccountId?: string
   invoiceIds?: string[]
   invoiceFolios?: string[]
 }

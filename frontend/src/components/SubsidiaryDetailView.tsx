@@ -38,6 +38,12 @@ import type {
   SubsidiaryRecord,
 } from './AdministrationSection'
 import type { DirectoryProfile } from './DirectorySheetModal'
+import {
+  buildSubsidiaryHierarchy,
+  getSubsidiaryLevelLabel,
+  getSubsidiaryLevelShortLabel,
+  MAX_SUBSIDIARY_HIERARCHY_LEVEL,
+} from '../utils/subsidiaryHierarchy'
 
 const LOCATION_TYPES: LocationType[] = [
   'Oficina corporativa',
@@ -49,6 +55,7 @@ const LOCATION_TYPES: LocationType[] = [
 
 interface SubsidiaryDetailViewProps {
   subsidiaryId: string
+  defaultParentSubsidiaryId?: string | null
   subsidiaries: SubsidiaryRecord[]
   departments: DepartmentRecord[]
   locations: PhysicalLocationRecord[]
@@ -65,7 +72,7 @@ interface SubsidiaryDetailViewProps {
   canCreateDept?: boolean
   canCreateLoc?: boolean
   onBack: () => void
-  onSelectSubsidiary: (id: string) => void
+  onSelectSubsidiary: (id: string, defaultParentId?: string | null) => void
   onAddSubsidiary: (sub: SubsidiaryRecord) => void
   onUpdateSubsidiaries: (subs: SubsidiaryRecord[]) => void
   onDeleteSubsidiary?: (subsidiaryId: string) => void
@@ -139,6 +146,7 @@ function renderMomTrendIcon(direction: MomTrend['direction']) {
 
 export function SubsidiaryDetailView({
   subsidiaryId,
+  defaultParentSubsidiaryId = null,
   subsidiaries,
   departments,
   locations,
@@ -167,10 +175,17 @@ export function SubsidiaryDetailView({
   const { countryProfile, reportingCurrency, activeOperatingCurrencies } = useI18n()
   const isNewMode = subsidiaryId === '__new__'
 
+  const subsidiaryHierarchy = useMemo(
+    () => buildSubsidiaryHierarchy(subsidiaries),
+    [subsidiaries]
+  )
+
   const subsidiary = useMemo(
     () => (isNewMode ? null : subsidiaries.find((s) => s.id === subsidiaryId) || null),
     [isNewMode, subsidiaries, subsidiaryId]
   )
+
+  const headquartersSubsidiary = subsidiaryHierarchy.headquarters
 
   // Fiscal / Corporate form state
   const [code, setCode] = useState('')
@@ -182,6 +197,7 @@ export function SubsidiaryDetailView({
   const [legalRep, setLegalRep] = useState('')
   const [fiscalAddress, setFiscalAddress] = useState('')
   const [isHolding, setIsHolding] = useState(false)
+  const [parentSubsidiaryId, setParentSubsidiaryId] = useState<string | null>(null)
   const [active, setActive] = useState(true)
 
   // Draft links used ONLY during '__new__' creation before saving
@@ -242,6 +258,13 @@ export function SubsidiaryDetailView({
       setLegalRep('')
       setFiscalAddress('')
       setIsHolding(subsidiaries.length === 0)
+      const validParents = subsidiaryHierarchy.getValidParentsFor(null)
+      const requestedValid =
+        defaultParentSubsidiaryId &&
+        validParents.some((p) => p.subsidiary.id === defaultParentSubsidiaryId)
+          ? defaultParentSubsidiaryId
+          : headquartersSubsidiary?.id || null
+      setParentSubsidiaryId(subsidiaries.length === 0 ? null : requestedValid)
       setActive(true)
       setDraftDeptIds([])
       setDraftLocIds([])
@@ -257,10 +280,34 @@ export function SubsidiaryDetailView({
       setLegalRep(subsidiary.legalRep || '')
       setFiscalAddress(subsidiary.fiscalAddress || '')
       setIsHolding(Boolean(subsidiary.isHolding))
+      setParentSubsidiaryId(
+        subsidiary.isHolding
+          ? null
+          : subsidiary.parentSubsidiaryId || headquartersSubsidiary?.id || null
+      )
       setActive(subsidiary.active)
       setStructureViewMode((prev) => (prev === 'manage' || prev === 'consolidated' ? prev : 'consolidated'))
     }
-  }, [isNewMode, subsidiary, subsidiaries.length])
+  }, [isNewMode, subsidiary, subsidiaries.length, defaultParentSubsidiaryId, headquartersSubsidiary?.id])
+
+  const validParentOptions = useMemo(
+    () => subsidiaryHierarchy.getValidParentsFor(isNewMode ? null : subsidiary?.id ?? null),
+    [subsidiaryHierarchy, isNewMode, subsidiary?.id]
+  )
+
+  const currentHierarchyNode = useMemo(
+    () => (isNewMode || !subsidiary ? null : subsidiaryHierarchy.byId.get(subsidiary.id) || null),
+    [isNewMode, subsidiary, subsidiaryHierarchy]
+  )
+
+  const currentChildren = currentHierarchyNode?.children || []
+  const currentLevel = isNewMode
+    ? subsidiaries.length === 0
+      ? 1
+      : parentSubsidiaryId
+      ? ((subsidiaryHierarchy.getLevel(parentSubsidiaryId) + 1) as 1 | 2 | 3)
+      : 2
+    : currentHierarchyNode?.level ?? 2
 
   const currentSubIndex = useMemo(
     () => (isNewMode ? -1 : subsidiaries.findIndex((s) => s.id === subsidiaryId)),
@@ -291,6 +338,12 @@ export function SubsidiaryDetailView({
       )
     }
     if (!subsidiary) return false
+    const existingParent = subsidiary.isHolding
+      ? null
+      : subsidiary.parentSubsidiaryId || headquartersSubsidiary?.id || null
+    const draftParent = subsidiary.isHolding
+      ? null
+      : parentSubsidiaryId || headquartersSubsidiary?.id || null
     return (
       code.trim().toUpperCase() !== subsidiary.code ||
       name.trim() !== subsidiary.name ||
@@ -301,11 +354,13 @@ export function SubsidiaryDetailView({
       legalRep.trim() !== (subsidiary.legalRep || '') ||
       fiscalAddress.trim() !== (subsidiary.fiscalAddress || '') ||
       isHolding !== Boolean(subsidiary.isHolding) ||
+      draftParent !== existingParent ||
       active !== subsidiary.active
     )
   }, [
     isNewMode,
     subsidiary,
+    headquartersSubsidiary?.id,
     code,
     name,
     legalName,
@@ -315,6 +370,7 @@ export function SubsidiaryDetailView({
     legalRep,
     fiscalAddress,
     isHolding,
+    parentSubsidiaryId,
     active,
     draftDeptIds.length,
     draftLocIds.length,
@@ -943,6 +999,10 @@ export function SubsidiaryDetailView({
 
     if (isNewMode) {
       const newSubId = `sub_${Date.now()}`
+      const resolvedNewIsHolding = subsidiaries.length === 0
+      const resolvedNewParentId = resolvedNewIsHolding
+        ? null
+        : parentSubsidiaryId || headquartersSubsidiary?.id || null
       const payload: SubsidiaryRecord = {
         id: newSubId,
         code: cleanCode,
@@ -953,13 +1013,9 @@ export function SubsidiaryDetailView({
         currency: currency.trim().toUpperCase() || 'MXN',
         legalRep: legalRep.trim() || undefined,
         fiscalAddress: fiscalAddress.trim() || undefined,
-        isHolding,
+        isHolding: resolvedNewIsHolding,
+        parentSubsidiaryId: resolvedNewParentId,
         active,
-      }
-      if (isHolding) {
-        onUpdateSubsidiaries(
-          subsidiaries.map((s) => (s.isHolding ? { ...s, isHolding: false } : s))
-        )
       }
       onAddSubsidiary(payload)
 
@@ -1002,15 +1058,14 @@ export function SubsidiaryDetailView({
       currency: currency.trim().toUpperCase() || 'MXN',
       legalRep: legalRep.trim() || undefined,
       fiscalAddress: fiscalAddress.trim() || undefined,
-      isHolding,
+      isHolding: Boolean(subsidiary.isHolding),
+      parentSubsidiaryId: subsidiary.isHolding
+        ? null
+        : parentSubsidiaryId || headquartersSubsidiary?.id || null,
       active,
     }
     onUpdateSubsidiaries(
-      subsidiaries.map((s) => {
-        if (s.id === updatedSub.id) return updatedSub
-        if (isHolding && s.isHolding) return { ...s, isHolding: false }
-        return s
-      })
+      subsidiaries.map((s) => (s.id === updatedSub.id ? updatedSub : s))
     )
     toast.success(`Datos legales de “${updatedSub.name}” guardados.`, 'Subsidiaria actualizada')
   }
@@ -1026,6 +1081,11 @@ export function SubsidiaryDetailView({
     setLegalRep(subsidiary.legalRep || '')
     setFiscalAddress(subsidiary.fiscalAddress || '')
     setIsHolding(Boolean(subsidiary.isHolding))
+    setParentSubsidiaryId(
+      subsidiary.isHolding
+        ? null
+        : subsidiary.parentSubsidiaryId || headquartersSubsidiary?.id || null
+    )
     setActive(subsidiary.active)
   }
 
@@ -1193,7 +1253,7 @@ export function SubsidiaryDetailView({
               {subsidiary.active ? 'Inhabilitar entidad' : 'Reactivar entidad'}
             </button>
           )}
-          {!isNewMode && subsidiary && canDeleteSub && onDeleteSubsidiary && (
+          {!isNewMode && subsidiary && canDeleteSub && onDeleteSubsidiary && !subsidiary.isHolding && currentChildren.length === 0 && (
             confirmingDelete ? (
               <div className="modal-delete-confirm">
                 <span>¿Eliminar esta subsidiaria?</span>
@@ -1233,7 +1293,8 @@ export function SubsidiaryDetailView({
         <nav className="sub-quick-jump-rail" aria-label="Navegación interna entre subsidiarias">
           <span className="sub-quick-jump-label">Cambiar subsidiaria:</span>
           <div className="sub-quick-jump-list">
-            {subsidiaries.map((s) => {
+            {subsidiaryHierarchy.flatOrdered.map((node) => {
+              const s = node.subsidiary
               const isCurrent = s.id === subsidiaryId
               const deptTotal = departments.filter((d) => (d.subsidiaryIds || []).includes(s.id)).length
               const locTotal = locations.filter((l) => (l.subsidiaryIds || []).includes(s.id)).length
@@ -1244,11 +1305,15 @@ export function SubsidiaryDetailView({
                   aria-current={isCurrent ? 'page' : undefined}
                   className={`sub-jump-item ${isCurrent ? 'is-current' : ''} ${!s.active ? 'is-inactive' : ''}`}
                   onClick={() => onSelectSubsidiary(s.id)}
-                  title={`${s.legalName} · ${deptTotal} deptos. / ${locTotal} ubicaciones`}
+                  title={`${s.legalName} · ${getSubsidiaryLevelLabel(node.level)} · ${deptTotal} deptos. / ${locTotal} ubicaciones`}
                 >
                   <span className="sub-jump-code">{s.code}</span>
                   <span className="sub-jump-name">{s.name}</span>
-                  {s.isHolding && <span className="sub-jump-holding">Matriz</span>}
+                  {s.isHolding ? (
+                    <span className="sub-jump-holding">Matriz</span>
+                  ) : (
+                    <span className="sub-jump-counts">N{node.level}</span>
+                  )}
                   <span className="sub-jump-counts">
                     {deptTotal}D · {locTotal}U
                   </span>
@@ -1274,6 +1339,8 @@ export function SubsidiaryDetailView({
                   <span className="sub-detail-code-mono">{subsidiary.code}</span>
                   {subsidiary.isHolding && <span className="admin-holding-pill">Matriz</span>}
                   <span className="sub-detail-dot">·</span>
+                  <span className="sub-detail-level-text">{getSubsidiaryLevelLabel(currentLevel as 1 | 2 | 3)}</span>
+                  <span className="sub-detail-dot">·</span>
                   <span className={`sub-detail-status-inline ${subsidiary.active ? 'is-active' : 'is-inactive'}`}>
                     {subsidiary.active ? (
                       <>
@@ -1295,7 +1362,7 @@ export function SubsidiaryDetailView({
             </h2>
             <p>
               {isNewMode
-                ? 'Define la razón social, datos fiscales y relaciona departamentos y ubicaciones físicas en un solo paso.'
+                ? `Define la razón social, datos fiscales, nivel jerárquico (Nivel ${currentLevel} de ${MAX_SUBSIDIARY_HIERARCHY_LEVEL}) y relaciones operativas.`
                 : `${subsidiary?.legalName} · Información corporativa y estructura de departamentos y sedes físicas vinculadas.`}
             </p>
           </div>
@@ -1305,10 +1372,79 @@ export function SubsidiaryDetailView({
           <span>
             {isNewMode
               ? 'Al guardar se registrará de forma persistente en el sistema.'
-              : 'Relaciones guardadas automáticamente en almacenamiento local.'}
+              : 'Relaciones guardadas automáticamente en el sistema.'}
           </span>
         </div>
       </div>
+
+      {/* Interactive 3-Level Lineage & Dependent Filials Bar */}
+      {!isNewMode && subsidiary && currentHierarchyNode && (
+        <section className="sub-lineage-strip" aria-label="Ubicación en la jerarquía de 3 niveles">
+          <div className="sub-lineage-path">
+            <span className="sub-lineage-label">Línea jerárquica (máx. {MAX_SUBSIDIARY_HIERARCHY_LEVEL} niveles):</span>
+            <div className="sub-lineage-crumbs">
+              {currentHierarchyNode.path.map((step, idx) => {
+                const isLast = step.id === subsidiary.id
+                return (
+                  <span key={step.id} className="sub-lineage-crumb-wrap">
+                    {idx > 0 && <ChevronRight size={12} className="sub-lineage-sep" aria-hidden="true" />}
+                    {isLast ? (
+                      <strong className="sub-lineage-current">
+                        N{idx + 1}: {step.code} · {step.name}
+                      </strong>
+                    ) : (
+                      <button
+                        type="button"
+                        className="sub-lineage-link"
+                        onClick={() => onSelectSubsidiary(step.id)}
+                      >
+                        N{idx + 1}: {step.code} · {step.name}
+                      </button>
+                    )}
+                  </span>
+                )
+              })}
+            </div>
+          </div>
+
+          <div className="sub-lineage-children">
+            {currentLevel < MAX_SUBSIDIARY_HIERARCHY_LEVEL ? (
+              <>
+                {currentChildren.length > 0 ? (
+                  <div className="sub-lineage-children-list">
+                    <span className="sub-lineage-label">Filiales dependientes ({currentChildren.length}):</span>
+                    {currentChildren.map((ch) => (
+                      <button
+                        key={ch.subsidiary.id}
+                        type="button"
+                        className="sub-lineage-link"
+                        onClick={() => onSelectSubsidiary(ch.subsidiary.id)}
+                      >
+                        N{ch.level}: {ch.subsidiary.code} · {ch.subsidiary.name}
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <span className="sub-lineage-empty">Sin filiales dependientes todavía.</span>
+                )}
+                {canCreateSub && (
+                  <button
+                    type="button"
+                    className="button button-secondary button-sm"
+                    onClick={() => onSelectSubsidiary('__new__', subsidiary.id)}
+                  >
+                    <Plus size={12} /> Agregar filial (Nivel {currentLevel + 1})
+                  </button>
+                )}
+              </>
+            ) : (
+              <span className="sub-lineage-max-note">
+                Nivel 3 de {MAX_SUBSIDIARY_HIERARCHY_LEVEL} · Límite máximo de profundidad (no admite sub-filiales).
+              </span>
+            )}
+          </div>
+        </section>
+      )}
 
       {/* Subsidiary Specific Operational & Financial KPI Panel */}
       <section className="sub-ops-kpi-panel" aria-labelledby="sub-ops-kpi-heading">
@@ -1944,12 +2080,46 @@ export function SubsidiaryDetailView({
             <label className="admin-holding-checkbox">
               <input
                 type="checkbox"
-                disabled={!canEditSub && !isNewMode}
-                checked={isHolding}
-                onChange={(e) => setIsHolding(e.target.checked)}
+                disabled
+                checked={isNewMode ? subsidiaries.length === 0 : Boolean(subsidiary?.isHolding)}
+                onChange={() => {}}
               />
-              <span>Establecer como empresa Matriz / Holding del grupo</span>
+              <span>
+                {isNewMode
+                  ? subsidiaries.length === 0
+                    ? 'Subsidiaria Matriz / Holding principal (Nivel 1 · primera entidad)'
+                    : `Solo puede existir una matriz (${
+                        headquartersSubsidiary?.name || subsidiaries[0]?.name || 'configurada inicialmente'
+                      })`
+                  : subsidiary?.isHolding
+                  ? 'Subsidiaria Matriz principal (Nivel 1 · raíz única del grupo)'
+                  : `Solo puede existir una matriz (${
+                      headquartersSubsidiary?.name || 'creada al configurar la empresa'
+                    })`}
+              </span>
             </label>
+
+            {(!subsidiary?.isHolding && (!isNewMode || subsidiaries.length > 0)) && (
+              <label className="form-field">
+                <span>Subsidiaria superior (Jerarquía · máx. {MAX_SUBSIDIARY_HIERARCHY_LEVEL} niveles)</span>
+                <select
+                  disabled={(!canEditSub && !isNewMode) || validParentOptions.length === 0}
+                  value={parentSubsidiaryId || headquartersSubsidiary?.id || ''}
+                  onChange={(e) => setParentSubsidiaryId(e.target.value || null)}
+                >
+                  {validParentOptions.map((opt) => (
+                    <option key={opt.subsidiary.id} value={opt.subsidiary.id}>
+                      {opt.subsidiary.code} · {opt.subsidiary.name} ({getSubsidiaryLevelShortLabel(opt.level)} → Nivel {opt.resultingLevel})
+                    </option>
+                  ))}
+                </select>
+                <small style={{ color: '#64756c', fontSize: '9px' }}>
+                  {currentChildren.length > 0
+                    ? `Tiene ${currentChildren.length} filial(es) dependiente(s) en nivel 3, por lo que debe permanecer bajo la Matriz (Nivel 2).`
+                    : `Ubicación resultante: ${getSubsidiaryLevelLabel(currentLevel as 1 | 2 | 3)}.`}
+                </small>
+              </label>
+            )}
 
             {(canEditSub || isNewMode) && (
               <div className="sub-detail-form-actions">

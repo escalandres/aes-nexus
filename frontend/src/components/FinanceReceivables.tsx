@@ -21,6 +21,7 @@ import type {
 } from '../data/finance'
 import { useToast } from './Toast'
 import { useI18n } from '../i18n/I18nContext'
+import { formatLocalFolio } from '../utils/folioSchemes'
 
 interface ClientOption {
   company: string
@@ -56,7 +57,7 @@ export function FinanceReceivables({
   onUpdateBankAccountBalance,
 }: FinanceReceivablesProps) {
   const toast = useToast()
-  const { countryProfile, reportingCurrency } = useI18n()
+  const { countryProfile, reportingCurrency, regional } = useI18n()
   const standardVatPct = countryProfile.vat.standardRatePct
   const standardVatRate = standardVatPct / 100
   const [searchQuery, setSearchQuery] = useState('')
@@ -171,7 +172,9 @@ export function FinanceReceivables({
 
     const newTxn: PaymentTransaction = {
       id: `txn_${Date.now()}`,
-      folio: `PAG-2026-${String(Math.floor(100 + Math.random() * 900))}`,
+      folio: formatLocalFolio('PAG', Math.floor(100 + Math.random() * 900), {
+        scheme: regional.folioPrefixScheme,
+      }),
       date: formatDate(today),
       type: 'Cobro de cliente',
       entityName: selectedInvoice.clientCompany,
@@ -201,7 +204,7 @@ export function FinanceReceivables({
 
     const client = clientsList.find((c) => c.company === newClientCompany)
     const nextNum = receivables.length + 1
-    const folio = `FAC-2026-${String(nextNum).padStart(3, '0')}`
+    const folio = formatLocalFolio('FAC', nextNum, { scheme: regional.folioPrefixScheme })
     const today = new Date()
 
     const formatDate = (d: Date) =>
@@ -221,7 +224,9 @@ export function FinanceReceivables({
     const newInvoice: InvoiceReceivable = {
       id: `cxc_${Date.now()}`,
       folio,
-      orderFolio: newOrderFolio.trim() || `PED-2026-${String(nextNum).padStart(3, '0')}`,
+      orderFolio:
+        newOrderFolio.trim() ||
+        formatLocalFolio('PED', nextNum, { scheme: regional.folioPrefixScheme }),
       clientCompany: newClientCompany,
       clientName: client?.name || newClientCompany,
       clientRfc: newRfc.trim() || client?.rfc || countryProfile.taxId.placeholder,

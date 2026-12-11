@@ -27,6 +27,7 @@ export interface AuthUser {
   fullName: string
   avatarInitials: string
   mfaEnrolled?: boolean
+  isAccountGeneralAdmin?: boolean
   externalId?: string | null
   externalSource?: string | null
   externalSyncedAt?: string | null
@@ -38,6 +39,7 @@ export interface AuthContextMe {
   name?: string
   avatarInitials?: string
   mfaEnrolled?: boolean
+  isAccountGeneralAdmin?: boolean
   activeOrganizationId: string
   organizations?: AuthOrganization[]
   activeRoleIds: string[]
@@ -52,6 +54,7 @@ export interface AuthSession {
   organizations: AuthOrganization[]
   activeOrganizationId: string
   activeRoleIds: string[]
+  isAccountGeneralAdmin?: boolean
 }
 
 export interface BootstrapStatusResponse {
@@ -90,6 +93,15 @@ export interface MfaMethodsSummary {
   fido2: boolean
 }
 
+export interface PasswordChangeRequiredChallenge {
+  requiresPasswordChange: true
+  passwordChangeToken: string
+  email: string
+  fullName: string
+  reason: 'password_expired'
+  maxAgeDays: number
+}
+
 export type LoginResult =
   | {
       requiresMfa: true
@@ -100,6 +112,23 @@ export type LoginResult =
     }
   | {
       requiresMfa: false
+      requiresPasswordChange: true
+      passwordChangeToken: string
+      email: string
+      fullName: string
+      reason: 'password_expired'
+      maxAgeDays: number
+    }
+  | {
+      requiresMfa: false
+      requiresPasswordChange?: false
+      session: AuthSession
+    }
+
+export type MfaStepResult =
+  | PasswordChangeRequiredChallenge
+  | {
+      requiresPasswordChange?: false
       session: AuthSession
     }
 
@@ -459,6 +488,7 @@ async function hydrateAuthSession(raw: {
   let activeRoleIds: string[] = ['Administrador']
   let organizations = raw.organizations
   let user = raw.user
+  let isAccountGeneralAdmin = Boolean(raw.user?.isAccountGeneralAdmin)
 
   try {
     const me = await fetchCurrentAuthContext(raw.token, activeOrganizationId)
@@ -470,6 +500,10 @@ async function hydrateAuthSession(raw: {
     }
     if (typeof me.mfaEnrolled === 'boolean') {
       user = { ...user, mfaEnrolled: me.mfaEnrolled }
+    }
+    if (typeof me.isAccountGeneralAdmin === 'boolean') {
+      isAccountGeneralAdmin = me.isAccountGeneralAdmin
+      user = { ...user, isAccountGeneralAdmin: me.isAccountGeneralAdmin }
     }
   } catch {
     // Preserve baseline context from auth response if /me enrichment is unavailable
@@ -495,84 +529,135 @@ async function hydrateAuthSession(raw: {
     organizations,
     activeOrganizationId,
     activeRoleIds,
+    isAccountGeneralAdmin,
   }
   setInMemoryAuthSession(session)
   return session
 }
 
 export async function loginWithPassword(payload: LoginPayload): Promise<LoginResult> {
-  const data = await fetchAuthJson<
-    | {
-        requiresMfa: true
-        mfaChallengeToken: string
-        email: string
-        fullName: string
-        mfaMethods?: MfaMethodsSummary
-      }
-    | {
-        requiresMfa?: false
-        token: string
-        expiresInSeconds?: number
-        requiresOnboarding?: boolean
-        user: AuthUser
-        organizations: AuthOrganization[]
-      }
-  >(
-    '/auth/login',
-    {
-      method: 'POST',
-      body: JSON.stringify({
-        email: payload.email.trim(),
-        password: payload.password,
-      }),
-    },
-    'Correo o contraseña incorrectos.'
-  )
+  const finishLoader = beginBackendRequest(describeBackendRequest('/auth/login', 'POST'))
+  let keepOpenForRedirect = false
+  try {
+    const data = await fetchAuthJson<
+      | {
+          requiresMfa: true
+          mfaChallengeToken: string
+          email: string
+          fullName: string
+          mfaMethods?: MfaMethodsSummary
+        }
+      | {
+          requiresMfa?: false
+          requiresPasswordChange: true
+          passwordChangeToken: string
+          email: string
+          fullName: string
+          reason: 'password_expired'
+          maxAgeDays: number
+        }
+      | {
+          requiresMfa?: false
+          requiresPasswordChange?: false
+          token: string
+          expiresInSeconds?: number
+          requiresOnboarding?: boolean
+          user: AuthUser
+          organizations: AuthOrganization[]
+        }
+    >(
+      '/auth/login',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          email: payload.email.trim(),
+          password: payload.password,
+        }),
+      },
+      'Correo o contraseña incorrectos.',
+      { silentLoader: true }
+    )
 
-  if (data.requiresMfa) {
-    return {
-      requiresMfa: true,
-      mfaChallengeToken: data.mfaChallengeToken,
-      email: data.email,
-      fullName: data.fullName,
-      mfaMethods: data.mfaMethods || { totp: true, fido2: false },
+    if ('requiresMfa' in data && data.requiresMfa) {
+      return {
+        requiresMfa: true,
+        mfaChallengeToken: data.mfaChallengeToken,
+        email: data.email,
+        fullName: data.fullName,
+        mfaMethods: data.mfaMethods || { totp: true, fido2: false },
+      }
     }
-  }
 
-  const session = await hydrateAuthSession(data)
-  return {
-    requiresMfa: false,
-    session,
+    if ('requiresPasswordChange' in data && data.requiresPasswordChange) {
+      return {
+        requiresMfa: false,
+        requiresPasswordChange: true,
+        passwordChangeToken: data.passwordChangeToken,
+        email: data.email,
+        fullName: data.fullName,
+        reason: data.reason,
+        maxAgeDays: data.maxAgeDays,
+      }
+    }
+
+    const session = await hydrateAuthSession(data)
+    keepOpenForRedirect = true
+    return {
+      requiresMfa: false,
+      requiresPasswordChange: false,
+      session,
+    }
+  } finally {
+    finishLoader(keepOpenForRedirect ? { releaseDelayMs: 280 } : undefined)
   }
 }
 
 export async function verifyLoginMfa(payload: {
   mfaChallengeToken: string
   code: string
-}): Promise<AuthSession> {
-  const data = await fetchAuthJson<{
-    token: string
-    expiresInSeconds?: number
-    requiresOnboarding?: boolean
-    user: AuthUser
-    organizations: AuthOrganization[]
-  }>(
-    '/auth/login/mfa',
-    {
-      method: 'POST',
-      body: JSON.stringify({
-        mfaChallengeToken: payload.mfaChallengeToken,
-        code: payload.code.trim(),
-      }),
-    },
-    'Código 2FA inválido o expirado.'
-  )
-  return hydrateAuthSession(data)
+}): Promise<MfaStepResult> {
+  const finishLoader = beginBackendRequest(describeBackendRequest('/auth/login/mfa', 'POST'))
+  let keepOpenForRedirect = false
+  try {
+    const data = await fetchAuthJson<
+      | PasswordChangeRequiredChallenge
+      | {
+          requiresPasswordChange?: false
+          token: string
+          expiresInSeconds?: number
+          requiresOnboarding?: boolean
+          user: AuthUser
+          organizations: AuthOrganization[]
+        }
+    >(
+      '/auth/login/mfa',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          mfaChallengeToken: payload.mfaChallengeToken,
+          code: payload.code.trim(),
+        }),
+      },
+      'Código 2FA inválido o expirado.',
+      { silentLoader: true }
+    )
+    if ('requiresPasswordChange' in data && data.requiresPasswordChange) {
+      return data
+    }
+    const session = await hydrateAuthSession(data)
+    keepOpenForRedirect = true
+    return {
+      requiresPasswordChange: false,
+      session,
+    }
+  } finally {
+    finishLoader(keepOpenForRedirect ? { releaseDelayMs: 280 } : undefined)
+  }
 }
 
 export async function authenticateWithFido2Login(
   mfaChallengeToken: string
-): Promise<AuthSession> {
+): Promise<MfaStepResult> {
   if (!isFido2SupportedInBrowser()) {
     throw new Error(
       'Este navegador no soporta FIDO2 / WebAuthn en el contexto actual.'
@@ -597,24 +682,80 @@ export async function authenticateWithFido2Login(
     throw new Error(formatWebAuthnError(err))
   }
 
-  const data = await fetchAuthJson<{
-    token: string
-    expiresInSeconds?: number
-    requiresOnboarding?: boolean
-    user: AuthUser
-    organizations: AuthOrganization[]
-  }>(
-    '/auth/login/fido2/verify',
-    {
-      method: 'POST',
-      body: JSON.stringify({
-        mfaChallengeToken,
-        credential: assertion,
-      }),
-    },
-    'La verificación criptográfica FIDO2 falló.'
+  const finishLoader = beginBackendRequest(
+    describeBackendRequest('/auth/login/fido2/verify', 'POST')
   )
-  return hydrateAuthSession(data)
+  let keepOpenForRedirect = false
+  try {
+    const data = await fetchAuthJson<
+      | PasswordChangeRequiredChallenge
+      | {
+          requiresPasswordChange?: false
+          token: string
+          expiresInSeconds?: number
+          requiresOnboarding?: boolean
+          user: AuthUser
+          organizations: AuthOrganization[]
+        }
+    >(
+      '/auth/login/fido2/verify',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          mfaChallengeToken,
+          credential: assertion,
+        }),
+      },
+      'La verificación criptográfica FIDO2 falló.',
+      { silentLoader: true }
+    )
+    if ('requiresPasswordChange' in data && data.requiresPasswordChange) {
+      return data
+    }
+    const session = await hydrateAuthSession(data)
+    keepOpenForRedirect = true
+    return {
+      requiresPasswordChange: false,
+      session,
+    }
+  } finally {
+    finishLoader(keepOpenForRedirect ? { releaseDelayMs: 280 } : undefined)
+  }
+}
+
+export async function changeExpiredPassword(payload: {
+  passwordChangeToken: string
+  newPassword: string
+}): Promise<AuthSession> {
+  const finishLoader = beginBackendRequest(
+    describeBackendRequest('/auth/password-expired/change', 'POST')
+  )
+  let keepOpenForRedirect = false
+  try {
+    const data = await fetchAuthJson<{
+      token: string
+      expiresInSeconds?: number
+      requiresOnboarding?: boolean
+      user: AuthUser
+      organizations: AuthOrganization[]
+    }>(
+      '/auth/password-expired/change',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          passwordChangeToken: payload.passwordChangeToken,
+          newPassword: payload.newPassword,
+        }),
+      },
+      'No fue posible actualizar la contraseña expirada.',
+      { silentLoader: true }
+    )
+    const session = await hydrateAuthSession(data)
+    keepOpenForRedirect = true
+    return session
+  } finally {
+    finishLoader(keepOpenForRedirect ? { releaseDelayMs: 280 } : undefined)
+  }
 }
 
 export async function requestPasswordReset(
@@ -671,26 +812,37 @@ export async function resetPasswordWithMfa(payload: {
 export async function bootstrapInitialAdmin(
   payload: BootstrapAdminPayload
 ): Promise<AuthSession> {
-  const data = await fetchAuthJson<{
-    token: string
-    expiresInSeconds?: number
-    requiresOnboarding?: boolean
-    user: AuthUser
-    organizations: AuthOrganization[]
-  }>(
-    '/auth/bootstrap-admin',
-    {
-      method: 'POST',
-      body: JSON.stringify({
-        email: payload.email.trim(),
-        fullName: payload.fullName.trim(),
-        password: payload.password,
-        ...(payload.passcode ? { passcode: payload.passcode } : {}),
-      }),
-    },
-    'No fue posible configurar el administrador inicial.'
+  const finishLoader = beginBackendRequest(
+    describeBackendRequest('/auth/bootstrap-admin', 'POST')
   )
-  return hydrateAuthSession(data)
+  let keepOpenForRedirect = false
+  try {
+    const data = await fetchAuthJson<{
+      token: string
+      expiresInSeconds?: number
+      requiresOnboarding?: boolean
+      user: AuthUser
+      organizations: AuthOrganization[]
+    }>(
+      '/auth/bootstrap-admin',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          email: payload.email.trim(),
+          fullName: payload.fullName.trim(),
+          password: payload.password,
+          ...(payload.passcode ? { passcode: payload.passcode } : {}),
+        }),
+      },
+      'No fue posible configurar el administrador inicial.',
+      { silentLoader: true }
+    )
+    const session = await hydrateAuthSession(data)
+    keepOpenForRedirect = true
+    return session
+  } finally {
+    finishLoader(keepOpenForRedirect ? { releaseDelayMs: 280 } : undefined)
+  }
 }
 
 export async function startAccountInstallation(
@@ -1007,5 +1159,34 @@ export async function logoutFromServer(): Promise<void> {
   } finally {
     clearInMemoryAuthSession()
     finishLoader()
+  }
+}
+
+export async function signAccountRefreshFido2Challenge(
+  sessionOverride?: AuthSession | null
+): Promise<Record<string, unknown>> {
+  if (!isFido2SupportedInBrowser()) {
+    throw new Error(
+      'Este navegador o contexto no soporta FIDO2 / Passkeys. Usa tu código TOTP de 6 dígitos.'
+    )
+  }
+
+  const { options } = await fetchAuthJson<{
+    options: PublicKeyCredentialRequestOptionsJSON
+  }>(
+    '/configuracion/account-refresh/fido2-options',
+    {
+      method: 'POST',
+      body: JSON.stringify({}),
+    },
+    'No fue posible generar el desafío criptográfico FIDO2.',
+    { requireAuth: true, sessionOverride }
+  )
+
+  try {
+    const assertion = await startAuthentication({ optionsJSON: options })
+    return assertion as unknown as Record<string, unknown>
+  } catch (err) {
+    throw new Error(formatWebAuthnError(err))
   }
 }

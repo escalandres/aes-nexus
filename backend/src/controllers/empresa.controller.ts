@@ -19,23 +19,35 @@ const createEmpresaSchema = externalReferenceInputSchema.extend({
   currency: isoCurrencyCodeSchema.optional(),
   status: z.enum(['Activa', 'Inactiva']).optional(),
   isHeadquarters: z.boolean().optional(),
+  parentSubsidiaryId: z.string().uuid().nullable().optional(),
   linkedDepartmentIds: z.array(z.string().uuid()).optional(),
   linkedLocationIds: z.array(z.string().uuid()).optional(),
   // Acepta también snake_case para integraciones externas directas
+  parent_subsidiary_id: z.string().uuid().nullable().optional(),
   external_id: z.string().trim().min(1).max(120).nullable().optional(),
   external_source: externalSourceSlugSchema.nullable().optional(),
 })
 
 const updateEmpresaSchema = createEmpresaSchema.partial()
 
-function normalizeExternalPayload<T extends { externalId?: string | null; external_id?: string | null; externalSource?: string | null; external_source?: string | null }>(
-  body: T
-) {
-  const { external_id, external_source, ...rest } = body
+function normalizeExternalPayload<
+  T extends {
+    externalId?: string | null
+    external_id?: string | null
+    externalSource?: string | null
+    external_source?: string | null
+    parentSubsidiaryId?: string | null
+    parent_subsidiary_id?: string | null
+  },
+>(body: T) {
+  const { external_id, external_source, parent_subsidiary_id, ...rest } = body
   const resolvedExternalId = body.externalId !== undefined ? body.externalId : external_id
   const resolvedExternalSource = body.externalSource !== undefined ? body.externalSource : external_source
+  const resolvedParentSubsidiaryId =
+    body.parentSubsidiaryId !== undefined ? body.parentSubsidiaryId : parent_subsidiary_id
   return {
     ...rest,
+    ...(resolvedParentSubsidiaryId !== undefined ? { parentSubsidiaryId: resolvedParentSubsidiaryId } : {}),
     ...(resolvedExternalId !== undefined ? { externalId: resolvedExternalId } : {}),
     ...(resolvedExternalSource !== undefined ? { externalSource: resolvedExternalSource } : {}),
   }

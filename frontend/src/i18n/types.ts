@@ -3,6 +3,7 @@ export type SupportedLocale = 'es-MX' | 'es-ES' | 'en-US' | 'pt-BR'
 export type DateDisplayFormat = 'DD/MM/YYYY' | 'MM/DD/YYYY' | 'YYYY-MM-DD'
 export type NumberSeparatorFormat = 'comma_dot' | 'dot_comma'
 export type WeekStartDay = 'monday' | 'sunday'
+export type FolioPrefixScheme = 'es' | 'en'
 
 export interface RegionalSettings {
   language: SupportedLocale
@@ -10,6 +11,7 @@ export interface RegionalSettings {
   dateFormat: DateDisplayFormat
   numberFormat: NumberSeparatorFormat
   firstDayOfWeek: WeekStartDay
+  folioPrefixScheme: FolioPrefixScheme
 }
 
 export const DEFAULT_REGIONAL_SETTINGS: RegionalSettings = {
@@ -18,6 +20,7 @@ export const DEFAULT_REGIONAL_SETTINGS: RegionalSettings = {
   dateFormat: 'DD/MM/YYYY',
   numberFormat: 'comma_dot',
   firstDayOfWeek: 'monday',
+  folioPrefixScheme: 'es',
 }
 
 export function normalizeLocale(value?: string): SupportedLocale {
@@ -25,4 +28,11 @@ export function normalizeLocale(value?: string): SupportedLocale {
     return value
   }
   return 'es-MX'
+}
+
+export function normalizeFolioPrefixScheme(value?: unknown): FolioPrefixScheme {
+  if (typeof value === 'string' && value.trim().toLowerCase() === 'en') {
+    return 'en'
+  }
+  return 'es'
 }

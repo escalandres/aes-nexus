@@ -64,6 +64,7 @@ import {
 import type { DepartmentRecord, PhysicalLocationRecord } from './AdministrationSection'
 import { useToast } from './Toast'
 import { useI18n } from '../i18n/I18nContext'
+import { formatLocalFolio } from '../utils/folioSchemes'
 
 export type ExpensesSectionTab =
   | 'Resumen y control'
@@ -340,7 +341,7 @@ export function FinanceCompanyExpenses({
   onExportAudit,
 }: FinanceCompanyExpensesProps) {
   const toast = useToast()
-  const { countryProfile, reportingCurrency } = useI18n()
+  const { countryProfile, reportingCurrency, regional } = useI18n()
   const standardVatPct = countryProfile.vat.standardRatePct
   const standardVatRate = standardVatPct / 100
 
@@ -1121,7 +1122,7 @@ export function FinanceCompanyExpenses({
     const chosenDept = departments.find((d) => d.name === departmentName)
     const chosenAccount = chartAccounts.find((a) => a.code === accountCode)
     const nextSeq = expenses.length + 1
-    const folio = `GST-2026-${String(nextSeq).padStart(3, '0')}`
+    const folio = formatLocalFolio('GST', nextSeq, { scheme: regional.folioPrefixScheme })
     const formattedDate = formatIsoToErpDate(expenseDateIso)
     const derivedCompanyCategory = mapExpenseNatureToCompanyCategory(expenseNature)
 
@@ -1159,7 +1160,9 @@ export function FinanceCompanyExpenses({
       onUpdateBankAccountBalance(selectedBank.id, -previewTotal)
       const newTxn: PaymentTransaction = {
         id: `txn_${Date.now()}`,
-        folio: `PAG-2026-${String(Math.floor(100 + Math.random() * 900))}`,
+        folio: formatLocalFolio('PAG', Math.floor(100 + Math.random() * 900), {
+          scheme: regional.folioPrefixScheme,
+        }),
         date: formattedDate,
         type: 'Gasto operativo',
         entityName: beneficiary.trim(),

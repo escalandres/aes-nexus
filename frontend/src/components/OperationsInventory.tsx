@@ -20,6 +20,7 @@ import {
   XCircle,
   Clock,
   PackageCheck,
+  Upload,
 } from 'lucide-react'
 import type {
   Warehouse,
@@ -34,6 +35,8 @@ import { PRODUCT_CATALOG_CATEGORIES, type ProductServiceItem } from '../data/pro
 import { Skeleton } from 'boneyard-js/react'
 import { inventoryTableBones } from '../bones/registry'
 import { useToast } from './Toast'
+import { useI18n } from '../i18n/I18nContext'
+import { formatLocalFolio } from '../utils/folioSchemes'
 import {
   resolveEffectiveStockThreshold,
   type CategoryStockThresholdRule,
@@ -58,6 +61,7 @@ interface OperationsInventoryProps {
   onDeleteInventoryItem?: (itemId: string) => void
   onDeleteTransfer?: (transferId: string) => void
   onStartTransfer?: (item?: InventoryItemLocation) => void
+  onImportCsv?: () => void
 }
 
 const money = (val: number) =>
@@ -90,8 +94,10 @@ export function OperationsInventory({
   onDeleteInventoryItem,
   onDeleteTransfer,
   onStartTransfer,
+  onImportCsv,
 }: OperationsInventoryProps) {
   const toast = useToast()
+  const { regional } = useI18n()
   const [selectedWarehouseId, setSelectedWarehouseId] = useState<string>('all')
   const [activeTab, setActiveTab] = useState<'stock' | 'transfers' | 'movements'>('stock')
   const [searchQuery, setSearchQuery] = useState('')
@@ -709,7 +715,9 @@ export function OperationsInventory({
 
     const todayStr = formatSpanishDate()
     const nextTransferNum = transfers.length + 1
-    const transferFolio = `TRF-2026-${String(nextTransferNum).padStart(3, '0')}`
+    const transferFolio = formatLocalFolio('TRF', nextTransferNum, {
+      scheme: regional.folioPrefixScheme,
+    })
     const totalUnits = itemsToTransfer.reduce((s, it) => s + it.quantity, 0)
     const totalValue = itemsToTransfer.reduce((s, it) => s + it.quantity * it.unitCost, 0)
 
@@ -748,7 +756,9 @@ export function OperationsInventory({
 
     // Add Kardex movement(s)
     itemsToTransfer.forEach((line, index) => {
-      const nextMovFolio = `MOV-2026-${String(movements.length + 1 + index).padStart(3, '0')}`
+      const nextMovFolio = formatLocalFolio('MOV', movements.length + 1 + index, {
+        scheme: regional.folioPrefixScheme,
+      })
       onAddMovement({
         id: `mov_${Date.now()}_${index}`,
         folio: nextMovFolio,
@@ -833,7 +843,9 @@ export function OperationsInventory({
     transfer.items.forEach((line, idx) => {
       onAddMovement({
         id: `mov_${Date.now()}_rec_${idx}`,
-        folio: `MOV-2026-${String(movements.length + 1 + idx).padStart(3, '0')}`,
+        folio: formatLocalFolio('MOV', movements.length + 1 + idx, {
+          scheme: regional.folioPrefixScheme,
+        }),
         date: todayStr,
         type: 'Entrada',
         sku: line.sku,
@@ -899,7 +911,9 @@ export function OperationsInventory({
     transfer.items.forEach((line, idx) => {
       onAddMovement({
         id: `mov_${Date.now()}_can_${idx}`,
-        folio: `MOV-2026-${String(movements.length + 1 + idx).padStart(3, '0')}`,
+        folio: formatLocalFolio('MOV', movements.length + 1 + idx, {
+          scheme: regional.folioPrefixScheme,
+        }),
         date: todayStr,
         type: 'Ajuste',
         sku: line.sku,
@@ -1133,7 +1147,9 @@ export function OperationsInventory({
     )
     onUpdateInventory(updatedList)
 
-    const nextMovFolio = `MOV-2026-${String(movements.length + 1).padStart(3, '0')}`
+    const nextMovFolio = formatLocalFolio('MOV', movements.length + 1, {
+      scheme: regional.folioPrefixScheme,
+    })
     const dateStr = formatSpanishDate()
 
     const newMov: StockMovement = {
@@ -1273,7 +1289,9 @@ export function OperationsInventory({
     if (qty > 0) {
       onAddMovement({
         id: `mov_inv_add_${Date.now()}`,
-        folio: `MOV-2026-${String(movements.length + 1).padStart(3, '0')}`,
+        folio: formatLocalFolio('MOV', movements.length + 1, {
+          scheme: regional.folioPrefixScheme,
+        }),
         date: formatSpanishDate(),
         type: 'Entrada',
         sku: resolvedSku,
@@ -1395,6 +1413,16 @@ export function OperationsInventory({
         </div>
 
         <div className="ops-actions-group">
+          {onImportCsv && (
+            <button
+              type="button"
+              className="button button-secondary"
+              onClick={onImportCsv}
+              title="Importar existencias de inventario desde archivo CSV UTF-8"
+            >
+              <Upload size={14} /> Importar CSV
+            </button>
+          )}
           <button
             type="button"
             className="button button-secondary ops-export-main-btn"

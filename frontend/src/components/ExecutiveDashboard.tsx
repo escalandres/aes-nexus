@@ -188,11 +188,11 @@ interface ExecutiveDashboardProps {
   isFullAdmin?: boolean
   capabilities?: Set<RoleCapabilityId>
   isAccountActive?: boolean
-  onNavigateSales: (section: 'Catálogo' | 'Cotizaciones' | 'Pedidos' | 'Resumen') => void
+  onNavigateSales: (section: 'Cotizaciones' | 'Pedidos' | 'Resumen') => void
   onNavigatePurchases?: (
     section: 'Resumen' | 'Requisiciones' | 'Órdenes de compra' | 'Recepciones' | 'Facturas'
   ) => void
-  onNavigateOperations: (section: 'Inventario' | 'Compras' | 'Entregas' | 'Resumen') => void
+  onNavigateOperations: (section: 'Inventario' | 'Catálogo' | 'Compras' | 'Entregas' | 'Resumen') => void
   onNavigateFinance: (
     section: 'Cobros' | 'Pagos' | 'Cuentas contables' | 'Resumen'
   ) => void

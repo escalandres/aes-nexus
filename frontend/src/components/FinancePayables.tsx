@@ -21,6 +21,8 @@ import type {
 import type { EbpAggregationMode } from '../data/ebp'
 import { useToast } from './Toast'
 import { useI18n } from '../i18n/I18nContext'
+import { fromIsoToShortDate } from '../services/erpApiService'
+import { formatLocalFolio } from '../utils/folioSchemes'
 
 interface SupplierOption {
   company: string
@@ -57,7 +59,7 @@ export function FinancePayables({
   onOpenEbpBatchFromBills,
 }: FinancePayablesProps) {
   const toast = useToast()
-  const { countryProfile, reportingCurrency } = useI18n()
+  const { countryProfile, reportingCurrency, regional } = useI18n()
   const standardVatPct = countryProfile.vat.standardRatePct
   const standardVatRate = standardVatPct / 100
   const [searchQuery, setSearchQuery] = useState('')
@@ -186,7 +188,9 @@ export function FinancePayables({
 
     const newTxn: PaymentTransaction = {
       id: `txn_${Date.now()}`,
-      folio: `PAG-2026-${String(Math.floor(100 + Math.random() * 900))}`,
+      folio: formatLocalFolio('PAG', Math.floor(100 + Math.random() * 900), {
+        scheme: regional.folioPrefixScheme,
+      }),
       date: formatDate(today),
       type: 'Pago a proveedor',
       entityName: selectedBill.supplierCompany,
@@ -216,7 +220,7 @@ export function FinancePayables({
 
     const sup = suppliersList.find((s) => s.company === newSupplierCompany)
     const nextNum = payables.length + 1
-    const folio = `CXP-2026-${String(nextNum).padStart(3, '0')}`
+    const folio = formatLocalFolio('CXP', nextNum, { scheme: regional.folioPrefixScheme })
     const today = new Date()
 
     const formatDate = (d: Date) =>
@@ -225,7 +229,7 @@ export function FinancePayables({
     const issueDateStr = formatDate(today)
     const due = new Date()
     due.setDate(today.getDate() + 15)
-    const dueDateStr = newDueDate.trim() || formatDate(due)
+    const dueDateStr = newDueDate.trim() ? fromIsoToShortDate(newDueDate) : formatDate(due)
 
     const sub = Number(newSubtotal) || 0
     const tax = sub * standardVatRate
@@ -234,7 +238,8 @@ export function FinancePayables({
     const newBill: BillPayable = {
       id: `cxp_${Date.now()}`,
       folio,
-      purchaseOrderFolio: newPoFolio.trim() || `OC-2026-${String(nextNum).padStart(3, '0')}`,
+      purchaseOrderFolio:
+        newPoFolio.trim() || formatLocalFolio('OC', nextNum, { scheme: regional.folioPrefixScheme }),
       supplierCompany: newSupplierCompany,
       supplierContact: sup?.email || 'contacto@proveedor.com',
       issueDate: issueDateStr,
@@ -718,7 +723,7 @@ export function FinancePayables({
                 <label className="form-field">
                   <span>Fecha de pago programada</span>
                   <input
-                    placeholder="Ej. 24 nov 2026"
+                    type="date"
                     value={newDueDate}
                     onChange={(e) => setNewDueDate(e.target.value)}
                   />

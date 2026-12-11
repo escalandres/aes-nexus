@@ -165,6 +165,7 @@ function applyCommonApiMiddlewares(router: express.Router) {
   router.use(apiRateLimiter)
   const uploadJsonParser = express.json({ limit: '15mb' })
   const installCompanyJsonParser = express.json({ limit: '4mb' })
+  const csvImportJsonParser = express.json({ limit: '6mb' })
   const standardJsonParser = express.json({ limit: '2mb' })
   router.use((req, res, next) => {
     if (req.path === '/storage/upload' || req.path === '/v1/storage/upload') {
@@ -176,6 +177,15 @@ function applyCommonApiMiddlewares(router: express.Router) {
       req.path === '/v1/auth/install/complete-company'
     ) {
       installCompanyJsonParser(req, res, next)
+      return
+    }
+    if (
+      req.path === '/configuracion/imports/preview' ||
+      req.path === '/v1/configuracion/imports/preview' ||
+      req.path === '/configuracion/imports/execute' ||
+      req.path === '/v1/configuracion/imports/execute'
+    ) {
+      csvImportJsonParser(req, res, next)
       return
     }
     standardJsonParser(req, res, next)

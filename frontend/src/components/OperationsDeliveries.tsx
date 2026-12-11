@@ -15,6 +15,9 @@ import {
 } from 'lucide-react'
 import type { ShipmentDelivery, DeliveryStatus } from '../data/operations'
 import { useToast } from './Toast'
+import { useI18n } from '../i18n/I18nContext'
+import { fromIsoToShortDate } from '../services/erpApiService'
+import { formatLocalFolio } from '../utils/folioSchemes'
 
 interface OperationsDeliveriesProps {
   shipments: ShipmentDelivery[]
@@ -39,6 +42,7 @@ export function OperationsDeliveries({
   salesOrderFolios = ['PED-2026-001', 'PED-2026-002', 'PED-2026-003'],
 }: OperationsDeliveriesProps) {
   const toast = useToast()
+  const { regional } = useI18n()
   const [searchQuery, setSearchQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState<string>('Todas')
 
@@ -51,7 +55,9 @@ export function OperationsDeliveries({
   const [returnReason, setReturnReason] = useState('')
 
   // New Shipment Form State
-  const [newOrderFolio, setNewOrderFolio] = useState(salesOrderFolios[0] || 'PED-2026-001')
+  const [newOrderFolio, setNewOrderFolio] = useState(
+    salesOrderFolios[0] || formatLocalFolio('PED', 1, { scheme: regional.folioPrefixScheme })
+  )
   const [newClientCompany, setNewClientCompany] = useState('')
   const [newClientName, setNewClientName] = useState('')
   const [newCarrier, setNewCarrier] = useState(CARRIERS[0])
@@ -105,7 +111,7 @@ export function OperationsDeliveries({
     }
 
     const nextNum = shipments.length + 1
-    const folio = `DESP-2026-${String(nextNum).padStart(3, '0')}`
+    const folio = formatLocalFolio('DESP', nextNum, { scheme: regional.folioPrefixScheme })
     const today = new Date()
     const formatDate = (d: Date) =>
       `${String(d.getDate()).padStart(2, '0')} ${['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'][d.getMonth()]} ${d.getFullYear()}`
@@ -113,6 +119,8 @@ export function OperationsDeliveries({
     const autoTracking =
       newTracking.trim() ||
       `${newCarrier.substring(0, 3).toUpperCase()}-${Math.floor(100000 + Math.random() * 900000)}`
+
+    const fallbackDelivery = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 3)
 
     const newShipment: ShipmentDelivery = {
       id: `shp_${Date.now()}`,
@@ -123,7 +131,9 @@ export function OperationsDeliveries({
       carrier: newCarrier,
       trackingNumber: autoTracking,
       shippingDate: formatDate(today),
-      estimatedDelivery: newEstDelivery.trim() || '14 nov 2026',
+      estimatedDelivery: newEstDelivery.trim()
+        ? fromIsoToShortDate(newEstDelivery)
+        : formatDate(fallbackDelivery),
       address: newAddress.trim() || 'Dirección acordada en pedido de venta',
       status: 'Preparando',
       packages: newPackages,
@@ -140,6 +150,7 @@ export function OperationsDeliveries({
     setNewClientCompany('')
     setNewClientName('')
     setNewTracking('')
+    setNewEstDelivery('')
     setNewAddress('')
     setNewPackages(1)
     setNewNotes('')
@@ -540,7 +551,7 @@ export function OperationsDeliveries({
                 <label className="form-field">
                   <span>Fecha estimada de entrega</span>
                   <input
-                    placeholder="Ej. 14 nov 2026"
+                    type="date"
                     value={newEstDelivery}
                     onChange={(e) => setNewEstDelivery(e.target.value)}
                   />

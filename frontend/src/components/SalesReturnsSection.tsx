@@ -42,6 +42,8 @@ import {
   type ReturnReason,
 } from '../data/returns'
 import { useToast } from './Toast'
+import { useI18n } from '../i18n/I18nContext'
+import { formatLocalFolio } from '../utils/folioSchemes'
 
 interface CatalogProductOption {
   id: string
@@ -142,6 +144,7 @@ export function SalesReturnsSection({
   onConfigureWorkflow,
 }: SalesReturnsSectionProps) {
   const toast = useToast()
+  const { regional } = useI18n()
   const [searchQuery, setSearchQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState<'Todas' | CustomerReturnStatus>('Todas')
   const [warehouseFilter, setWarehouseFilter] = useState<string>('all')
@@ -312,7 +315,7 @@ export function SalesReturnsSection({
     const total = items.reduce((s, it) => s + it.total, 0)
 
     const folioNum = returns.length + 1
-    const folio = `DEV-CLI-2026-${String(folioNum).padStart(3, '0')}`
+    const folio = formatLocalFolio('DEV-CLI', folioNum, { scheme: regional.folioPrefixScheme })
 
     const createdAtIso = new Date().toISOString()
     const created: CustomerReturn = {

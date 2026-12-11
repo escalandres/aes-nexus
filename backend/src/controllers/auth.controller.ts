@@ -116,6 +116,11 @@ const passwordResetMfaSchema = z.object({
   newPassword: z.string().min(8).max(128),
 })
 
+const passwordExpiredChangeSchema = z.object({
+  passwordChangeToken: z.string().trim().min(10).max(2048),
+  newPassword: z.string().min(8).max(128),
+})
+
 const regenerateRecoveryCodesSchema = z
   .object({
     currentPassword: z.string().min(1).max(128).optional(),
@@ -222,7 +227,7 @@ export class AuthController {
   login = async (req: Request, res: Response): Promise<void> => {
     const body = loginSchema.parse(req.body)
     const result = await this.authService.login(body)
-    if (result.requiresMfa) {
+    if (result.requiresMfa || result.requiresPasswordChange) {
       res.json(result)
       return
     }
@@ -233,7 +238,12 @@ export class AuthController {
 
   loginMfa = async (req: Request, res: Response): Promise<void> => {
     const body = loginMfaSchema.parse(req.body)
-    const { refreshToken, ...publicPayload } = await this.authService.verifyLoginMfa(body)
+    const result = await this.authService.verifyLoginMfa(body)
+    if (result.requiresPasswordChange) {
+      res.json(result)
+      return
+    }
+    const { refreshToken, ...publicPayload } = result
     setRefreshTokenCookie(req, res, refreshToken)
     res.json(publicPayload)
   }
@@ -246,10 +256,15 @@ export class AuthController {
 
   loginFido2Verify = async (req: Request, res: Response): Promise<void> => {
     const body = loginFido2VerifySchema.parse(req.body)
-    const { refreshToken, ...publicPayload } = await this.authService.verifyLoginFido2({
+    const result = await this.authService.verifyLoginFido2({
       mfaChallengeToken: body.mfaChallengeToken,
       credential: body.credential as unknown as AuthenticationResponseJSON,
     })
+    if (result.requiresPasswordChange) {
+      res.json(result)
+      return
+    }
+    const { refreshToken, ...publicPayload } = result
     setRefreshTokenCookie(req, res, refreshToken)
     res.json(publicPayload)
   }
@@ -267,6 +282,13 @@ export class AuthController {
   resetPasswordWithMfa = async (req: Request, res: Response): Promise<void> => {
     const body = passwordResetMfaSchema.parse(req.body)
     res.json(await this.authService.resetPasswordWithMfa(body))
+  }
+
+  changeExpiredPassword = async (req: Request, res: Response): Promise<void> => {
+    const body = passwordExpiredChangeSchema.parse(req.body)
+    const { refreshToken, ...publicPayload } = await this.authService.changeExpiredPassword(body)
+    setRefreshTokenCookie(req, res, refreshToken)
+    res.json(publicPayload)
   }
 
   refresh = async (req: Request, res: Response): Promise<void> => {

@@ -61,6 +61,7 @@ import type {
 } from '../components/AdministrationSection'
 import {
   deriveCapabilitiesFromSectionPermissions,
+  ensureStandardRolesPresent,
   getSectionApiEndpoint,
   levelAllowsHttpMethod,
   type CommercialCategory,
@@ -71,6 +72,7 @@ import {
   type ExternalIntegrationLog,
   type ExternalIntegrationRecord,
   type ExternalSystemType,
+  type RoleBuiltInKey,
   type RoleDefinition,
   type RoleSectionPermissions,
   type WorkspaceUserRecord,
@@ -146,18 +148,29 @@ export function uuidArray(values?: Array<string | null | undefined>): string[] |
   return valid
 }
 
+function formatLocalIsoDate(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
 export function toIsoDate(raw?: string | null, fallbackToday = true): string {
-  const todayIso = new Date().toISOString().slice(0, 10)
+  const now = new Date()
+  const todayIso = formatLocalIsoDate(now)
   if (!raw || !raw.trim()) return fallbackToday ? todayIso : ''
   const v = raw.trim()
   if (/^\d{4}-\d{2}-\d{2}/.test(v)) return v.slice(0, 10)
 
+  const dmyMatch = v.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/)
+  if (dmyMatch) {
+    const day = dmyMatch[1].padStart(2, '0')
+    const month = dmyMatch[2].padStart(2, '0')
+    return `${dmyMatch[3]}-${month}-${day}`
+  }
+
   const lower = v.toLowerCase()
   if (lower === 'hoy' || lower === 'ahora') return todayIso
   if (lower === 'ayer') {
-    const d = new Date()
-    d.setDate(d.getDate() - 1)
-    return d.toISOString().slice(0, 10)
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1)
+    return formatLocalIsoDate(d)
   }
 
   // Matches "05 nov 2026" or "12 nov"
@@ -165,7 +178,7 @@ export function toIsoDate(raw?: string | null, fallbackToday = true): string {
   if (esMatch) {
     const day = esMatch[1].padStart(2, '0')
     const monthIdx = SHORT_MONTHS_ES.indexOf(esMatch[2])
-    const year = esMatch[3] || String(new Date().getFullYear())
+    const year = esMatch[3] || String(now.getFullYear())
     if (monthIdx >= 0) {
       return `${year}-${String(monthIdx + 1).padStart(2, '0')}-${day}`
     }
@@ -173,7 +186,7 @@ export function toIsoDate(raw?: string | null, fallbackToday = true): string {
 
   const parsed = new Date(v)
   if (!Number.isNaN(parsed.getTime())) {
-    return parsed.toISOString().slice(0, 10)
+    return formatLocalIsoDate(parsed)
   }
   return fallbackToday ? todayIso : ''
 }
@@ -444,7 +457,7 @@ export async function hydrateErpWorkspaceFromApi(
     subNameById.set(s.id, s.name)
   })
   if (rawSubs && rawSubs.length > 0) {
-    out.subsidiaries = rawSubs.map((s) => {
+    const mappedSubs: SubsidiaryRecord[] = rawSubs.map((s) => {
       const id = String(s.id)
       const code = String(s.code || '')
       const name = String(s.tradeName || s.legalName || '')
@@ -461,9 +474,27 @@ export async function hydrateErpWorkspaceFromApi(
         legalRep: prev?.legalRep,
         fiscalAddress: prev?.fiscalAddress,
         isHolding: Boolean(s.isHeadquarters),
+        parentSubsidiaryId:
+          typeof s.parentSubsidiaryId === 'string' && s.parentSubsidiaryId
+            ? s.parentSubsidiaryId
+            : null,
         active: s.status !== 'Inactiva',
       }
     })
+    const matrizSub =
+      mappedSubs.find((s) => s.code.trim().toUpperCase() === 'MATRIZ') ||
+      mappedSubs.find((s) => s.isHolding) ||
+      mappedSubs[0]
+    out.subsidiaries = mappedSubs
+      .map((s) => {
+        const isHq = Boolean(matrizSub && s.id === matrizSub.id)
+        return {
+          ...s,
+          isHolding: isHq,
+          parentSubsidiaryId: isHq ? null : s.parentSubsidiaryId || matrizSub?.id || null,
+        }
+      })
+      .sort((a, b) => (a.isHolding === b.isHolding ? 0 : a.isHolding ? -1 : 1))
   }
 
   const rawDeps = val<Record<string, unknown>>(30)
@@ -1959,6 +1990,26 @@ export async function deleteQuoteApi(id?: string) {
   await apiRequest<void>(`/sales/quotes/${encodeURIComponent(id)}`, { method: 'DELETE' })
 }
 
+export async function createSalesOrderApi(ord: SalesOrder) {
+  if (!isApiAuthenticated()) return null
+  const res = await apiRequest<unknown>('/sales/orders', {
+    method: 'POST',
+    idempotencyKey: createIdempotencyKey('ped'),
+    body: JSON.stringify({
+      quoteId: uuidOrUndefined(ord.quoteId),
+      clientId: uuidOrUndefined(ord.clientId),
+      clientName: ord.clientCompany || ord.clientName || 'Cliente',
+      orderDate: toIsoDate(ord.date, true),
+      deliveryDate: toIsoDate(ord.deliveryDate, false) || undefined,
+      status: ord.status,
+      currency: ord.currency || 'MXN',
+      items: toBackendLineItems(ord.items),
+      notes: ord.notes || undefined,
+    }),
+  })
+  return unwrapEntity<Record<string, unknown>>(res)
+}
+
 export async function syncOrdersDiffApi(prev: SalesOrder[], next: SalesOrder[]) {
   if (!isApiAuthenticated()) return
   const prevMap = new Map(prev.map((o) => [o.id, o]))
@@ -2548,6 +2599,40 @@ export async function deleteShipmentApi(id: string) {
 // FINANZAS & EBP
 // ============================================================================
 
+export async function createReceivableApi(
+  r: InvoiceReceivable,
+  opts?: { invoiceId?: string }
+) {
+  if (!isApiAuthenticated()) return null
+  const res = await apiRequest<unknown>('/finanzas/receivables', {
+    method: 'POST',
+    idempotencyKey: createIdempotencyKey('cxc'),
+    body: JSON.stringify({
+      folio: r.folio,
+      invoiceId: uuidOrUndefined(opts?.invoiceId),
+      orderId: uuidOrUndefined(r.orderId),
+      orderFolio: r.orderFolio || undefined,
+      clientCompany: r.clientCompany,
+      clientName: r.clientName || r.clientCompany,
+      clientRfc: r.clientRfc || undefined,
+      issueDate: toIsoDate(r.issueDate, true),
+      dueDate: toIsoDate(r.dueDate, true),
+      subtotal: Math.max(0, Number(r.subtotal) || 0),
+      tax: Math.max(0, Number(r.tax) || 0),
+      total: Math.max(0, Number(r.total) || 0),
+      paidAmount: Math.max(0, Number(r.paidAmount) || 0),
+      status: r.status,
+      currency: r.currency || 'MXN',
+      paymentMethod: r.paymentMethod || 'Transferencia SPEI',
+      paymentTerms: r.paymentTerms || undefined,
+      cfdiUse: r.cfdiUse || undefined,
+      billingPercentage: r.billingPercentage,
+      notes: r.notes || undefined,
+    }),
+  })
+  return unwrapEntity<Record<string, unknown>>(res)
+}
+
 export async function syncReceivablesDiffApi(
   prev: InvoiceReceivable[],
   next: InvoiceReceivable[]
@@ -2562,7 +2647,7 @@ export async function syncReceivablesDiffApi(
         idempotencyKey: createIdempotencyKey('cxc'),
         body: JSON.stringify({
           folio: r.folio,
-          orderId: r.orderId || undefined,
+          orderId: uuidOrUndefined(r.orderId),
           orderFolio: r.orderFolio || undefined,
           clientCompany: r.clientCompany,
           clientName: r.clientName || r.clientCompany,
@@ -3018,6 +3103,7 @@ export async function createSubsidiaryApi(sub: SubsidiaryRecord): Promise<string
       currency: sub.currency || 'MXN',
       status: sub.active ? 'Activa' : 'Inactiva',
       isHeadquarters: Boolean(sub.isHolding),
+      parentSubsidiaryId: sub.isHolding ? null : uuidOrUndefined(sub.parentSubsidiaryId) ?? null,
     }),
   })
   return unwrapEntity<{ id: string }>(res)?.id
@@ -3045,6 +3131,7 @@ export async function syncSubsidiariesDiffApi(
           currency: sub.currency,
           status: sub.active ? 'Activa' : 'Inactiva',
           isHeadquarters: Boolean(sub.isHolding),
+          parentSubsidiaryId: sub.isHolding ? null : uuidOrUndefined(sub.parentSubsidiaryId) ?? null,
         }),
       })
     }
@@ -3184,7 +3271,7 @@ interface BackendRoleRow {
   name: string
   description: string
   sectionPermissions: RoleSectionPermissions
-  builtInKey?: 'admin' | 'ops' | 'sales' | 'fin' | null
+  builtInKey?: RoleBuiltInKey | null
   forApiIntegration?: boolean
 }
 
@@ -3235,10 +3322,23 @@ interface BackendCommercialRow {
   updatedAt: string
 }
 
+const VALID_BUILTIN_KEYS = new Set<RoleBuiltInKey>([
+  'admin',
+  'ops',
+  'sales',
+  'fin',
+  'purchasing',
+  'warehouse',
+  'hr',
+  'auditor',
+])
+
 function normalizeBuiltInKey(
-  raw?: 'admin' | 'ops' | 'sales' | 'fin' | null
+  raw?: RoleBuiltInKey | string | null
 ): RoleDefinition['builtInKey'] {
-  if (raw === 'admin' || raw === 'ops' || raw === 'sales' || raw === 'fin') return raw
+  if (raw && VALID_BUILTIN_KEYS.has(raw as RoleBuiltInKey)) {
+    return raw as RoleBuiltInKey
+  }
   return undefined
 }
 
@@ -3418,7 +3518,7 @@ export function mapBackendCommercialToRecord(row: BackendCommercialRow): Commerc
 export async function fetchRolesApi(): Promise<RoleDefinition[]> {
   if (!isApiAuthenticated()) return []
   const res = await apiRequest<{ data: BackendRoleRow[] }>('/configuracion/roles', { method: 'GET' })
-  return unwrapList<BackendRoleRow>(res).map(mapBackendRoleToDefinition)
+  return ensureStandardRolesPresent(unwrapList<BackendRoleRow>(res).map(mapBackendRoleToDefinition))
 }
 
 export async function saveRoleApi(
@@ -4067,4 +4167,116 @@ export async function updateOrganizationSettingsApi(
   })
 }
 
+export async function fetchRegionalSettingsApi(): Promise<{
+  organizationId: string
+  section: string
+  data: Record<string, unknown>
+  updatedAt: string
+}> {
+  return apiRequest('/configuracion/idioma-y-region', {
+    method: 'GET',
+  })
+}
 
+export async function updateRegionalSettingsApi(
+  patch: Record<string, unknown>
+): Promise<{ organizationId: string; section: string; data: Record<string, unknown>; updatedAt: string }> {
+  return apiRequest('/configuracion/idioma-y-region', {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  })
+}
+
+export async function fetchSecuritySettingsApi(): Promise<{
+  organizationId: string
+  section: string
+  data: Record<string, unknown>
+  updatedAt: string
+}> {
+  return apiRequest('/configuracion/seguridad', {
+    method: 'GET',
+  })
+}
+
+export async function updateSecuritySettingsApi(
+  patch: Record<string, unknown>
+): Promise<{ organizationId: string; section: string; data: Record<string, unknown>; updatedAt: string }> {
+  return apiRequest('/configuracion/seguridad', {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  })
+}
+
+export interface AccountRefreshRecordTypeCount {
+  id: string
+  label: string
+  count: number
+}
+
+export interface AccountRefreshSectionItem {
+  key: string
+  label: string
+  description: string
+  totalCount: number
+  recordTypes: AccountRefreshRecordTypeCount[]
+}
+
+export interface AccountRefreshProposalStep {
+  step: number
+  title: string
+  description: string
+}
+
+export interface AccountRefreshPreview {
+  isAccountGeneralAdmin: boolean
+  generalAdminHolder: {
+    fullName: string | null
+    emailHint: string | null
+  }
+  securityRequirements: {
+    requiresPasswordConsent: boolean
+    requiresSecondFactor: boolean
+    hasTotp: boolean
+    fido2KeysCount: number
+  }
+  proposalFlow: AccountRefreshProposalStep[]
+  wipedSections: AccountRefreshSectionItem[]
+  preservedMasterSections: AccountRefreshSectionItem[]
+  totalTransactionalRecords: number
+  totalMasterRecords: number
+}
+
+export interface AccountRefreshExecuteResult {
+  ok: boolean
+  executedBy: {
+    id: string
+    fullName: string
+    email: string
+  }
+  verifiedFactors: string[]
+  wipedAt: string
+  totalDeletedRecords: number
+  deletedByTable: Record<string, number>
+  resetMasterBalances: {
+    bankAccounts: number
+    chartAccounts: number
+  }
+}
+
+export async function getAccountRefreshPreviewApi(): Promise<AccountRefreshPreview> {
+  return apiRequest<AccountRefreshPreview>('/configuracion/account-refresh/preview', {
+    method: 'GET',
+  })
+}
+
+export async function executeAccountRefreshApi(payload: {
+  password: string
+  confirmPhrase: string
+  totpCode?: string
+  fido2Credential?: Record<string, unknown>
+}): Promise<AccountRefreshExecuteResult> {
+  return apiRequest<AccountRefreshExecuteResult>('/configuracion/account-refresh/execute', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}

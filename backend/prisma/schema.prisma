@@ -92,6 +92,7 @@ model Subsidiary {
   currency            String    @default("MXN") @db.VarChar(8)
   status              String    @default("Activa") @db.VarChar(20)
   isHeadquarters      Boolean   @default(false) @map("is_headquarters")
+  parentSubsidiaryId  String?   @map("parent_subsidiary_id") @db.Uuid
   linkedDepartmentIds String[]  @default([]) @map("linked_department_ids") @db.Uuid
   linkedLocationIds   String[]  @default([]) @map("linked_location_ids") @db.Uuid
   externalId          String?   @map("external_id") @db.VarChar(120)
@@ -102,6 +103,8 @@ model Subsidiary {
   deletedAt           DateTime? @map("deleted_at") @db.Timestamptz(6)
 
   organization        Organization                   @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  parentSubsidiary    Subsidiary?                    @relation("SubsidiaryHierarchy", fields: [parentSubsidiaryId], references: [id], onDelete: SetNull)
+  childSubsidiaries   Subsidiary[]                   @relation("SubsidiaryHierarchy")
   departments         Department[]
   locations           Location[]
   employees           Employee[]
@@ -111,6 +114,7 @@ model Subsidiary {
   payrollRuns         PayrollRun[]
 
   @@unique([organizationId, code])
+  @@index([organizationId, parentSubsidiaryId])
   @@index([organizationId, externalSource, externalId])
   @@map("admin_subsidiaries")
 }
@@ -205,8 +209,9 @@ model User {
   email            String    @unique @db.VarChar(180)
   fullName         String    @map("full_name") @db.VarChar(160)
   avatarInitials   String    @map("avatar_initials") @db.VarChar(4)
-  passwordHash     String?   @map("password_hash")
-  status           String    @default("active") @db.VarChar(20)
+  passwordHash      String?   @map("password_hash")
+  passwordChangedAt DateTime? @map("password_changed_at") @db.Timestamptz(6)
+  status            String    @default("active") @db.VarChar(20)
   mfaEnrolled      Boolean   @default(false) @map("mfa_enrolled")
   externalId       String?   @map("external_id") @db.VarChar(120)
   externalSource   String?   @map("external_source") @db.VarChar(80)

@@ -37,6 +37,8 @@ import {
   Trash2,
   Check,
   GitBranch,
+  Network,
+  Upload,
 } from 'lucide-react'
 import {
   ResponsiveContainer,
@@ -72,7 +74,15 @@ import {
 } from '../data/returns'
 import { ReturnWorkflowsPanel } from './ReturnWorkflowsPanel'
 import { SubsidiaryDetailView } from './SubsidiaryDetailView'
+import { OrgDiagramModal } from './OrgDiagramModal'
 import type { DirectoryProfile } from './DirectorySheetModal'
+import {
+  buildSubsidiaryHierarchy,
+  getSubsidiaryLevelLabel,
+  getSubsidiaryLevelShortLabel,
+  MAX_SUBSIDIARY_HIERARCHY_LEVEL,
+  type SubsidiaryHierarchyNode,
+} from '../utils/subsidiaryHierarchy'
 
 export interface SubsidiaryRecord {
   id: string
@@ -85,6 +95,7 @@ export interface SubsidiaryRecord {
   legalRep?: string
   fiscalAddress?: string
   isHolding?: boolean
+  parentSubsidiaryId?: string | null
   active: boolean
 }
 
@@ -161,6 +172,7 @@ interface AdministrationSectionProps {
   canCreateInTab?: (tab: AdminSectionTab) => boolean
   canEditInTab?: (tab: AdminSectionTab) => boolean
   canDeleteInTab?: (tab: AdminSectionTab) => boolean
+  onImportCsv?: (entityKey: 'subsidiaries' | 'departments' | 'locations') => void
 }
 
 const LOCATION_TYPES: LocationType[] = [
@@ -305,6 +317,7 @@ export function AdministrationSection({
   canCreateInTab,
   canEditInTab,
   canDeleteInTab,
+  onImportCsv,
 }: AdministrationSectionProps) {
   const toast = useToast()
   const { t, formatDate, formatTime, countryProfile, reportingCurrency, activeOperatingCurrencies } = useI18n()
@@ -335,6 +348,8 @@ export function AdministrationSection({
   }
   const [subsidiarySearch, setSubsidiarySearch] = useState('')
   const [subsidiaryStatusFilter, setSubsidiaryStatusFilter] = useState<'Todas' | 'Activas' | 'Inactivas'>('Todas')
+  const [subsidiaryViewMode, setSubsidiaryViewMode] = useState<'list' | 'hierarchy'>('list')
+  const [newSubDefaultParentId, setNewSubDefaultParentId] = useState<string | null>(null)
   const [departmentSearch, setDepartmentSearch] = useState('')
   const [deptSubsidiaryFilter, setDeptSubsidiaryFilter] = useState<string>('Todas')
   const [locationSearch, setLocationSearch] = useState('')
@@ -347,7 +362,8 @@ export function AdministrationSection({
     }
   }, [adminSection, controlledSubsidiaryId])
 
-  const openSubsidiaryDetail = (id: string) => {
+  const openSubsidiaryDetail = (id: string, defaultParentId: string | null = null) => {
+    setNewSubDefaultParentId(id === '__new__' ? defaultParentId : null)
     if (onSelectSubsidiary) {
       onSelectSubsidiary(id)
       return
@@ -404,6 +420,8 @@ export function AdministrationSection({
   const [editingLocation, setEditingLocation] = useState<PhysicalLocationRecord | null>(null)
   const [confirmingDeleteLoc, setConfirmingDeleteLoc] = useState(false)
 
+  const [isOrgDiagramOpen, setIsOrgDiagramOpen] = useState(false)
+
   // Subsidiary form state
   const [subCode, setSubCode] = useState('')
   const [subName, setSubName] = useState('')
@@ -413,7 +431,7 @@ export function AdministrationSection({
   const [subCurrency, setSubCurrency] = useState(() => reportingCurrency || activeOperatingCurrencies[0]?.code || 'MXN')
   const [subLegalRep, setSubLegalRep] = useState('')
   const [subFiscalAddress, setSubFiscalAddress] = useState('')
-  const [subIsHolding, setSubIsHolding] = useState(false)
+  const [subParentId, setSubParentId] = useState<string | null>(null)
   const [subLinkedDeptIds, setSubLinkedDeptIds] = useState<string[]>([])
   const [subLinkedLocationIds, setSubLinkedLocationIds] = useState<string[]>([])
 
@@ -436,30 +454,54 @@ export function AdministrationSection({
   const [locManager, setLocManager] = useState('')
   const [locSubsidiaryIds, setLocSubsidiaryIds] = useState<string[]>([])
 
+  const subsidiaryHierarchy = useMemo(
+    () => buildSubsidiaryHierarchy(subsidiaries),
+    [subsidiaries]
+  )
+
+  const headquartersSubsidiary = subsidiaryHierarchy.headquarters
+
   const subsidiaryById = useMemo(() => {
     const map = new Map<string, SubsidiaryRecord>()
     subsidiaries.forEach((s) => map.set(s.id, s))
     return map
   }, [subsidiaries])
 
-  const filteredSubsidiaries = useMemo(() => {
-    const q = subsidiarySearch.toLowerCase().trim()
-    return subsidiaries.filter((s) => {
-      const matchStatus =
-        subsidiaryStatusFilter === 'Todas' ||
-        (subsidiaryStatusFilter === 'Activas' ? s.active : !s.active)
-      const matchQuery =
-        !q ||
-        s.code.toLowerCase().includes(q) ||
-        s.name.toLowerCase().includes(q) ||
-        s.legalName.toLowerCase().includes(q) ||
-        s.taxId.toLowerCase().includes(q) ||
-        s.country.toLowerCase().includes(q) ||
-        s.currency.toLowerCase().includes(q) ||
-        (s.legalRep && s.legalRep.toLowerCase().includes(q))
-      return matchStatus && matchQuery
+  const employeeCountBySubsidiaryId = useMemo(() => {
+    const counts = new Map<string, number>()
+    subsidiaries.forEach((s) => counts.set(s.id, 0))
+    employees.forEach((emp) => {
+      const ids = new Set<string>()
+      if (emp.subsidiaryId) ids.add(emp.subsidiaryId)
+      ;(emp.additionalSubsidiaryIds || []).forEach((id) => ids.add(id))
+      ids.forEach((id) => {
+        if (counts.has(id)) counts.set(id, (counts.get(id) || 0) + 1)
+      })
     })
-  }, [subsidiaries, subsidiarySearch, subsidiaryStatusFilter])
+    return counts
+  }, [subsidiaries, employees])
+
+  const matchesSubsidiaryFilter = (s: SubsidiaryRecord) => {
+    const q = subsidiarySearch.toLowerCase().trim()
+    const matchStatus =
+      subsidiaryStatusFilter === 'Todas' ||
+      (subsidiaryStatusFilter === 'Activas' ? s.active : !s.active)
+    const matchQuery =
+      !q ||
+      s.code.toLowerCase().includes(q) ||
+      s.name.toLowerCase().includes(q) ||
+      s.legalName.toLowerCase().includes(q) ||
+      s.taxId.toLowerCase().includes(q) ||
+      s.country.toLowerCase().includes(q) ||
+      s.currency.toLowerCase().includes(q) ||
+      (s.legalRep && s.legalRep.toLowerCase().includes(q))
+    return matchStatus && matchQuery
+  }
+
+  const filteredSubsidiaries = useMemo(() => {
+    const ordered = subsidiaryHierarchy.flatOrdered.map((n) => n.subsidiary)
+    return ordered.filter(matchesSubsidiaryFilter)
+  }, [subsidiaryHierarchy, subsidiarySearch, subsidiaryStatusFilter])
 
   // Filtered departments
   const filteredDepartments = useMemo(() => {
@@ -1003,7 +1045,9 @@ export function AdministrationSection({
     setSubCurrency(sub.currency)
     setSubLegalRep(sub.legalRep || '')
     setSubFiscalAddress(sub.fiscalAddress || '')
-    setSubIsHolding(Boolean(sub.isHolding))
+    setSubParentId(
+      sub.isHolding ? null : sub.parentSubsidiaryId || headquartersSubsidiary?.id || null
+    )
     setSubLinkedDeptIds(
       departments.filter((d) => (d.subsidiaryIds || []).includes(sub.id)).map((d) => d.id)
     )
@@ -1012,6 +1056,16 @@ export function AdministrationSection({
     )
     setIsSubsidiaryModalOpen(true)
   }
+
+  const validModalParents = useMemo(
+    () => subsidiaryHierarchy.getValidParentsFor(editingSubsidiary?.id ?? null),
+    [subsidiaryHierarchy, editingSubsidiary?.id]
+  )
+
+  const modalTargetChildrenCount = useMemo(
+    () => (editingSubsidiary ? subsidiaryHierarchy.getChildren(editingSubsidiary.id).length : 0),
+    [subsidiaryHierarchy, editingSubsidiary]
+  )
 
   const handleSaveSubsidiary = (e: React.FormEvent) => {
     e.preventDefault()
@@ -1034,6 +1088,13 @@ export function AdministrationSection({
     }
 
     const subId = editingSubsidiary ? editingSubsidiary.id : `sub_${Date.now()}`
+    const lockedIsHolding = editingSubsidiary
+      ? Boolean(editingSubsidiary.isHolding)
+      : subsidiaries.length === 0
+    const resolvedParentId = lockedIsHolding
+      ? null
+      : subParentId || headquartersSubsidiary?.id || null
+
     const payload: SubsidiaryRecord = {
       id: subId,
       code: cleanCode,
@@ -1044,24 +1105,16 @@ export function AdministrationSection({
       currency: subCurrency.trim().toUpperCase() || 'MXN',
       legalRep: subLegalRep.trim() || undefined,
       fiscalAddress: subFiscalAddress.trim() || undefined,
-      isHolding: subIsHolding,
+      isHolding: lockedIsHolding,
+      parentSubsidiaryId: resolvedParentId,
       active: editingSubsidiary ? editingSubsidiary.active : true,
     }
 
     if (editingSubsidiary) {
-      const updatedSubs = subsidiaries.map((s) => {
-        if (s.id === subId) return payload
-        if (subIsHolding && s.isHolding) return { ...s, isHolding: false }
-        return s
-      })
+      const updatedSubs = subsidiaries.map((s) => (s.id === subId ? payload : s))
       onUpdateSubsidiaries(updatedSubs)
       toast.success(`Subsidiaria “${payload.name}” actualizada.`, 'Subsidiaria actualizada')
     } else {
-      if (subIsHolding) {
-        onUpdateSubsidiaries(
-          subsidiaries.map((s) => (s.isHolding ? { ...s, isHolding: false } : s))
-        )
-      }
       onAddSubsidiary(payload)
       toast.success(`Subsidiaria “${payload.name}” creada exitosamente.`, 'Subsidiaria registrada')
     }
@@ -1102,6 +1155,23 @@ export function AdministrationSection({
 
   const handleDeleteSubsidiaryConfirmed = () => {
     if (!editingSubsidiary || !onDeleteSubsidiary) return
+    if (editingSubsidiary.isHolding) {
+      toast.warning(
+        'La subsidiaria matriz fue creada al configurar la empresa y no puede eliminarse.',
+        'Subsidiaria matriz protegida'
+      )
+      setConfirmingDeleteSubsidiary(false)
+      return
+    }
+    const dependentCount = subsidiaryHierarchy.getChildren(editingSubsidiary.id).length
+    if (dependentCount > 0) {
+      toast.warning(
+        `No es posible eliminar “${editingSubsidiary.name}” porque tiene ${dependentCount} filial(es) dependiente(s). Reasigna o elimina primero sus filiales.`,
+        'Filiales dependientes activas'
+      )
+      setConfirmingDeleteSubsidiary(false)
+      return
+    }
     onDeleteSubsidiary(editingSubsidiary.id)
     setIsSubsidiaryModalOpen(false)
     setEditingSubsidiary(null)
@@ -1402,6 +1472,15 @@ export function AdministrationSection({
             Configuración y estructura de la organización: gestión de subsidiarias, departamentos, líderes, centros de costos y sedes físicas.
           </p>
         </div>
+
+        <button
+          type="button"
+          className="button button-secondary"
+          onClick={() => setIsOrgDiagramOpen(true)}
+          title="Construir diagrama organizacional de la estructura y exportar como imagen o PDF"
+        >
+          <Network size={14} /> Diagrama organizacional
+        </button>
       </div>
 
       {/* Navigation tabs */}
@@ -1474,6 +1553,7 @@ export function AdministrationSection({
         selectedSubsidiaryId ? (
           <SubsidiaryDetailView
             subsidiaryId={selectedSubsidiaryId}
+            defaultParentSubsidiaryId={newSubDefaultParentId}
             subsidiaries={subsidiaries}
             departments={departments}
             locations={locations}
@@ -1489,8 +1569,14 @@ export function AdministrationSection({
             canDeleteSub={canDeleteSub}
             canCreateDept={canCreateDept}
             canCreateLoc={canCreateLoc}
-            onBack={() => setSelectedSubsidiaryId(null)}
-            onSelectSubsidiary={(id) => setSelectedSubsidiaryId(id)}
+            onBack={() => {
+              setNewSubDefaultParentId(null)
+              setSelectedSubsidiaryId(null)
+            }}
+            onSelectSubsidiary={(id, defaultParentId) => {
+              setNewSubDefaultParentId(id === '__new__' ? defaultParentId ?? null : null)
+              setSelectedSubsidiaryId(id)
+            }}
             onAddSubsidiary={onAddSubsidiary}
             onUpdateSubsidiaries={onUpdateSubsidiaries}
             onDeleteSubsidiary={onDeleteSubsidiary}
@@ -1509,7 +1595,7 @@ export function AdministrationSection({
                 <div>
                   <h2>Subsidiarias y Entidades Legales</h2>
                   <p>
-                    Razones sociales del grupo empresarial vinculadas con sus departamentos operativos y sedes físicas.
+                    Estructura corporativa en hasta {MAX_SUBSIDIARY_HIERARCHY_LEVEL} niveles (Matriz → Regional → Filial) vinculada con departamentos y sedes.
                   </p>
                 </div>
               </div>
@@ -1570,11 +1656,42 @@ export function AdministrationSection({
                 </div>
               </div>
 
-              <div className="ops-actions-group">
+              <div className="ops-actions-group" style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                <div className="sub-rel-segmented" role="tablist" aria-label="Vista de subsidiarias">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={subsidiaryViewMode === 'list'}
+                    className={subsidiaryViewMode === 'list' ? 'is-active' : ''}
+                    onClick={() => setSubsidiaryViewMode('list')}
+                  >
+                    <Layers size={13} /> Lista
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={subsidiaryViewMode === 'hierarchy'}
+                    className={subsidiaryViewMode === 'hierarchy' ? 'is-active' : ''}
+                    onClick={() => setSubsidiaryViewMode('hierarchy')}
+                  >
+                    <GitBranch size={13} /> Jerarquía (3 niveles)
+                  </button>
+                </div>
+
+                {canCreateSub && onImportCsv && (
+                  <button
+                    type="button"
+                    className="button button-secondary"
+                    onClick={() => onImportCsv('subsidiaries')}
+                  >
+                    <Upload size={14} /> Importar CSV
+                  </button>
+                )}
+
                 {canCreateSub && (
                   <button
                     className="button button-primary"
-                    onClick={() => setSelectedSubsidiaryId('__new__')}
+                    onClick={() => openSubsidiaryDetail('__new__', headquartersSubsidiary?.id || null)}
                   >
                     <Plus size={14} /> Nueva subsidiaria
                   </button>
@@ -1582,141 +1699,342 @@ export function AdministrationSection({
               </div>
             </div>
 
-            <div className="table-wrap ops-table-wrap">
-              <table className="data-table ops-data-table">
-                <thead>
-                  <tr>
-                    <th style={{ width: '110px' }}>CÓDIGO</th>
-                    <th>SUBSIDIARIA / RAZÓN SOCIAL</th>
-                    <th>{countryProfile.taxId.label.toUpperCase()}</th>
-                    <th>PAÍS Y DIVISA</th>
-                    <th>DEPARTAMENTOS Y SEDES</th>
-                    <th>ESTADO</th>
-                    <th style={{ textAlign: 'right', width: '230px' }}>ACCIONES</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredSubsidiaries.length === 0 ? (
-                    <tr>
-                      <td colSpan={7} className="empty-cell">
-                        No se encontraron subsidiarias registradas con los criterios seleccionados.
-                      </td>
-                    </tr>
-                  ) : (
-                    filteredSubsidiaries.map((sub) => {
-                      const linkedDepts = departments.filter((d) =>
-                        (d.subsidiaryIds || []).includes(sub.id)
-                      )
-                      const linkedLocs = locations.filter((l) =>
-                        (l.subsidiaryIds || []).includes(sub.id)
-                      )
-                      return (
-                        <tr
-                          key={sub.id}
-                          className="sub-clickable-row"
-                          onClick={() => setSelectedSubsidiaryId(sub.id)}
-                          title="Clic para abrir vista consolidada de subsidiaria"
-                        >
-                          <td>
-                            <span className="accounting-code-badge">{sub.code}</span>
-                          </td>
-                          <td>
-                            <div className="prod-cell">
-                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                                <button
-                                  type="button"
-                                  className="sub-table-name-link"
-                                  onClick={(e) => {
-                                    e.stopPropagation()
-                                    setSelectedSubsidiaryId(sub.id)
-                                  }}
-                                  title="Abrir vista detallada de la subsidiaria"
-                                >
-                                  {sub.name}
-                                </button>
-                                {sub.isHolding && (
-                                  <span className="admin-holding-pill">Matriz</span>
-                                )}
+            {subsidiaryViewMode === 'hierarchy' ? (
+              <div className="sub-hierarchy-panel">
+                <div className="sub-hierarchy-legend">
+                  <div className="sub-hierarchy-legend-items">
+                    <span>
+                      <strong>Nivel 1:</strong> Matriz (raíz única)
+                    </span>
+                    <span className="sub-detail-dot" aria-hidden="true">·</span>
+                    <span>
+                      <strong>Nivel 2:</strong> Regional / Sub-holding
+                    </span>
+                    <span className="sub-detail-dot" aria-hidden="true">·</span>
+                    <span>
+                      <strong>Nivel 3:</strong> Filial operativa (profundidad máxima)
+                    </span>
+                  </div>
+                  <span className="sub-hierarchy-legend-count">
+                    {subsidiaries.length} entidad(es) en {Math.max(1, ...subsidiaryHierarchy.flatOrdered.map((n) => n.level))} nivel(es)
+                  </span>
+                </div>
+
+                {subsidiaryHierarchy.roots.length === 0 ? (
+                  <div className="sub-hierarchy-empty">
+                    <p>No hay subsidiarias registradas para construir el organigrama.</p>
+                    {canCreateSub && (
+                      <button
+                        type="button"
+                        className="button button-primary"
+                        onClick={() => openSubsidiaryDetail('__new__', null)}
+                      >
+                        <Plus size={14} /> Crear primera subsidiaria (Matriz)
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="sub-hierarchy-tree">
+                    {subsidiaryHierarchy.roots.map((rootNode) => {
+                      const renderNodeCard = (node: SubsidiaryHierarchyNode) => {
+                        const s = node.subsidiary
+                        const deptCount = departments.filter((d) => (d.subsidiaryIds || []).includes(s.id)).length
+                        const locCount = locations.filter((l) => (l.subsidiaryIds || []).includes(s.id)).length
+                        const empCount = employeeCountBySubsidiaryId.get(s.id) || 0
+                        const isMatch = matchesSubsidiaryFilter(s)
+                        const canAddChildHere = canCreateSub && node.level < MAX_SUBSIDIARY_HIERARCHY_LEVEL
+
+                        return (
+                          <div
+                            className={`sub-hierarchy-card level-${node.level} ${!s.active ? 'is-inactive' : ''} ${
+                              subsidiarySearch.trim() && !isMatch ? 'is-dimmed' : ''
+                            }`}
+                          >
+                            <div className="sub-hierarchy-card-head">
+                              <div className="sub-hierarchy-card-meta">
+                                <span className="accounting-code-badge">{s.code}</span>
+                                <span className="sub-hierarchy-level-text">
+                                  {getSubsidiaryLevelLabel(node.level)}
+                                </span>
+                                <span className="sub-detail-dot" aria-hidden="true">·</span>
+                                <span className={`sub-hierarchy-status ${s.active ? 'is-active' : 'is-inactive'}`}>
+                                  {s.active ? 'Activa' : 'Inactiva'}
+                                </span>
                               </div>
-                              <small>{sub.legalName}</small>
                             </div>
-                          </td>
-                          <td>
-                            <span className="location-bin-tag mono">{sub.taxId}</span>
-                          </td>
-                          <td>
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
-                              <span style={{ fontSize: '9.5px', color: '#2f3e35' }}>{sub.country}</span>
-                              <small style={{ color: '#7f8f84' }}>
-                                Divisa base: <strong>{sub.currency}</strong>
-                              </small>
-                            </div>
-                          </td>
-                          <td>
-                            <div className="admin-subsidiary-pills">
-                              <span className="admin-subsidiary-pill">
-                                <strong>{linkedDepts.length}</strong>
-                                <span>deptos.</span>
-                              </span>
-                              <span className="admin-subsidiary-pill">
-                                <strong>{linkedLocs.length}</strong>
-                                <span>ubicaciones</span>
-                              </span>
-                            </div>
-                          </td>
-                          <td>
-                            {sub.active ? (
-                              <span className="stock-ok-badge">
-                                <CheckCircle2 size={11} /> Activa
-                              </span>
-                            ) : (
-                              <span className="stock-alert-badge">
-                                <AlertCircle size={11} /> Inactiva
-                              </span>
-                            )}
-                          </td>
-                          <td style={{ textAlign: 'right' }}>
-                            <div
-                              style={{ display: 'inline-flex', gap: '6px', justifyContent: 'flex-end' }}
-                              onClick={(e) => e.stopPropagation()}
+
+                            <button
+                              type="button"
+                              className="sub-hierarchy-title-btn"
+                              onClick={() => openSubsidiaryDetail(s.id)}
+                              title="Abrir vista detallada de la subsidiaria"
                             >
+                              {s.name}
+                            </button>
+                            <p className="sub-hierarchy-legal">{s.legalName}</p>
+
+                            <div className="sub-hierarchy-details">
+                              <span className="mono">{s.taxId}</span>
+                              <span aria-hidden="true">·</span>
+                              <span>{s.country} ({s.currency})</span>
+                            </div>
+
+                            <div className="sub-hierarchy-metrics">
+                              <span>
+                                <strong>{deptCount}</strong> depto(s)
+                              </span>
+                              <span aria-hidden="true">·</span>
+                              <span>
+                                <strong>{locCount}</strong> sede(s)
+                              </span>
+                              <span aria-hidden="true">·</span>
+                              <span>
+                                <strong>{empCount}</strong> colab.
+                              </span>
+                              {node.children.length > 0 && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span>
+                                    <strong>{node.children.length}</strong> filial(es)
+                                  </span>
+                                </>
+                              )}
+                            </div>
+
+                            <div className="sub-hierarchy-card-actions">
                               <button
                                 type="button"
                                 className="button-icon-action"
-                                onClick={() => setSelectedSubsidiaryId(sub.id)}
-                                title="Abrir gestión detallada de subsidiaria y relaciones"
+                                onClick={() => openSubsidiaryDetail(s.id)}
                               >
                                 <SlidersHorizontal size={11} /> Gestionar
                               </button>
                               {canEditSub && (
-                                <>
-                                  <button
-                                    type="button"
-                                    className="button-icon-action"
-                                    onClick={() => openEditSubsidiaryModal(sub)}
-                                    title="Edición rápida en modal"
-                                  >
-                                    <Pencil size={11} />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="button-icon-action"
-                                    onClick={() => toggleSubsidiaryStatus(sub.id)}
-                                    title={sub.active ? 'Inhabilitar subsidiaria' : 'Reactivar subsidiaria'}
-                                  >
-                                    {sub.active ? 'Inhabilitar' : 'Reactivar'}
-                                  </button>
-                                </>
+                                <button
+                                  type="button"
+                                  className="button-icon-action"
+                                  onClick={() => openEditSubsidiaryModal(s)}
+                                  title="Editar en modal"
+                                >
+                                  <Pencil size={11} /> Editar
+                                </button>
+                              )}
+                              {canAddChildHere ? (
+                                <button
+                                  type="button"
+                                  className="button-icon-action sub-hierarchy-add-btn"
+                                  onClick={() => openSubsidiaryDetail('__new__', s.id)}
+                                  title={`Agregar filial de nivel ${node.level + 1} dependiente de ${s.name}`}
+                                >
+                                  <Plus size={11} /> Agregar nivel {node.level + 1}
+                                </button>
+                              ) : (
+                                <span className="sub-hierarchy-max-note">Nivel máximo (3 de 3)</span>
                               )}
                             </div>
-                          </td>
-                        </tr>
+                          </div>
+                        )
+                      }
+
+                      const visibleLevel2 = rootNode.children.filter(
+                        (l2) =>
+                          matchesSubsidiaryFilter(l2.subsidiary) ||
+                          l2.children.some((l3) => matchesSubsidiaryFilter(l3.subsidiary))
                       )
-                    })
-                  )}
-                </tbody>
-              </table>
-            </div>
+
+                      return (
+                        <div key={rootNode.subsidiary.id} className="sub-hierarchy-root-group">
+                          <div className="sub-hierarchy-root-row">
+                            {renderNodeCard(rootNode)}
+                          </div>
+
+                          {visibleLevel2.length > 0 ? (
+                            <div className="sub-hierarchy-children-level2">
+                              {visibleLevel2.map((level2Node) => {
+                                const visibleLevel3 = level2Node.children.filter((l3) =>
+                                  matchesSubsidiaryFilter(l3.subsidiary)
+                                )
+                                return (
+                                  <div key={level2Node.subsidiary.id} className="sub-hierarchy-branch-col">
+                                    {renderNodeCard(level2Node)}
+
+                                    {visibleLevel3.length > 0 && (
+                                      <div className="sub-hierarchy-children-level3">
+                                        {visibleLevel3.map((level3Node) => (
+                                          <div
+                                            key={level3Node.subsidiary.id}
+                                            className="sub-hierarchy-leaf-wrap"
+                                          >
+                                            {renderNodeCard(level3Node)}
+                                          </div>
+                                        ))}
+                                      </div>
+                                    )}
+                                  </div>
+                                )
+                              })}
+                            </div>
+                          ) : (
+                            <div className="sub-hierarchy-no-children">
+                              {subsidiarySearch.trim() || subsidiaryStatusFilter !== 'Todas'
+                                ? 'No hay filiales en nivel 2 o 3 que coincidan con el filtro actual.'
+                                : 'Sin filiales dependientes registradas todavía debajo de la Matriz.'}
+                            </div>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="table-wrap ops-table-wrap">
+                <table className="data-table ops-data-table">
+                  <thead>
+                    <tr>
+                      <th style={{ width: '110px' }}>CÓDIGO</th>
+                      <th>SUBSIDIARIA / JERARQUÍA</th>
+                      <th>{countryProfile.taxId.label.toUpperCase()}</th>
+                      <th>PAÍS Y DIVISA</th>
+                      <th>DEPARTAMENTOS Y SEDES</th>
+                      <th>ESTADO</th>
+                      <th style={{ textAlign: 'right', width: '230px' }}>ACCIONES</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredSubsidiaries.length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className="empty-cell">
+                          No se encontraron subsidiarias registradas con los criterios seleccionados.
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredSubsidiaries.map((sub) => {
+                        const node = subsidiaryHierarchy.byId.get(sub.id)
+                        const level = node?.level ?? 2
+                        const parentSub = node?.parent || null
+                        const linkedDepts = departments.filter((d) =>
+                          (d.subsidiaryIds || []).includes(sub.id)
+                        )
+                        const linkedLocs = locations.filter((l) =>
+                          (l.subsidiaryIds || []).includes(sub.id)
+                        )
+                        return (
+                          <tr
+                            key={sub.id}
+                            className="sub-clickable-row"
+                            onClick={() => openSubsidiaryDetail(sub.id)}
+                            title="Clic para abrir vista consolidada de subsidiaria"
+                          >
+                            <td>
+                              <span className="accounting-code-badge">{sub.code}</span>
+                            </td>
+                            <td>
+                              <div className={`prod-cell sub-table-tree-indent level-${level}`}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                  {level > 1 && (
+                                    <span className="sub-table-branch-glyph" aria-hidden="true">
+                                      └
+                                    </span>
+                                  )}
+                                  <button
+                                    type="button"
+                                    className="sub-table-name-link"
+                                    onClick={(e) => {
+                                      e.stopPropagation()
+                                      openSubsidiaryDetail(sub.id)
+                                    }}
+                                    title="Abrir vista detallada de la subsidiaria"
+                                  >
+                                    {sub.name}
+                                  </button>
+                                  {sub.isHolding && (
+                                    <span className="admin-holding-pill">Matriz</span>
+                                  )}
+                                </div>
+                                <small>
+                                  {sub.legalName} · {getSubsidiaryLevelShortLabel(level)}
+                                  {parentSub ? ` · Depende de ${parentSub.code} (${parentSub.name})` : ''}
+                                </small>
+                              </div>
+                            </td>
+                            <td>
+                              <span className="location-bin-tag mono">{sub.taxId}</span>
+                            </td>
+                            <td>
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                                <span style={{ fontSize: '9.5px', color: '#2f3e35' }}>{sub.country}</span>
+                                <small style={{ color: '#7f8f84' }}>
+                                  Divisa base: <strong>{sub.currency}</strong>
+                                </small>
+                              </div>
+                            </td>
+                            <td>
+                              <div className="admin-subsidiary-pills">
+                                <span className="admin-subsidiary-pill">
+                                  <strong>{linkedDepts.length}</strong>
+                                  <span>deptos.</span>
+                                </span>
+                                <span className="admin-subsidiary-pill">
+                                  <strong>{linkedLocs.length}</strong>
+                                  <span>ubicaciones</span>
+                                </span>
+                              </div>
+                            </td>
+                            <td>
+                              {sub.active ? (
+                                <span className="stock-ok-badge">
+                                  <CheckCircle2 size={11} /> Activa
+                                </span>
+                              ) : (
+                                <span className="stock-alert-badge">
+                                  <AlertCircle size={11} /> Inactiva
+                                </span>
+                              )}
+                            </td>
+                            <td style={{ textAlign: 'right' }}>
+                              <div
+                                style={{ display: 'inline-flex', gap: '6px', justifyContent: 'flex-end' }}
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <button
+                                  type="button"
+                                  className="button-icon-action"
+                                  onClick={() => openSubsidiaryDetail(sub.id)}
+                                  title="Abrir gestión detallada de subsidiaria y relaciones"
+                                >
+                                  <SlidersHorizontal size={11} /> Gestionar
+                                </button>
+                                {canEditSub && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      className="button-icon-action"
+                                      onClick={() => openEditSubsidiaryModal(sub)}
+                                      title="Edición rápida en modal"
+                                    >
+                                      <Pencil size={11} />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="button-icon-action"
+                                      onClick={() => toggleSubsidiaryStatus(sub.id)}
+                                      title={sub.active ? 'Inhabilitar subsidiaria' : 'Reactivar subsidiaria'}
+                                    >
+                                      {sub.active ? 'Inhabilitar' : 'Reactivar'}
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        )
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         )
       )}
@@ -1795,6 +2113,15 @@ export function AdministrationSection({
             </div>
 
             <div className="ops-actions-group">
+              {canCreateDept && onImportCsv && (
+                <button
+                  type="button"
+                  className="button button-secondary"
+                  onClick={() => onImportCsv('departments')}
+                >
+                  <Upload size={14} /> Importar CSV
+                </button>
+              )}
               {canCreateDept && (
                 <button
                   className="button button-primary"
@@ -1988,6 +2315,15 @@ export function AdministrationSection({
             </div>
 
             <div className="ops-actions-group">
+              {canCreateLoc && onImportCsv && (
+                <button
+                  type="button"
+                  className="button button-secondary"
+                  onClick={() => onImportCsv('locations')}
+                >
+                  <Upload size={14} /> Importar CSV
+                </button>
+              )}
               {canCreateLoc && (
                 <button
                   className="button button-primary"
@@ -2105,16 +2441,31 @@ export function AdministrationSection({
                 <div className="panel-kicker">ENTIDADES LEGALES Y GRUPO</div>
                 <h3>Subsidiarias Registradas</h3>
               </div>
-              <button
-                className="button button-secondary"
-                onClick={() => onNavigateSection('Subsidiarias')}
-              >
-                Ver todas ({subsidiaries.length}) <ArrowRight size={13} />
-              </button>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                <button
+                  className="button button-secondary"
+                  onClick={() => {
+                    setSubsidiaryViewMode('hierarchy')
+                    onNavigateSection('Subsidiarias')
+                  }}
+                >
+                  <GitBranch size={13} /> Ver jerarquía (3 niveles)
+                </button>
+                <button
+                  className="button button-secondary"
+                  onClick={() => {
+                    setSubsidiaryViewMode('list')
+                    onNavigateSection('Subsidiarias')
+                  }}
+                >
+                  Ver todas ({subsidiaries.length}) <ArrowRight size={13} />
+                </button>
+              </div>
             </div>
 
             <div className="admin-summary-subs-grid">
-              {subsidiaries.map((sub) => {
+              {subsidiaryHierarchy.flatOrdered.map((node) => {
+                const sub = node.subsidiary
                 const deptCount = departments.filter((d) =>
                   (d.subsidiaryIds || []).includes(sub.id)
                 ).length
@@ -2137,7 +2488,8 @@ export function AdministrationSection({
                         {sub.legalName} · {sub.taxId} · {sub.country} ({sub.currency})
                       </small>
                       <small style={{ fontSize: '8.5px', color: '#456a61', display: 'block', marginTop: '4px' }}>
-                        {deptCount} departamento(s) · {locCount} ubicación(es) · Abrir gestión →
+                        {getSubsidiaryLevelShortLabel(node.level)}
+                        {node.parent ? ` · Bajo ${node.parent.code}` : ''} · {deptCount} depto(s) · {locCount} sede(s) →
                       </small>
                     </div>
                     <span className="accounting-code-badge">{sub.code}</span>
@@ -3315,11 +3667,48 @@ export function AdministrationSection({
               <label className="admin-holding-checkbox">
                 <input
                   type="checkbox"
-                  checked={subIsHolding}
-                  onChange={(e) => setSubIsHolding(e.target.checked)}
+                  disabled={Boolean(editingSubsidiary || headquartersSubsidiary || subsidiaries.length > 0)}
+                  checked={
+                    editingSubsidiary
+                      ? Boolean(editingSubsidiary.isHolding)
+                      : subsidiaries.length === 0
+                      ? true
+                      : false
+                  }
+                  onChange={() => {}}
                 />
-                <span>Marcar como entidad matriz / holding principal del grupo</span>
+                <span>
+                  {editingSubsidiary?.isHolding
+                    ? 'Subsidiaria Matriz principal (Nivel 1 · raíz única)'
+                    : headquartersSubsidiary || subsidiaries.length > 0
+                    ? `Solo puede existir una matriz (${
+                        headquartersSubsidiary?.name || subsidiaries[0]?.name || 'configurada inicialmente'
+                      })`
+                    : 'Entidad Matriz / Holding principal del grupo'}
+                </span>
               </label>
+
+              {(!editingSubsidiary?.isHolding && (subsidiaries.length > 0 || editingSubsidiary)) && (
+                <label className="form-field">
+                  <span>Subsidiaria superior (Jerarquía · máx. {MAX_SUBSIDIARY_HIERARCHY_LEVEL} niveles)</span>
+                  <select
+                    value={subParentId || headquartersSubsidiary?.id || ''}
+                    onChange={(e) => setSubParentId(e.target.value || null)}
+                    disabled={validModalParents.length === 0}
+                  >
+                    {validModalParents.map((opt) => (
+                      <option key={opt.subsidiary.id} value={opt.subsidiary.id}>
+                        {opt.subsidiary.code} · {opt.subsidiary.name} ({getSubsidiaryLevelShortLabel(opt.level)} → esta filial queda en Nivel {opt.resultingLevel})
+                      </option>
+                    ))}
+                  </select>
+                  <small style={{ color: '#64756c', fontSize: '9px' }}>
+                    {modalTargetChildrenCount > 0
+                      ? `Tiene ${modalTargetChildrenCount} filial(es) en nivel 3, por lo que debe permanecer en nivel 2 bajo la Matriz.`
+                      : 'Puedes vincularla directamente a la Matriz (Nivel 2) o a una subsidiaria de Nivel 2 (Nivel 3 máximo).'}
+                  </small>
+                </label>
+              )}
 
               {departments.length > 0 && (
                 <div className="admin-sub-multiselect">
@@ -3409,10 +3798,12 @@ export function AdministrationSection({
 
               <div
                 className={`create-modal-actions ${
-                  editingSubsidiary && canDeleteSub ? 'has-delete-action' : ''
+                  editingSubsidiary && canDeleteSub && !editingSubsidiary.isHolding && modalTargetChildrenCount === 0
+                    ? 'has-delete-action'
+                    : ''
                 }`}
               >
-                {editingSubsidiary && canDeleteSub && (
+                {editingSubsidiary && canDeleteSub && !editingSubsidiary.isHolding && modalTargetChildrenCount === 0 && (
                   <div className="modal-delete-slot">
                     {confirmingDeleteSubsidiary ? (
                       <div className="modal-delete-confirm">
@@ -3897,6 +4288,19 @@ export function AdministrationSection({
           </section>
         </div>
       )}
+
+      <OrgDiagramModal
+        isOpen={isOrgDiagramOpen}
+        onClose={() => setIsOrgDiagramOpen(false)}
+        subsidiaries={subsidiaries}
+        departments={departments}
+        locations={locations}
+        employees={employees}
+        onOpenSubsidiaryDetail={(subId) => {
+          setIsOrgDiagramOpen(false)
+          openSubsidiaryDetail(subId)
+        }}
+      />
     </section>
   )
 }
