@@ -39,6 +39,8 @@ export interface ProductServiceItem {
   taxRate: TaxRate
   unitOfMeasure: UnitOfMeasure
   status: 'Activo' | 'Inactivo'
+  availableForSale?: boolean
+  availableForPurchase?: boolean
   // Product specific
   stock?: number
   minStock?: number

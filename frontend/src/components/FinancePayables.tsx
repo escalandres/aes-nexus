@@ -21,6 +21,7 @@ import type {
 import type { EbpAggregationMode } from '../data/ebp'
 import { useToast } from './Toast'
 import { useI18n } from '../i18n/I18nContext'
+import { fromIsoToShortDate } from '../services/erpApiService'
 
 interface SupplierOption {
   company: string
@@ -225,7 +226,7 @@ export function FinancePayables({
     const issueDateStr = formatDate(today)
     const due = new Date()
     due.setDate(today.getDate() + 15)
-    const dueDateStr = newDueDate.trim() || formatDate(due)
+    const dueDateStr = newDueDate.trim() ? fromIsoToShortDate(newDueDate) : formatDate(due)
 
     const sub = Number(newSubtotal) || 0
     const tax = sub * standardVatRate
@@ -718,7 +719,7 @@ export function FinancePayables({
                 <label className="form-field">
                   <span>Fecha de pago programada</span>
                   <input
-                    placeholder="Ej. 24 nov 2026"
+                    type="date"
                     value={newDueDate}
                     onChange={(e) => setNewDueDate(e.target.value)}
                   />

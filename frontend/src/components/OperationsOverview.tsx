@@ -37,7 +37,7 @@ import type {
   MovementType,
 } from '../data/operations'
 import type { ProductServiceItem } from '../data/products'
-import type { SalesOrder } from '../data/sales'
+import type { SalesOrder, OperationsSectionTab } from '../data/sales'
 import { buildProductCategoryLookup, resolveInventoryItemCategory } from '../data/settings'
 import { useI18n } from '../i18n/I18nContext'
 import { getCurrencySymbol } from '../services/currencyService'
@@ -51,7 +51,7 @@ interface OperationsOverviewProps {
   shipments: ShipmentDelivery[]
   orders?: SalesOrder[]
   products?: ProductServiceItem[]
-  onNavigateSection: (sec: 'Inventario' | 'Traslados' | 'Compras' | 'Entregas' | 'Resumen') => void
+  onNavigateSection: (sec: OperationsSectionTab) => void
   onNavigatePurchases?: () => void
 }
 

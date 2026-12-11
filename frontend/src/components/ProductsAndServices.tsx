@@ -163,6 +163,8 @@ interface ProductFormData {
   taxRate: TaxRate
   unitOfMeasure: UnitOfMeasure
   status: 'Activo' | 'Inactivo'
+  availableForSale?: boolean
+  availableForPurchase?: boolean
   stock?: number
   minStock?: number
   cost?: number
@@ -181,6 +183,8 @@ const emptyFormData: ProductFormData = {
   taxRate: '16%',
   unitOfMeasure: 'Pza',
   status: 'Activo',
+  availableForSale: true,
+  availableForPurchase: true,
   stock: 10,
   minStock: 2,
   cost: 0,
@@ -198,6 +202,8 @@ interface ProductsAndServicesProps {
   warehouses?: Warehouse[]
   initialSearchQuery?: string
   onClearInitialSearch?: () => void
+  canCreate?: boolean
+  canEdit?: boolean
   canDelete?: boolean
   onCreateItem: (item: ProductServiceItem, options?: CatalogSaveSyncOptions) => void
   onUpdateItem: (item: ProductServiceItem, prevItem: ProductServiceItem, options?: CatalogSaveSyncOptions) => void
@@ -214,6 +220,8 @@ export function ProductsAndServices({
   warehouses = [],
   initialSearchQuery,
   onClearInitialSearch,
+  canCreate = true,
+  canEdit = true,
   canDelete = true,
   onCreateItem,
   onUpdateItem,
@@ -228,6 +236,7 @@ export function ProductsAndServices({
   const [selectedType, setSelectedType] = useState<'all' | 'product' | 'service'>('all')
   const [selectedCategory, setSelectedCategory] = useState<string>('all')
   const [selectedStatus, setSelectedStatus] = useState<string>('all')
+  const [selectedUsage, setSelectedUsage] = useState<'all' | 'sale' | 'purchase'>('all')
   const [sortBy, setSortBy] = useState<'name' | 'price' | 'sku'>('name')
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
 
@@ -300,6 +309,8 @@ export function ProductsAndServices({
         if (selectedType !== 'all' && item.type !== selectedType) return null
         if (selectedCategory !== 'all' && item.category !== selectedCategory) return null
         if (selectedStatus !== 'all' && item.status !== selectedStatus) return null
+        if (selectedUsage === 'sale' && item.availableForSale === false) return null
+        if (selectedUsage === 'purchase' && item.availableForPurchase === false) return null
 
         if (hasQuery) {
           const match = scoreCatalogItemMatch(item, searchQuery)
@@ -321,7 +332,7 @@ export function ProductsAndServices({
         return sortOrder === 'asc' ? comp : -comp
       })
       .map((entry) => entry.item)
-  }, [items, selectedType, selectedCategory, selectedStatus, searchQuery, sortBy, sortOrder])
+  }, [items, selectedType, selectedCategory, selectedStatus, selectedUsage, searchQuery, sortBy, sortOrder])
 
   // Predictive dropdown suggestions (categories + ranked items across full/type-filtered catalog)
   const predictiveSuggestions = useMemo(() => {
@@ -479,6 +490,8 @@ export function ProductsAndServices({
       taxRate: item.taxRate,
       unitOfMeasure: item.unitOfMeasure,
       status: item.status,
+      availableForSale: item.availableForSale !== false,
+      availableForPurchase: item.availableForPurchase !== false,
       stock: item.stock ?? 0,
       minStock: item.minStock ?? 2,
       cost: item.cost ?? 0,
@@ -526,6 +539,14 @@ export function ProductsAndServices({
       return
     }
 
+    if (formData.availableForSale === false && formData.availableForPurchase === false) {
+      toast.warning(
+        'Activa al menos una opción de uso (Disponible para venta o Disponible para compra).',
+        'Uso requerido'
+      )
+      return
+    }
+
     const normalizedSku = formData.sku.trim().toUpperCase()
 
     if (modalMode === 'create') {
@@ -546,6 +567,8 @@ export function ProductsAndServices({
         taxRate: formData.taxRate,
         unitOfMeasure: formData.unitOfMeasure,
         status: formData.status,
+        availableForSale: formData.availableForSale !== false,
+        availableForPurchase: formData.availableForPurchase !== false,
         stock: formData.type === 'product' ? Math.max(0, Number(formData.stock || 0)) : undefined,
         minStock: formData.type === 'product' ? Math.max(0, Number(formData.minStock || 0)) : undefined,
         cost: formData.type === 'product' ? Math.max(0, Number(formData.cost || 0)) : undefined,
@@ -580,6 +603,8 @@ export function ProductsAndServices({
         taxRate: formData.taxRate,
         unitOfMeasure: formData.unitOfMeasure,
         status: formData.status,
+        availableForSale: formData.availableForSale !== false,
+        availableForPurchase: formData.availableForPurchase !== false,
         stock: formData.type === 'product' ? Math.max(0, Number(formData.stock ?? 0)) : undefined,
         minStock: formData.type === 'product' ? Math.max(0, Number(formData.minStock ?? 0)) : undefined,
         cost: formData.type === 'product' ? Math.max(0, Number(formData.cost ?? 0)) : undefined,
@@ -611,21 +636,23 @@ export function ProductsAndServices({
       {/* Top Heading */}
       <div className="crm-section-heading">
         <div>
-          <div className="panel-kicker">MÓDULO DE VENTAS · H2 PILOTO COMERCIAL</div>
+          <div className="panel-kicker">OPERACIONES · CATÁLOGO MAESTRO</div>
           <h2>Catálogo de productos y servicios</h2>
           <p>
-            Centraliza los artículos comercializables, precios de venta, unidades de medida y esquemas de impuestos para tus cotizaciones y pedidos.
+            Centraliza productos inventariables, insumos de compra y servicios compartidos entre Operaciones, Compras y Ventas.
           </p>
         </div>
         <div className="crm-section-heading-actions">
-          {onImportCsv && (
+          {canCreate && onImportCsv && (
             <button type="button" className="button button-secondary" onClick={onImportCsv}>
               <Upload size={14} /> Importar CSV
             </button>
           )}
-          <button className="button button-primary" onClick={handleOpenCreate}>
-            <Plus size={15} /> Nuevo artículo
-          </button>
+          {canCreate && (
+            <button className="button button-primary" onClick={handleOpenCreate}>
+              <Plus size={15} /> Nuevo artículo
+            </button>
+          )}
           <span className="demo-pill">
             <i /> CATÁLOGO ACTIVO
           </span>
@@ -954,6 +981,19 @@ export function ProductsAndServices({
             <option value="Inactivo">Inactivos</option>
           </select>
         </div>
+
+        {/* Usage filter */}
+        <div className="catalog-filter-select">
+          <select
+            value={selectedUsage}
+            onChange={(e) => setSelectedUsage(e.target.value as 'all' | 'sale' | 'purchase')}
+            aria-label="Filtrar por uso en módulos"
+          >
+            <option value="all">Uso: Venta y Compra</option>
+            <option value="sale">Disponible en Ventas</option>
+            <option value="purchase">Disponible en Compras</option>
+          </select>
+        </div>
       </div>
 
       {/* Catalog Table */}
@@ -1038,6 +1078,13 @@ export function ProductsAndServices({
                   <span className={`catalog-type-badge type-${item.type}`}>
                     {item.type === 'product' ? 'Producto' : 'Servicio'}
                   </span>
+                  <div style={{ marginTop: 3, fontSize: 8.5, color: '#7d8a81' }}>
+                    {item.availableForSale !== false && item.availableForPurchase !== false
+                      ? 'Venta · Compra'
+                      : item.availableForSale !== false
+                        ? 'Solo venta'
+                        : 'Solo compra'}
+                  </div>
                 </td>
                 <td className="catalog-cat-cell">
                   {searchQuery.trim()
@@ -1124,32 +1171,38 @@ export function ProductsAndServices({
                         >
                           <Eye size={13} /> Ver detalles
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => handleOpenEdit(item)}
-                        >
-                          <Edit3 size={13} /> Editar artículo
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDuplicate(item)}
-                        >
-                          <Copy size={13} /> Duplicar
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleToggleStatus(item)}
-                        >
-                          {item.status === 'Activo' ? (
-                            <>
-                              <XCircle size={13} /> Desactivar
-                            </>
-                          ) : (
-                            <>
-                              <CheckCircle2 size={13} /> Activar
-                            </>
-                          )}
-                        </button>
+                        {canEdit && (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEdit(item)}
+                          >
+                            <Edit3 size={13} /> Editar artículo
+                          </button>
+                        )}
+                        {canCreate && (
+                          <button
+                            type="button"
+                            onClick={() => handleDuplicate(item)}
+                          >
+                            <Copy size={13} /> Duplicar
+                          </button>
+                        )}
+                        {canEdit && (
+                          <button
+                            type="button"
+                            onClick={() => handleToggleStatus(item)}
+                          >
+                            {item.status === 'Activo' ? (
+                              <>
+                                <XCircle size={13} /> Desactivar
+                              </>
+                            ) : (
+                              <>
+                                <CheckCircle2 size={13} /> Activar
+                              </>
+                            )}
+                          </button>
+                        )}
                         {canDelete && (
                           <button
                             type="button"
@@ -1184,6 +1237,7 @@ export function ProductsAndServices({
                 setSelectedType('all')
                 setSelectedCategory('all')
                 setSelectedStatus('all')
+                setSelectedUsage('all')
               }}
             >
               Restablecer filtros
@@ -1209,12 +1263,12 @@ export function ProductsAndServices({
           >
             <div className="create-modal-heading">
               <div>
-                <div className="panel-kicker">MÓDULO DE VENTAS · CATÁLOGO</div>
+                <div className="panel-kicker">OPERACIONES · CATÁLOGO MAESTRO</div>
                 <h2 id="catalog-modal-title">
-                  {modalMode === 'create' ? 'Nuevo producto o servicio' : 'Editar artículo comercial'}
+                  {modalMode === 'create' ? 'Nuevo producto o servicio' : 'Editar artículo del catálogo'}
                 </h2>
                 <p>
-                  Define las propiedades comerciales, precio de lista, unidad de medida y esquema impositivo para usar en cotizaciones y facturación.
+                  Define propiedades, precios, costos de compra, unidades de medida y disponibilidad para Operaciones, Compras y Ventas.
                 </p>
               </div>
               <button
@@ -1593,10 +1647,35 @@ export function ProductsAndServices({
                       setFormData({ ...formData, status: e.target.value as 'Activo' | 'Inactivo' })
                     }
                   >
-                    <option value="Activo">Activo (Disponible en ventas)</option>
-                    <option value="Inactivo">Inactivo (Oculto en cotizador)</option>
+                    <option value="Activo">Activo (Disponible en operaciones)</option>
+                    <option value="Inactivo">Inactivo (Oculto en selecciones)</option>
                   </select>
                 </label>
+                <div className="form-field">
+                  <span>Disponibilidad por módulo</span>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, paddingTop: 7 }}>
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 10, cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={formData.availableForSale !== false}
+                        onChange={(e) =>
+                          setFormData({ ...formData, availableForSale: e.target.checked })
+                        }
+                      />
+                      <span>Se vende (Ventas)</span>
+                    </label>
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 10, cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={formData.availableForPurchase !== false}
+                        onChange={(e) =>
+                          setFormData({ ...formData, availableForPurchase: e.target.checked })
+                        }
+                      />
+                      <span>Se compra (Compras)</span>
+                    </label>
+                  </div>
+                </div>
               </div>
 
               {/* Modal Actions */}
@@ -1762,6 +1841,17 @@ export function ProductsAndServices({
                       {viewingItem.status}
                     </strong>
                   </div>
+                  <div className="detail-info-row">
+                    <span>Uso habilitado:</span>
+                    <strong>
+                      {[
+                        viewingItem.availableForSale !== false ? 'Ventas' : null,
+                        viewingItem.availableForPurchase !== false ? 'Compras' : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' y ') || 'Ninguno'}
+                    </strong>
+                  </div>
                   {viewingItem.type === 'product' ? (
                     <>
                       <div className="detail-info-row">
@@ -1923,17 +2013,19 @@ export function ProductsAndServices({
                 >
                   Cerrar
                 </button>
-                <button
-                  type="button"
-                  className="button button-primary"
-                  onClick={() => {
-                    const item = viewingItem
-                    setViewingItem(null)
-                    handleOpenEdit(item)
-                  }}
-                >
-                  <Edit3 size={15} /> Editar artículo
-                </button>
+                {canEdit && (
+                  <button
+                    type="button"
+                    className="button button-primary"
+                    onClick={() => {
+                      const item = viewingItem
+                      setViewingItem(null)
+                      handleOpenEdit(item)
+                    }}
+                  >
+                    <Edit3 size={15} /> Editar artículo
+                  </button>
+                )}
               </div>
             </div>
           </section>

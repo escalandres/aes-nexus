@@ -199,7 +199,7 @@ export function getPgPool(): Pool | null {
       ? new Pool({
           connectionString: target.connectionString,
           ssl: target.ssl,
-          max: 10,
+          max: 20,
           idleTimeoutMillis: 30000,
           connectionTimeoutMillis: 15000,
         })
@@ -210,7 +210,7 @@ export function getPgPool(): Pool | null {
           user: target.user,
           password: target.password,
           ssl: target.ssl,
-          max: 10,
+          max: 20,
           idleTimeoutMillis: 30000,
           connectionTimeoutMillis: 15000,
         })
@@ -975,6 +975,62 @@ export async function executePaginatedPgQuery<Row extends QueryResultRow, Mapped
   }
 
   const whereSql = whereClauses.join(' AND ')
+  const sortCol =
+    opts.sortColumnMap[opts.query.sortBy] ||
+    opts.defaultSortColumn ||
+    'updated_at'
+  const sortDir = opts.query.sortDir === 'asc' ? 'ASC' : 'DESC'
+
+  if (opts.query.page <= 1) {
+    const dataParams = [...params, opts.query.pageSize + 1]
+    const dataRes = await queryPg<Row>(
+      `
+        SELECT ${opts.selectColumns}
+        FROM ${opts.table}
+        WHERE ${whereSql}
+        ORDER BY ${sortCol} ${sortDir} NULLS LAST, id DESC
+        LIMIT $${dataParams.length}
+      `,
+      dataParams
+    )
+
+    if (dataRes.rows.length <= opts.query.pageSize) {
+      const totalItems = dataRes.rows.length
+      return {
+        data: dataRes.rows.map(mapRow),
+        meta: {
+          page: 1,
+          pageSize: opts.query.pageSize,
+          totalItems,
+          totalPages: 1,
+          hasNext: false,
+          hasPrev: false,
+          requestId: opts.requestId,
+        },
+      }
+    }
+
+    const countRes = await queryPg<{ total: number }>(
+      `SELECT COUNT(*)::int AS total FROM ${opts.table} WHERE ${whereSql}`,
+      params
+    )
+    const totalItems = countRes.rows[0]?.total ?? dataRes.rows.length
+    const totalPages = Math.max(1, Math.ceil(totalItems / opts.query.pageSize))
+
+    return {
+      data: dataRes.rows.slice(0, opts.query.pageSize).map(mapRow),
+      meta: {
+        page: 1,
+        pageSize: opts.query.pageSize,
+        totalItems,
+        totalPages,
+        hasNext: totalPages > 1,
+        hasPrev: false,
+        requestId: opts.requestId,
+      },
+    }
+  }
+
   const countRes = await queryPg<{ total: number }>(
     `SELECT COUNT(*)::int AS total FROM ${opts.table} WHERE ${whereSql}`,
     params
@@ -983,12 +1039,6 @@ export async function executePaginatedPgQuery<Row extends QueryResultRow, Mapped
   const totalPages = Math.max(1, Math.ceil(totalItems / opts.query.pageSize))
   const safePage = Math.min(Math.max(1, opts.query.page), totalPages)
   const offset = (safePage - 1) * opts.query.pageSize
-
-  const sortCol =
-    opts.sortColumnMap[opts.query.sortBy] ||
-    opts.defaultSortColumn ||
-    'updated_at'
-  const sortDir = opts.query.sortDir === 'asc' ? 'ASC' : 'DESC'
 
   const dataParams = [...params, opts.query.pageSize, offset]
   const dataRes = await queryPg<Row>(

@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo, useRef, type FormEvent } from 'react'
+import { useCallback, useEffect, useState, useMemo, useRef, type FormEvent } from 'react'
 import {
   ArrowRight, ArrowUpRight, Bell, BellRing, BriefcaseBusiness,
   ChevronDown, CircleHelp, Clock3, Edit3, Eye,
@@ -20,6 +20,7 @@ import { CrmActivitiesSection } from './components/CrmActivitiesSection'
 import { ExecutiveDashboard } from './components/ExecutiveDashboard'
 import { createClientApi, type ClientAddress } from './services/clientService'
 import { apiRequest } from './services/apiClient'
+import { beginBackendRequest, type FinishBackendRequest } from './services/requestLoaderStore'
 import {
   getInMemoryAuthSession,
   isSessionOnboardingPending,
@@ -101,7 +102,14 @@ import { QuotesSection } from './components/QuotesSection'
 import { OrdersSection } from './components/OrdersSection'
 import { SalesInvoices } from './components/SalesInvoices'
 import { SalesOverview } from './components/SalesOverview'
-import { initialQuotes, initialOrders, type Quote, type SalesOrder, type SalesSectionTab } from './data/sales'
+import {
+  initialQuotes,
+  initialOrders,
+  type Quote,
+  type SalesOrder,
+  type SalesSectionTab,
+  type OperationsSectionTab,
+} from './data/sales'
 import { initialProductsAndServices, type ProductServiceItem } from './data/products'
 import {
   deriveSyncedProducts,
@@ -260,6 +268,7 @@ import {
   deleteSupplierReturnApi,
   deleteTransferApi,
   deleteVendorRecordApi,
+  fromIsoToShortDate,
   hydrateErpWorkspaceFromApi,
   isApiAuthenticated,
   isUuid,
@@ -280,6 +289,7 @@ import {
   syncSubsidiariesDiffApi,
   syncSupplierBankAccountsApi,
   syncTransfersDiffApi,
+  toIsoDate,
   toggleBudgetApi,
   toggleRecurringExpenseApi,
   transitionCustomerReturnApi,
@@ -355,9 +365,9 @@ const sections: { labelKey: TranslationKey; items: { name: string; labelKey: Tra
 
 const moduleDetails = {
   CRM: { icon: Users, phase: 'H2 · Piloto comercial', description: 'Centraliza las relaciones y el seguimiento comercial de tu organización.', areas: ['Empresas y contactos', 'Empleados y colaboradores', 'Nómina de empleados', 'Oportunidades y pipeline', 'Actividades y seguimiento'] },
-  Ventas: { icon: ShoppingBag, phase: 'H2 · Piloto comercial', description: 'Acompaña el proceso desde una cotización y pedido hasta la factura de venta sincronizada con Finanzas.', areas: ['Catálogo de productos y servicios', 'Cotizaciones y aprobaciones', 'Pedidos de venta', 'Facturas de venta y CxC'] },
+  Ventas: { icon: ShoppingBag, phase: 'H2 · Piloto comercial', description: 'Acompaña el proceso desde una cotización y pedido hasta la factura de venta sincronizada con Finanzas.', areas: ['Cotizaciones y aprobaciones', 'Pedidos de venta', 'Facturas de venta y CxC', 'Devoluciones de clientes'] },
   Compras: { icon: ShoppingCart, phase: 'H3 · MVP operativo', description: 'Centraliza requisiciones internas, órdenes de compra a proveedores, recepciones en almacén y facturas sincronizadas con Finanzas.', areas: ['Requisiciones y aprobación', 'Órdenes de compra', 'Recepciones en andén', 'Facturas de proveedor (CxP)'] },
-  Operaciones: { icon: WarehouseIcon, phase: 'H3 · MVP operativo', description: 'Organiza el movimiento de productos desde compras y recepción hasta la entrega.', areas: ['Inventario por almacén', 'Traslados entre ubicaciones', 'Compras y recepciones', 'Entregas y devoluciones'] },
+  Operaciones: { icon: WarehouseIcon, phase: 'H3 · MVP operativo', description: 'Organiza el catálogo maestro, existencias por almacén, compras operativas y entregas.', areas: ['Inventario por almacén', 'Catálogo de productos y servicios', 'Traslados entre ubicaciones', 'Compras, recepciones y entregas'] },
   Finanzas: { icon: WalletCards, phase: 'H3 · MVP operativo', description: 'Da seguimiento a saldos, cobros, pagos y gastos con finanzas operativas.', areas: ['Cuentas por cobrar y cobros', 'Cuentas por pagar', 'Gastos y reportes'] },
   Gastos: { icon: Receipt, phase: 'OPS · Control de egresos', description: 'Control integral de egresos, flujo de autorización y pago, presupuestos por naturaleza y plantillas recurrentes.', areas: ['Resumen y control', 'Registro y pólizas', 'Presupuestos y alertas', 'Gastos recurrentes'] },
   Reportes: { icon: BarChart3, phase: 'BI · Analítica ERP', description: 'Inteligencia financiera y operativa consolidada en tiempo real con exportación CSV e impresión.', areas: ['Resumen ejecutivo', 'Estado de Resultados', 'Finanzas y Tesorería', 'CxP y Pagos EBP', 'Ventas, Inventario y Nómina'] },
@@ -872,9 +882,7 @@ const crmSectionFromPath = (pathname: string) =>
     : 'Resumen'
 
 const salesSectionFromPath = (pathname: string): SalesSectionTab =>
-  pathname === '/sales/quotes' || pathname === '/ventas/cotizaciones'
-    ? 'Cotizaciones'
-    : pathname === '/sales/orders' || pathname === '/ventas/pedidos'
+  pathname === '/sales/orders' || pathname === '/ventas/pedidos'
     ? 'Pedidos'
     : pathname === '/sales/invoices' || pathname === '/ventas/facturas'
     ? 'Facturas'
@@ -882,10 +890,12 @@ const salesSectionFromPath = (pathname: string): SalesSectionTab =>
     ? 'Devoluciones'
     : pathname === '/sales/summary' || pathname === '/ventas/resumen'
     ? 'Resumen'
-    : 'Catálogo'
+    : 'Cotizaciones'
 
-const operationsSectionFromPath = (pathname: string) =>
-  pathname === '/operations/transfers' || pathname === '/operations/traslados' || pathname === '/operaciones/traslados'
+const operationsSectionFromPath = (pathname: string): OperationsSectionTab =>
+  pathname === '/operations/inventory' || pathname === '/operations/inventario' || pathname === '/operaciones/inventario'
+    ? 'Inventario'
+    : pathname === '/operations/transfers' || pathname === '/operations/traslados' || pathname === '/operaciones/traslados'
     ? 'Traslados'
     : pathname === '/operations/purchases' || pathname === '/operations/compras' || pathname === '/operaciones/compras'
     ? 'Compras'
@@ -893,7 +903,7 @@ const operationsSectionFromPath = (pathname: string) =>
     ? 'Entregas'
     : pathname === '/operations/summary' || pathname === '/operations/resumen' || pathname === '/operaciones/resumen'
     ? 'Resumen'
-    : 'Inventario'
+    : 'Catálogo'
 
 const financeSectionFromPath = (pathname: string) =>
   pathname === '/finance/accounting' || pathname === '/finance/cuentas-contables' || pathname === '/finanzas/cuentas-contables'
@@ -967,9 +977,10 @@ const subsidiaryIdFromPath = (pathname: string): string | null => {
 interface AppContentProps {
   authSession: AuthSession
   onLogout: () => void
+  onWorkspaceHydrationStarted?: () => void
 }
 
-function AppContent({ authSession, onLogout }: AppContentProps) {
+function AppContent({ authSession, onLogout, onWorkspaceHydrationStarted }: AppContentProps) {
   const toast = useToast()
   const {
     t,
@@ -986,7 +997,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
   const [crmSection, setCrmSection] = useState(() => crmSectionFromPath(window.location.pathname))
   const [salesSection, setSalesSection] = useState<SalesSectionTab>(() => salesSectionFromPath(window.location.pathname))
   const [purchasesSection, setPurchasesSection] = useState<PurchasesSectionTab>(() => purchasesSectionFromPath(window.location.pathname))
-  const [operationsSection, setOperationsSection] = useState<'Inventario' | 'Traslados' | 'Compras' | 'Entregas' | 'Resumen'>(() => operationsSectionFromPath(window.location.pathname))
+  const [operationsSection, setOperationsSection] = useState<OperationsSectionTab>(() => operationsSectionFromPath(window.location.pathname))
   const [financeSection, setFinanceSection] = useState<'Cobros' | 'Pagos' | 'Pagos Bancarios' | 'Cuentas contables' | 'Resumen'>(() => financeSectionFromPath(window.location.pathname))
   const [expensesSection, setExpensesSection] = useState<ExpensesSectionTab>(() => expensesSectionFromPath(window.location.pathname))
   const [reportsSection, setReportsSection] = useState<ReportsSectionTab>(() => reportsSectionFromPath(window.location.pathname))
@@ -2581,7 +2592,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
         'Artículo registrado y sincronizado'
       )
     } else {
-      toast.success(`"${newItem.name}" se guardó en el catálogo de ventas.`, 'Servicio registrado')
+      toast.success(`"${newItem.name}" se guardó en el catálogo maestro.`, 'Servicio registrado')
     }
 
     runApiSync(
@@ -2600,7 +2611,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
       crudOperation: 'CREATE',
       entityType: newItem.type === 'product' ? 'Producto' : 'Servicio',
       entityId: newItem.id,
-      action: 'Alta en catálogo comercial',
+      action: 'Alta en catálogo maestro',
       detail: `${newItem.sku} · ${newItem.name} · ${money(newItem.unitPrice)}`,
       user: activeSessionProfile.name,
       userId: activeActorUserId,
@@ -5293,10 +5304,18 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
   useEffect(() => {
     if (!authSession.token) {
       setIsHydratingWorkspace(false)
+      onWorkspaceHydrationStarted?.()
       return
     }
     let cancelled = false
     setIsHydratingWorkspace(true)
+    const finishHydrationLoader = beginBackendRequest({
+      title: 'Sincronizando tu espacio de trabajo...',
+      detail: 'Cargando módulos operativos, finanzas y panel ejecutivo.',
+      kind: 'sync',
+      minVisibleMs: 320,
+    })
+    onWorkspaceHydrationStarted?.()
     const hydratePromise = hydrateErpWorkspaceFromApi(hydrationContextRef.current)
       .then((hydrated) => {
         if (cancelled) return
@@ -5485,13 +5504,23 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
       })
 
     void Promise.allSettled([hydratePromise, summaryPromise]).finally(() => {
-      if (!cancelled) setIsHydratingWorkspace(false)
+      if (!cancelled) {
+        setIsHydratingWorkspace(false)
+        if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+          window.requestAnimationFrame(() => finishHydrationLoader())
+        } else {
+          finishHydrationLoader()
+        }
+      } else {
+        finishHydrationLoader()
+      }
     })
 
     return () => {
       cancelled = true
+      finishHydrationLoader()
     }
-  }, [authSession.token, authSession.activeOrganizationId])
+  }, [authSession.token, authSession.activeOrganizationId, onWorkspaceHydrationStarted])
 
   const handleUpdateQuotesSynced = (updater: Quote[] | ((prev: Quote[]) => Quote[])) => {
     const prev = quotesRef.current
@@ -5941,7 +5970,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
         activeSessionProfile.isActive,
         activeSectionAccess
       )
-      setSalesSection((first as typeof salesSection) || 'Catálogo')
+      setSalesSection((first as typeof salesSection) || 'Cotizaciones')
     }
     if (page === 'CRM') {
       const first = getFirstAccessibleSection(
@@ -5971,7 +6000,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
         activeSessionProfile.isActive,
         activeSectionAccess
       )
-      setOperationsSection((first as typeof operationsSection) || 'Inventario')
+      setOperationsSection((first as typeof operationsSection) || 'Catálogo')
     }
     if (page === 'Finanzas') {
       const first = getFirstAccessibleSection(
@@ -6192,7 +6221,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
     if (window.location.pathname !== route) window.history.pushState({}, '', route)
   }
 
-  const navigateToOperationsSection = (section: 'Inventario' | 'Traslados' | 'Compras' | 'Entregas' | 'Resumen') => {
+  const navigateToOperationsSection = (section: OperationsSectionTab) => {
     if (
       !canAccessSection(
         'Operaciones',
@@ -6209,7 +6238,9 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
     setActivePage('Operaciones')
     setOperationsSection(section)
     const route =
-      section === 'Traslados'
+      section === 'Inventario'
+        ? '/operations/inventory'
+        : section === 'Traslados'
         ? '/operations/transfers'
         : section === 'Compras'
         ? '/operations/purchases'
@@ -7421,7 +7452,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
     }
 
     // 5. Ventas, compras, inventario, finanzas operativas y gastos
-    if (canViewSec('Ventas', 'Catálogo')) {
+    if (canViewSec('Operaciones', 'Catálogo')) {
       syncedProducts.forEach((prod) => {
         const stockText =
           prod.type === 'product' ? ` · Stock ${prod.stock ?? 0} ${prod.unitOfMeasure}` : ''
@@ -7438,7 +7469,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
           onSelect: () => {
             setMenuOpen(false)
             setPresetCatalogSearchSku(prod.sku)
-            navigateToSalesSection('Catálogo')
+            navigateToOperationsSection('Catálogo')
           },
         })
       })
@@ -8229,44 +8260,44 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
         </nav>
 
         <div className="sidebar-spacer" />
-        <button
-          type="button"
-          className={`progress-card ${isAllSetupComplete ? 'is-complete' : ''}`}
-          onClick={() => setIsSetupChecklistOpen(true)}
-          aria-label={`${isAllSetupComplete ? t('nav.progressTitleComplete') : t('nav.progressTitle')}: ${t('nav.progressStepsDynamic', { completed: completedSetupCount, total: totalSetupCount })}`}
-        >
-          <div className="progress-heading">
-            <span className="progress-heading-label">
-              {isAllSetupComplete ? <CheckCircle2 size={15} /> : <Sparkles size={15} />}
-              <span>{isAllSetupComplete ? t('nav.progressTitleComplete') : t('nav.progressTitle')}</span>
-            </span>
-            <strong className="progress-pct">{setupProgressPercent}%</strong>
-          </div>
-          <p>
-            {isAllSetupComplete
-              ? t('nav.progressBodyComplete')
-              : completedSetupCount >= 3
-              ? t(
-                  remainingSetupCount === 1
-                    ? 'nav.progressBodyAlmost'
-                    : 'nav.progressBodyAlmostPlural',
-                  { remaining: remainingSetupCount }
-                )
-              : t('nav.progressBody')}
-          </p>
-          <div className="progress-track">
-            <span style={{ width: `${setupProgressPercent}%` }} />
-          </div>
-          <small className="progress-meta-row">
-            <span>
-              {t('nav.progressStepsDynamic', {
-                completed: completedSetupCount,
-                total: totalSetupCount,
-              })}
-            </span>
-            <span className="progress-checklist-link">{t('nav.progressViewChecklist')}</span>
-          </small>
-        </button>
+        {!isAllSetupComplete && setupProgressPercent < 100 && (
+          <button
+            type="button"
+            className="progress-card"
+            onClick={() => setIsSetupChecklistOpen(true)}
+            aria-label={`${t('nav.progressTitle')}: ${t('nav.progressStepsDynamic', { completed: completedSetupCount, total: totalSetupCount })}`}
+          >
+            <div className="progress-heading">
+              <span className="progress-heading-label">
+                <Sparkles size={15} />
+                <span>{t('nav.progressTitle')}</span>
+              </span>
+              <strong className="progress-pct">{setupProgressPercent}%</strong>
+            </div>
+            <p>
+              {completedSetupCount >= 3
+                ? t(
+                    remainingSetupCount === 1
+                      ? 'nav.progressBodyAlmost'
+                      : 'nav.progressBodyAlmostPlural',
+                    { remaining: remainingSetupCount }
+                  )
+                : t('nav.progressBody')}
+            </p>
+            <div className="progress-track">
+              <span style={{ width: `${setupProgressPercent}%` }} />
+            </div>
+            <small className="progress-meta-row">
+              <span>
+                {t('nav.progressStepsDynamic', {
+                  completed: completedSetupCount,
+                  total: totalSetupCount,
+                })}
+              </span>
+              <span className="progress-checklist-link">{t('nav.progressViewChecklist')}</span>
+            </small>
+          </button>
+        )}
         <button
           type="button"
           className={`nav-item quiet ${activePage === 'Centro de ayuda' ? 'active' : ''}`}
@@ -8487,7 +8518,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
       <main className="main-area">
         <header className="topbar">
           <button className="icon-button mobile-menu" aria-label="Abrir menú" onClick={() => setMenuOpen(true)}><Menu size={19} /></button>
-          <div className="breadcrumbs"><span>AES Nexus</span><span className="crumb-slash">/</span><strong>{activePage === 'Inicio' ? t('nav.home') : activePage === 'CRM' ? t('nav.crm') : activePage === 'Ventas' ? t('nav.sales') : activePage === 'Compras' ? t('nav.purchases') : activePage === 'Operaciones' ? t('nav.operations') : activePage === 'Finanzas' ? t('nav.finance') : activePage === 'Gastos' ? t('nav.expenses') : activePage === 'Reportes' ? t('nav.reports') : activePage === 'Administración' ? t('nav.admin') : activePage === 'Configuración' ? t('nav.settings') : activePage === 'Centro de ayuda' ? t('nav.help') : activePage}</strong>{activePage === 'CRM' ? <> <span className="crumb-slash">/</span> <span>{crmSection === 'Clientes' ? t('tabs.crm.clients') : crmSection === 'Proveedores' ? t('tabs.crm.suppliers') : crmSection === 'Empleados' ? t('tabs.crm.employees') : crmSection === 'Nómina' ? t('tabs.crm.payroll') : crmSection === 'Oportunidades' ? t('tabs.crm.opportunities') : crmSection === 'Actividades' ? t('tabs.crm.activities') : t('tabs.crm.summary')}</span> </> : activePage === 'Ventas' ? <> <span className="crumb-slash">/</span> <span>{salesSection === 'Catálogo' ? t('tabs.sales.catalog') : salesSection === 'Cotizaciones' ? t('tabs.sales.quotes') : salesSection === 'Pedidos' ? t('tabs.sales.orders') : salesSection === 'Facturas' ? t('tabs.sales.invoices') : salesSection === 'Devoluciones' ? t('tabs.sales.returns') : t('tabs.sales.summary')}</span> </> : activePage === 'Compras' ? <> <span className="crumb-slash">/</span> <span>{purchasesSection === 'Requisiciones' ? t('tabs.purchases.requisitions') : purchasesSection === 'Órdenes de compra' ? t('tabs.purchases.orders') : purchasesSection === 'Recepciones' ? t('tabs.purchases.receptions') : purchasesSection === 'Facturas' ? t('tabs.purchases.invoices') : purchasesSection === 'Devoluciones' ? t('tabs.purchases.returns') : t('tabs.purchases.summary')}</span> </> : activePage === 'Operaciones' ? <> <span className="crumb-slash">/</span> <span>{operationsSection === 'Inventario' ? t('tabs.ops.inventory') : operationsSection === 'Traslados' ? t('tabs.ops.transfers') : operationsSection === 'Compras' ? t('tabs.ops.purchases') : operationsSection === 'Entregas' ? t('tabs.ops.deliveries') : t('tabs.ops.summary')}</span> </> : activePage === 'Finanzas' ? <> <span className="crumb-slash">/</span> <span>{financeSection === 'Cobros' ? t('tabs.fin.receivables') : financeSection === 'Pagos' ? t('tabs.fin.payables') : financeSection === 'Pagos Bancarios' ? t('tabs.fin.ebp') : financeSection === 'Cuentas contables' ? t('tabs.fin.accounting') : t('tabs.fin.summary')}</span> </> : activePage === 'Gastos' ? <> <span className="crumb-slash">/</span> <span>{expensesSection === 'Registro y pólizas' ? t('tabs.expenses.ledger') : expensesSection === 'Presupuestos y alertas' ? t('tabs.expenses.budgets') : expensesSection === 'Gastos recurrentes' ? t('tabs.expenses.recurring') : t('tabs.expenses.summary')}</span> </> : activePage === 'Reportes' ? <> <span className="crumb-slash">/</span> <span>{reportsSection === 'Estado de Resultados' ? t('tabs.reports.incomeStatement') : reportsSection === 'Finanzas y Tesorería' ? t('tabs.reports.financial') : reportsSection === 'CxP y Pagos EBP' ? t('tabs.reports.payablesEbp') : reportsSection === 'Ventas y CxC' ? t('tabs.reports.sales') : reportsSection === 'Compras e Inventario' ? t('tabs.reports.inventory') : reportsSection === 'Nómina y RRHH' ? t('tabs.reports.payroll') : t('tabs.reports.executive')}</span> </> : activePage === 'Administración' ? <> <span className="crumb-slash">/</span> <span>{adminSection === 'Subsidiarias' ? t('tabs.admin.subsidiaries') : adminSection === 'Departamentos' ? t('tabs.admin.departments') : adminSection === 'Ubicaciones' ? t('tabs.admin.locations') : adminSection === 'Flujos de devoluciones' ? t('tabs.admin.returnWorkflows') : adminSection === 'Historial de Auditoría' ? t('tabs.admin.audit') : t('tabs.admin.summary')}</span> {adminSection === 'Subsidiarias' && selectedSubsidiaryId ? <> <span className="crumb-slash">/</span> <span>{selectedSubsidiaryId === '__new__' ? 'Nueva subsidiaria' : subsidiaries.find((s) => s.id === selectedSubsidiaryId)?.code || selectedSubsidiaryId}</span> </> : null} </> : null}</div>
+          <div className="breadcrumbs"><span>AES Nexus</span><span className="crumb-slash">/</span><strong>{activePage === 'Inicio' ? t('nav.home') : activePage === 'CRM' ? t('nav.crm') : activePage === 'Ventas' ? t('nav.sales') : activePage === 'Compras' ? t('nav.purchases') : activePage === 'Operaciones' ? t('nav.operations') : activePage === 'Finanzas' ? t('nav.finance') : activePage === 'Gastos' ? t('nav.expenses') : activePage === 'Reportes' ? t('nav.reports') : activePage === 'Administración' ? t('nav.admin') : activePage === 'Configuración' ? t('nav.settings') : activePage === 'Centro de ayuda' ? t('nav.help') : activePage}</strong>{activePage === 'CRM' ? <> <span className="crumb-slash">/</span> <span>{crmSection === 'Clientes' ? t('tabs.crm.clients') : crmSection === 'Proveedores' ? t('tabs.crm.suppliers') : crmSection === 'Empleados' ? t('tabs.crm.employees') : crmSection === 'Nómina' ? t('tabs.crm.payroll') : crmSection === 'Oportunidades' ? t('tabs.crm.opportunities') : crmSection === 'Actividades' ? t('tabs.crm.activities') : t('tabs.crm.summary')}</span> </> : activePage === 'Ventas' ? <> <span className="crumb-slash">/</span> <span>{salesSection === 'Cotizaciones' ? t('tabs.sales.quotes') : salesSection === 'Pedidos' ? t('tabs.sales.orders') : salesSection === 'Facturas' ? t('tabs.sales.invoices') : salesSection === 'Devoluciones' ? t('tabs.sales.returns') : t('tabs.sales.summary')}</span> </> : activePage === 'Compras' ? <> <span className="crumb-slash">/</span> <span>{purchasesSection === 'Requisiciones' ? t('tabs.purchases.requisitions') : purchasesSection === 'Órdenes de compra' ? t('tabs.purchases.orders') : purchasesSection === 'Recepciones' ? t('tabs.purchases.receptions') : purchasesSection === 'Facturas' ? t('tabs.purchases.invoices') : purchasesSection === 'Devoluciones' ? t('tabs.purchases.returns') : t('tabs.purchases.summary')}</span> </> : activePage === 'Operaciones' ? <> <span className="crumb-slash">/</span> <span>{operationsSection === 'Inventario' ? t('tabs.ops.inventory') : operationsSection === 'Catálogo' ? t('tabs.ops.catalog') : operationsSection === 'Traslados' ? t('tabs.ops.transfers') : operationsSection === 'Compras' ? t('tabs.ops.purchases') : operationsSection === 'Entregas' ? t('tabs.ops.deliveries') : t('tabs.ops.summary')}</span> </> : activePage === 'Finanzas' ? <> <span className="crumb-slash">/</span> <span>{financeSection === 'Cobros' ? t('tabs.fin.receivables') : financeSection === 'Pagos' ? t('tabs.fin.payables') : financeSection === 'Pagos Bancarios' ? t('tabs.fin.ebp') : financeSection === 'Cuentas contables' ? t('tabs.fin.accounting') : t('tabs.fin.summary')}</span> </> : activePage === 'Gastos' ? <> <span className="crumb-slash">/</span> <span>{expensesSection === 'Registro y pólizas' ? t('tabs.expenses.ledger') : expensesSection === 'Presupuestos y alertas' ? t('tabs.expenses.budgets') : expensesSection === 'Gastos recurrentes' ? t('tabs.expenses.recurring') : t('tabs.expenses.summary')}</span> </> : activePage === 'Reportes' ? <> <span className="crumb-slash">/</span> <span>{reportsSection === 'Estado de Resultados' ? t('tabs.reports.incomeStatement') : reportsSection === 'Finanzas y Tesorería' ? t('tabs.reports.financial') : reportsSection === 'CxP y Pagos EBP' ? t('tabs.reports.payablesEbp') : reportsSection === 'Ventas y CxC' ? t('tabs.reports.sales') : reportsSection === 'Compras e Inventario' ? t('tabs.reports.inventory') : reportsSection === 'Nómina y RRHH' ? t('tabs.reports.payroll') : t('tabs.reports.executive')}</span> </> : activePage === 'Administración' ? <> <span className="crumb-slash">/</span> <span>{adminSection === 'Subsidiarias' ? t('tabs.admin.subsidiaries') : adminSection === 'Departamentos' ? t('tabs.admin.departments') : adminSection === 'Ubicaciones' ? t('tabs.admin.locations') : adminSection === 'Flujos de devoluciones' ? t('tabs.admin.returnWorkflows') : adminSection === 'Historial de Auditoría' ? t('tabs.admin.audit') : t('tabs.admin.summary')}</span> {adminSection === 'Subsidiarias' && selectedSubsidiaryId ? <> <span className="crumb-slash">/</span> <span>{selectedSubsidiaryId === '__new__' ? 'Nueva subsidiaria' : subsidiaries.find((s) => s.id === selectedSubsidiaryId)?.code || selectedSubsidiaryId}</span> </> : null} </> : null}</div>
           <div className="topbar-actions">
             <span className="demo-pill"><i /> {t('topbar.demo')}</span>
 
@@ -8715,7 +8746,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                             )
                           } else if (notice.targetModule === 'Operaciones') {
                             navigateToOperationsSection(
-                              notice.targetSection as 'Inventario' | 'Traslados' | 'Compras' | 'Entregas' | 'Resumen'
+                              notice.targetSection as OperationsSectionTab
                             )
                           } else if (notice.targetModule === 'Finanzas') {
                             if (notice.targetSection === 'Gastos') {
@@ -8736,7 +8767,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                             )
                           } else {
                             navigateToSalesSection(
-                              notice.targetSection as 'Catálogo' | 'Cotizaciones' | 'Pedidos' | 'Facturas' | 'Resumen'
+                              notice.targetSection as SalesSectionTab
                             )
                           }
                         }
@@ -9271,7 +9302,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
               ) : crmSection === 'Oportunidades' ? <>
                 <div className="crm-section-heading"><div><div className="panel-kicker">SEGUIMIENTO COMERCIAL</div><h2>Oportunidades</h2><p>Da seguimiento a las conversaciones que pueden convertirse en negocio.</p></div><div className="crm-section-heading-actions"><button type="button" className="button button-secondary" onClick={handleExportOpportunitiesCsv} title={`Exportar ${opportunityRecords.length} oportunidades a CSV UTF-8`}><Download size={14} /> Exportar CSV</button>{canCreateInSection('CRM', 'Oportunidades', activeSectionAccess, isFullAdmin, activeSessionProfile.isActive) && <button className="button button-primary" onClick={() => openCreate('opportunity')}><Plus size={15} /> Nueva oportunidad</button>}<span className="demo-pill"><i /> DATOS DEMO</span></div></div>
                 <div className="opportunity-summary"><article><span className="kpi-icon"><Target size={17} /></span><div><strong>{opportunityRecords.length}</strong><small>Abiertas</small></div></article><article><span className="kpi-icon icon-sand"><BriefcaseBusiness size={17} /></span><div><strong>{money(opportunityRecords.reduce((total, opportunity) => total + opportunity.value, 0))}</strong><small>Valor del pipeline</small></div></article><article><span className="kpi-icon icon-green"><ArrowUpRight size={17} /></span><div><strong>32%</strong><small>Tasa de conversión</small></div></article></div>
-                <div className="opportunities-board"><div className="opportunities-board-heading"><h3>Pipeline reciente</h3>{canCreateInSection('CRM', 'Oportunidades', activeSectionAccess, isFullAdmin, activeSessionProfile.isActive) && <button className="button button-secondary" onClick={() => openCreate('opportunity')}><Plus size={14} /> Nueva oportunidad</button>}</div><div className="opportunities-list">{opportunityRecords.map((opportunity, oppIdx) => <article className="opportunity-row" key={`${opportunity.company}-${opportunity.date}-${oppIdx}`}><div className={`company-avatar ${opportunity.color}`}>{opportunity.initials}</div><div className="opportunity-main"><strong>{opportunity.company}</strong><span>{opportunity.person}</span></div><span className={`stage-badge stage-${opportunity.stageTone}`}><i />{opportunity.stage}</span><strong className="opportunity-value">{money(opportunity.value)}</strong><span className="date-cell">{opportunity.date}</span>{canEditInSection('CRM', 'Oportunidades', activeSectionAccess, isFullAdmin, activeSessionProfile.isActive) && <button className="button-icon-action" aria-label={`Editar oportunidad ${opportunity.company}`} title="Editar o eliminar oportunidad" onClick={() => { setConfirmDeleteOpp(false); setEditingOpportunity({ index: oppIdx, company: opportunity.company, person: opportunity.person, value: String(opportunity.value), stage: opportunity.stage, date: opportunity.date }) }}><Edit3 size={12} /> Editar</button>}</article>)}</div></div>
+                <div className="opportunities-board"><div className="opportunities-board-heading"><h3>Pipeline reciente</h3>{canCreateInSection('CRM', 'Oportunidades', activeSectionAccess, isFullAdmin, activeSessionProfile.isActive) && <button className="button button-secondary" onClick={() => openCreate('opportunity')}><Plus size={14} /> Nueva oportunidad</button>}</div><div className="opportunities-list">{opportunityRecords.map((opportunity, oppIdx) => <article className="opportunity-row" key={`${opportunity.company}-${opportunity.date}-${oppIdx}`}><div className={`company-avatar ${opportunity.color}`}>{opportunity.initials}</div><div className="opportunity-main"><strong>{opportunity.company}</strong><span>{opportunity.person}</span></div><span className={`stage-badge stage-${opportunity.stageTone}`}><i />{opportunity.stage}</span><strong className="opportunity-value">{money(opportunity.value)}</strong><span className="date-cell">{opportunity.date}</span>{canEditInSection('CRM', 'Oportunidades', activeSectionAccess, isFullAdmin, activeSessionProfile.isActive) && <button className="button-icon-action" aria-label={`Editar oportunidad ${opportunity.company}`} title="Editar o eliminar oportunidad" onClick={() => { setConfirmDeleteOpp(false); setEditingOpportunity({ index: oppIdx, company: opportunity.company, person: opportunity.person, value: String(opportunity.value), stage: opportunity.stage, date: toIsoDate(opportunity.date, true) }) }}><Edit3 size={12} /> Editar</button>}</article>)}</div></div>
               </> : crmSection === 'Actividades' ? (
                 <CrmActivitiesSection
                   activities={activityRecords}
@@ -9714,14 +9745,6 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
               </div>
               {notice && <div className="notice" role="status">{notice}<button aria-label={t('common.close')} onClick={() => setNotice('')}><X size={15} /></button></div>}
               <nav className="crm-tabs" aria-label="Secciones de Ventas">
-                {canAccessSection('Ventas', 'Catálogo', activeCapabilities, isFullAdmin, activeSessionProfile.isActive, activeSectionAccess) && (
-                  <button
-                    className={salesSection === 'Catálogo' ? 'active' : ''}
-                    onClick={() => navigateToSalesSection('Catálogo')}
-                  >
-                    {t('tabs.sales.catalog')}
-                  </button>
-                )}
                 {canAccessSection('Ventas', 'Cotizaciones', activeCapabilities, isFullAdmin, activeSessionProfile.isActive, activeSectionAccess) && (
                   <button
                     className={salesSection === 'Cotizaciones' ? 'active' : ''}
@@ -9764,45 +9787,10 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                 )}
               </nav>
 
-              {salesSection === 'Catálogo' ? (
-                <ProductsAndServices
-                  items={syncedProducts}
-                  inventory={effectiveInventory}
-                  warehouses={warehouses}
-                  initialSearchQuery={presetCatalogSearchSku}
-                  onClearInitialSearch={() => setPresetCatalogSearchSku('')}
-                  canDelete={canDeleteInSection(
-                    'Ventas',
-                    'Catálogo',
-                    activeSectionAccess,
-                    isFullAdmin,
-                    activeSessionProfile.isActive
-                  )}
-                  onCreateItem={handleCreateCatalogItem}
-                  onUpdateItem={handleUpdateCatalogItem}
-                  onDuplicateItem={handleDuplicateCatalogItem}
-                  onToggleStatus={handleToggleCatalogStatus}
-                  onDeleteItem={handleDeleteCatalogItem}
-                  onImportCsv={
-                    canCreateInSection(
-                      'Ventas',
-                      'Catálogo',
-                      activeSectionAccess,
-                      isFullAdmin,
-                      activeSessionProfile.isActive
-                    )
-                      ? () => setCsvImportModalEntity('products')
-                      : undefined
-                  }
-                  onNavigateToInventory={(sku) => {
-                    if (sku) setPresetInventorySearchSku(sku)
-                    navigateToOperationsSection('Inventario')
-                  }}
-                />
-              ) : salesSection === 'Cotizaciones' ? (
+              {salesSection === 'Cotizaciones' ? (
                 <QuotesSection
                   quotes={quotes}
-                  products={syncedProducts}
+                  products={syncedProducts.filter((p) => p.availableForSale !== false)}
                   onUpdateQuotes={handleUpdateQuotesSynced}
                   onConvertToOrder={handleConvertToOrder}
                   onDeleteQuote={
@@ -9843,7 +9831,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
               ) : salesSection === 'Pedidos' ? (
                 <OrdersSection
                   orders={orders}
-                  products={syncedProducts}
+                  products={syncedProducts.filter((p) => p.availableForSale !== false)}
                   onUpdateOrders={handleUpdateOrdersSynced}
                   onDeleteOrder={
                     canDeleteInSection(
@@ -9895,7 +9883,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                 <SalesInvoices
                   receivables={receivables}
                   orders={orders}
-                  products={syncedProducts}
+                  products={syncedProducts.filter((p) => p.availableForSale !== false)}
                   clientsList={clientRecords.map((c) => ({
                     company: c.company,
                     name: c.name,
@@ -9953,14 +9941,16 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                   orders={orders}
                   receivables={receivables}
                   warehouses={warehouses}
-                  catalogProducts={syncedProducts.map((p) => ({
-                    id: p.id,
-                    sku: p.sku,
-                    name: p.name,
-                    price: p.unitPrice ?? 0,
-                    taxRate: p.taxRate,
-                    unitOfMeasure: p.unitOfMeasure,
-                  }))}
+                  catalogProducts={syncedProducts
+                    .filter((p) => p.availableForSale !== false)
+                    .map((p) => ({
+                      id: p.id,
+                      sku: p.sku,
+                      name: p.name,
+                      price: p.unitPrice ?? 0,
+                      taxRate: p.taxRate,
+                      unitOfMeasure: p.unitOfMeasure,
+                    }))}
                   currentUserName={activeSessionProfile.name}
                   userRoleIds={activeSessionProfile.roles}
                   isFullAdmin={isFullAdmin}
@@ -10016,8 +10006,20 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                   quotes={quotes}
                   orders={orders}
                   receivables={receivables}
-                  products={syncedProducts}
+                  products={syncedProducts.filter((p) => p.availableForSale !== false)}
                   onNavigateSection={(sec) => navigateToSalesSection(sec)}
+                  onNavigateToCatalog={
+                    canAccessSection(
+                      'Operaciones',
+                      'Catálogo',
+                      activeCapabilities,
+                      isFullAdmin,
+                      activeSessionProfile.isActive,
+                      activeSectionAccess
+                    )
+                      ? () => navigateToOperationsSection('Catálogo')
+                      : undefined
+                  }
                   onOpenNewQuote={() => navigateToSalesSection('Cotizaciones')}
                   onOpenNewOrder={() => navigateToSalesSection('Pedidos')}
                 />
@@ -10191,13 +10193,15 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                   requisitions={requisitions}
                   warehouses={warehouses}
                   inventory={effectiveInventory}
-                  catalogProducts={syncedProducts.map((p) => ({
-                    id: p.id,
-                    sku: p.sku,
-                    name: p.name,
-                    cost: p.cost ?? 0,
-                    unitOfMeasure: p.unitOfMeasure,
-                  }))}
+                  catalogProducts={syncedProducts
+                    .filter((p) => p.availableForPurchase !== false)
+                    .map((p) => ({
+                      id: p.id,
+                      sku: p.sku,
+                      name: p.name,
+                      cost: p.cost ?? 0,
+                      unitOfMeasure: p.unitOfMeasure,
+                    }))}
                   suppliers={supplierRecords.map((s) => ({
                     name: s.name,
                     company: s.company,
@@ -10255,13 +10259,15 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                     company: s.company,
                     email: s.email,
                   }))}
-                  catalogProducts={syncedProducts.map((p) => ({
-                    id: p.id,
-                    sku: p.sku,
-                    name: p.name,
-                    cost: p.cost ?? 0,
-                    unitOfMeasure: p.unitOfMeasure,
-                  }))}
+                  catalogProducts={syncedProducts
+                    .filter((p) => p.availableForPurchase !== false)
+                    .map((p) => ({
+                      id: p.id,
+                      sku: p.sku,
+                      name: p.name,
+                      cost: p.cost ?? 0,
+                      unitOfMeasure: p.unitOfMeasure,
+                    }))}
                   onUpdatePurchaseOrders={handleUpdatePurchaseOrdersSynced}
                   onUpdateInventory={handleUpdateInventorySynced}
                   inventory={inventory}
@@ -10370,13 +10376,15 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                   purchaseOrders={purchaseOrders}
                   payables={payables}
                   warehouses={warehouses}
-                  catalogProducts={syncedProducts.map((p) => ({
-                    id: p.id,
-                    sku: p.sku,
-                    name: p.name,
-                    cost: p.cost ?? 0,
-                    unitOfMeasure: p.unitOfMeasure,
-                  }))}
+                  catalogProducts={syncedProducts
+                    .filter((p) => p.availableForPurchase !== false)
+                    .map((p) => ({
+                      id: p.id,
+                      sku: p.sku,
+                      name: p.name,
+                      cost: p.cost ?? 0,
+                      unitOfMeasure: p.unitOfMeasure,
+                    }))}
                   currentUserName={activeSessionProfile.name}
                   userRoleIds={activeSessionProfile.roles}
                   isFullAdmin={isFullAdmin}
@@ -10455,6 +10463,14 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
               </div>
 
               <nav className="crm-tabs" aria-label="Secciones de Operaciones">
+                {canAccessSection('Operaciones', 'Catálogo', activeCapabilities, isFullAdmin, activeSessionProfile.isActive, activeSectionAccess) && (
+                  <button
+                    className={operationsSection === 'Catálogo' ? 'active' : ''}
+                    onClick={() => navigateToOperationsSection('Catálogo')}
+                  >
+                    {t('tabs.ops.catalog')} <span>{syncedProducts.length}</span>
+                  </button>
+                )}
                 {canAccessSection('Operaciones', 'Inventario', activeCapabilities, isFullAdmin, activeSessionProfile.isActive, activeSectionAccess) && (
                   <button
                     className={operationsSection === 'Inventario' ? 'active' : ''}
@@ -10520,10 +10536,21 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                       ? () => navigateToSettingSection('Umbrales de stock')
                       : undefined
                   }
-                  onNavigateToCatalog={(sku) => {
-                    if (sku) setPresetCatalogSearchSku(sku)
-                    navigateToSalesSection('Catálogo')
-                  }}
+                  onNavigateToCatalog={
+                    canAccessSection(
+                      'Operaciones',
+                      'Catálogo',
+                      activeCapabilities,
+                      isFullAdmin,
+                      activeSessionProfile.isActive,
+                      activeSectionAccess
+                    )
+                      ? (sku) => {
+                          if (sku) setPresetCatalogSearchSku(sku)
+                          navigateToOperationsSection('Catálogo')
+                        }
+                      : undefined
+                  }
                   onUpdateInventory={handleUpdateInventorySynced}
                   onUpdateTransfers={handleUpdateTransfersSynced}
                   onAddMovement={handleAddMovement}
@@ -10593,6 +10620,55 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                     navigateToOperationsSection('Traslados')
                   }}
                 />
+              ) : operationsSection === 'Catálogo' ? (
+                <ProductsAndServices
+                  items={syncedProducts}
+                  inventory={effectiveInventory}
+                  warehouses={warehouses}
+                  initialSearchQuery={presetCatalogSearchSku}
+                  onClearInitialSearch={() => setPresetCatalogSearchSku('')}
+                  canCreate={canCreateInSection(
+                    'Operaciones',
+                    'Catálogo',
+                    activeSectionAccess,
+                    isFullAdmin,
+                    activeSessionProfile.isActive
+                  )}
+                  canEdit={canEditInSection(
+                    'Operaciones',
+                    'Catálogo',
+                    activeSectionAccess,
+                    isFullAdmin,
+                    activeSessionProfile.isActive
+                  )}
+                  canDelete={canDeleteInSection(
+                    'Operaciones',
+                    'Catálogo',
+                    activeSectionAccess,
+                    isFullAdmin,
+                    activeSessionProfile.isActive
+                  )}
+                  onCreateItem={handleCreateCatalogItem}
+                  onUpdateItem={handleUpdateCatalogItem}
+                  onDuplicateItem={handleDuplicateCatalogItem}
+                  onToggleStatus={handleToggleCatalogStatus}
+                  onDeleteItem={handleDeleteCatalogItem}
+                  onImportCsv={
+                    canCreateInSection(
+                      'Operaciones',
+                      'Catálogo',
+                      activeSectionAccess,
+                      isFullAdmin,
+                      activeSessionProfile.isActive
+                    )
+                      ? () => setCsvImportModalEntity('products')
+                      : undefined
+                  }
+                  onNavigateToInventory={(sku) => {
+                    if (sku) setPresetInventorySearchSku(sku)
+                    navigateToOperationsSection('Inventario')
+                  }}
+                />
               ) : operationsSection === 'Traslados' ? (
                 <OperationsTransfers
                   warehouses={warehouses}
@@ -10639,13 +10715,15 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                     company: s.company,
                     email: s.email,
                   }))}
-                  catalogProducts={syncedProducts.map((p) => ({
-                    id: p.id,
-                    sku: p.sku,
-                    name: p.name,
-                    cost: p.cost ?? 0,
-                    unitOfMeasure: p.unitOfMeasure,
-                  }))}
+                  catalogProducts={syncedProducts
+                    .filter((p) => p.availableForPurchase !== false)
+                    .map((p) => ({
+                      id: p.id,
+                      sku: p.sku,
+                      name: p.name,
+                      cost: p.cost ?? 0,
+                      unitOfMeasure: p.unitOfMeasure,
+                    }))}
                   onUpdatePurchaseOrders={handleUpdatePurchaseOrdersSynced}
                   onUpdateInventory={handleUpdateInventorySynced}
                   inventory={inventory}
@@ -12686,7 +12764,9 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                       value: cleanValue,
                       stage: editingOpportunity.stage,
                       stageTone,
-                      date: editingOpportunity.date.trim() || existingOpp.date,
+                      date: editingOpportunity.date.trim()
+                        ? fromIsoToShortDate(editingOpportunity.date)
+                        : existingOpp.date,
                     }
                   : null
                 setOpportunityRecords((prev) =>
@@ -12758,6 +12838,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
                 <label className="form-field">
                   <span>Fecha / Seguimiento</span>
                   <input
+                    type="date"
                     value={editingOpportunity.date}
                     onChange={(e) =>
                       setEditingOpportunity({ ...editingOpportunity, date: e.target.value })
@@ -13178,8 +13259,7 @@ function AppContent({ authSession, onLogout }: AppContentProps) {
             navigateToPurchasesSection((target.section as PurchasesSectionTab) || 'Resumen')
           } else if (target.module === 'Operaciones') {
             navigateToOperationsSection(
-              (target.section as 'Inventario' | 'Traslados' | 'Compras' | 'Entregas' | 'Resumen') ||
-                'Inventario'
+              (target.section as OperationsSectionTab) || 'Inventario'
             )
           } else if (target.module === 'Finanzas') {
             navigateToFinanceSection(
@@ -13323,12 +13403,42 @@ function AuthGate() {
     return () => window.removeEventListener('popstate', handleGatePopState)
   }, [authSession, isRestoringSession, onboardingPending])
 
+  const postLoginLoaderFinishRef = useRef<FinishBackendRequest | null>(null)
+  const releasePostLoginLoader = useCallback(() => {
+    if (postLoginLoaderFinishRef.current) {
+      postLoginLoaderFinishRef.current()
+      postLoginLoaderFinishRef.current = null
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!authSession || onboardingPending) {
+      releasePostLoginLoader()
+    }
+  }, [authSession, onboardingPending, releasePostLoginLoader])
+
+  useEffect(() => {
+    return () => {
+      releasePostLoginLoader()
+    }
+  }, [releasePostLoginLoader])
+
   const handleAuthenticated = (session: AuthSession) => {
     setInMemoryAuthSession(session)
     if (isSessionOnboardingPending(session)) {
+      releasePostLoginLoader()
       window.history.replaceState({}, '', '/setup')
       setAuthSession(session)
       return
+    }
+
+    if (!postLoginLoaderFinishRef.current) {
+      postLoginLoaderFinishRef.current = beginBackendRequest({
+        title: 'Preparando tu panel...',
+        detail: 'Redirigiendo y sincronizando los datos de tu empresa.',
+        kind: 'auth',
+        minVisibleMs: 320,
+      })
     }
 
     const target =
@@ -13344,6 +13454,7 @@ function AuthGate() {
   }
 
   const handleLogout = () => {
+    releasePostLoginLoader()
     setRedirectTarget(null)
     setAuthSession(null)
     void logoutFromServer()
@@ -13395,7 +13506,13 @@ function AuthGate() {
     )
   }
 
-  return <AppContent authSession={authSession} onLogout={handleLogout} />
+  return (
+    <AppContent
+      authSession={authSession}
+      onLogout={handleLogout}
+      onWorkspaceHydrationStarted={releasePostLoginLoader}
+    />
+  )
 }
 
 export default function App() {

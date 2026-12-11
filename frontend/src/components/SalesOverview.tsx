@@ -19,7 +19,8 @@ interface SalesOverviewProps {
   orders: SalesOrder[]
   receivables?: InvoiceReceivable[]
   products: ProductServiceItem[]
-  onNavigateSection: (section: 'Catálogo' | 'Cotizaciones' | 'Pedidos' | 'Facturas') => void
+  onNavigateSection: (section: 'Cotizaciones' | 'Pedidos' | 'Facturas') => void
+  onNavigateToCatalog?: () => void
   onOpenNewQuote: () => void
   onOpenNewOrder: () => void
 }
@@ -30,6 +31,7 @@ export function SalesOverview({
   receivables = [],
   products,
   onNavigateSection,
+  onNavigateToCatalog,
   onOpenNewQuote,
   onOpenNewOrder,
 }: SalesOverviewProps) {
@@ -230,9 +232,11 @@ export function SalesOverview({
             <h2>Artículos con mayor demanda</h2>
             <p className="panel-subtitle">De un total de {products.length} productos y servicios en el catálogo comercial</p>
           </div>
-          <button className="text-link" onClick={() => onNavigateSection('Catálogo')}>
-            Ir al catálogo <ArrowRight size={13} />
-          </button>
+          {onNavigateToCatalog && (
+            <button className="text-link" onClick={onNavigateToCatalog}>
+              Ir al catálogo <ArrowRight size={13} />
+            </button>
+          )}
         </div>
 
         <div className="top-products-grid">

@@ -47,9 +47,9 @@ export type RoleSectionPermissions = Record<string, Record<string, SectionAccess
 
 export const SYSTEM_MODULE_SECTIONS = {
   CRM: ['Resumen', 'Clientes', 'Proveedores', 'Empleados', 'Nómina', 'Oportunidades', 'Actividades'],
-  Ventas: ['Catálogo', 'Cotizaciones', 'Pedidos', 'Facturas', 'Devoluciones', 'Resumen'],
+  Ventas: ['Cotizaciones', 'Pedidos', 'Facturas', 'Devoluciones', 'Resumen'],
   Compras: ['Resumen', 'Requisiciones', 'Órdenes de compra', 'Recepciones', 'Facturas', 'Devoluciones'],
-  Operaciones: ['Inventario', 'Traslados', 'Compras', 'Entregas', 'Resumen'],
+  Operaciones: ['Catálogo', 'Inventario', 'Traslados', 'Compras', 'Entregas', 'Resumen'],
   Finanzas: ['Cobros', 'Pagos', 'Pagos Bancarios', 'Cuentas contables', 'Resumen'],
   Gastos: ['Resumen y control', 'Registro y pólizas', 'Presupuestos y alertas', 'Gastos recurrentes'],
   Reportes: ['Resumen ejecutivo', 'Estado de Resultados', 'Finanzas y Tesorería', 'CxP y Pagos EBP', 'Ventas y CxC', 'Compras e Inventario', 'Nómina y RRHH'],
@@ -238,6 +238,7 @@ export const DEFAULT_ROLE_SECTION_PERMISSIONS: Record<BuiltInRoleKey, RoleSectio
     },
     Operaciones: {
       Inventario: 'edit',
+      Catálogo: 'edit',
       Traslados: 'edit',
       Compras: 'view',
       Entregas: 'edit',
@@ -263,12 +264,14 @@ export const DEFAULT_ROLE_SECTION_PERMISSIONS: Record<BuiltInRoleKey, RoleSectio
       Actividades: 'full',
     },
     Ventas: {
-      Catálogo: 'view',
       Cotizaciones: 'full',
       Pedidos: 'edit',
       Facturas: 'create',
       Devoluciones: 'edit',
       Resumen: 'view',
+    },
+    Operaciones: {
+      Catálogo: 'view',
     },
     Reportes: {
       'Resumen ejecutivo': 'view',
@@ -321,9 +324,6 @@ export const DEFAULT_ROLE_SECTION_PERMISSIONS: Record<BuiltInRoleKey, RoleSectio
       Resumen: 'view',
       Proveedores: 'edit',
     },
-    Ventas: {
-      Catálogo: 'view',
-    },
     Compras: {
       Resumen: 'view',
       Requisiciones: 'full',
@@ -334,6 +334,7 @@ export const DEFAULT_ROLE_SECTION_PERMISSIONS: Record<BuiltInRoleKey, RoleSectio
     },
     Operaciones: {
       Inventario: 'view',
+      Catálogo: 'edit',
       Compras: 'edit',
       Resumen: 'view',
     },
@@ -350,7 +351,6 @@ export const DEFAULT_ROLE_SECTION_PERMISSIONS: Record<BuiltInRoleKey, RoleSectio
   }),
   Almacen: buildSectionPermissionsMap('none', {
     Ventas: {
-      Catálogo: 'view',
       Pedidos: 'view',
       Devoluciones: 'view',
     },
@@ -361,6 +361,7 @@ export const DEFAULT_ROLE_SECTION_PERMISSIONS: Record<BuiltInRoleKey, RoleSectio
     },
     Operaciones: {
       Inventario: 'edit',
+      Catálogo: 'view',
       Traslados: 'edit',
       Compras: 'view',
       Entregas: 'full',
@@ -465,7 +466,6 @@ const SECTION_TO_CAPABILITY_BRIDGE: Record<string, Record<string, RoleCapability
     Resumen: ['crmClients'],
   },
   Ventas: {
-    Catálogo: ['createQuotes'],
     Cotizaciones: ['createQuotes'],
     Pedidos: ['issueOrders'],
     Facturas: ['issueOrders'],
@@ -482,6 +482,7 @@ const SECTION_TO_CAPABILITY_BRIDGE: Record<string, Record<string, RoleCapability
   },
   Operaciones: {
     Inventario: ['inventoryControl', 'stockLedger'],
+    Catálogo: ['inventoryControl', 'createQuotes', 'approvePurchases'],
     Traslados: ['inventoryControl'],
     Compras: ['approvePurchases'],
     Entregas: ['receiveGoods'],
@@ -579,13 +580,13 @@ export const ECOMMERCE_INTEGRATION_SECTION_PERMISSIONS = buildSectionPermissions
     Clientes: 'edit',
   },
   Ventas: {
-    Catálogo: 'view',
     Cotizaciones: 'create',
     Pedidos: 'create',
     Facturas: 'view',
   },
   Operaciones: {
     Inventario: 'edit',
+    Catálogo: 'view',
     Entregas: 'create',
   },
 })
@@ -2000,6 +2001,41 @@ export function normalizeRoleDefinition(role: RoleDefinition): RoleDefinition {
       role.sectionPermissions.Reportes['Finanzas y Tesorería'] ||
       role.sectionPermissions.Reportes['Resumen ejecutivo'] ||
       'none'
+  }
+  if (role.sectionPermissions?.Ventas && 'Catálogo' in role.sectionPermissions.Ventas) {
+    const legacySalesCatalog = role.sectionPermissions.Ventas['Catálogo']
+    const stdOpsCatalog = stdTemplate?.sectionPermissions?.Operaciones?.['Catálogo']
+    const currentOpsCatalog = sectionPermissions.Operaciones?.['Catálogo']
+    const rank: Record<SectionAccessLevel, number> = {
+      none: 0,
+      view: 1,
+      create: 2,
+      edit: 3,
+      full: 4,
+    }
+    const candidates: SectionAccessLevel[] = [
+      currentOpsCatalog || 'none',
+      legacySalesCatalog || 'none',
+      stdOpsCatalog || 'none',
+    ]
+    const bestOpsCatalog = candidates.reduce<SectionAccessLevel>(
+      (best, next) => (rank[next] > rank[best] ? next : best),
+      'none'
+    )
+    sectionPermissions.Operaciones = {
+      ...(sectionPermissions.Operaciones || {}),
+      Catálogo: bestOpsCatalog,
+    }
+    if (sectionPermissions.Ventas) {
+      delete sectionPermissions.Ventas['Catálogo']
+    }
+  } else if (
+    stdTemplate &&
+    sectionPermissions.Operaciones &&
+    sectionPermissions.Operaciones['Catálogo'] === undefined
+  ) {
+    sectionPermissions.Operaciones['Catálogo'] =
+      stdTemplate.sectionPermissions?.Operaciones?.['Catálogo'] ?? 'none'
   }
   if (
     stdTemplate &&

@@ -384,6 +384,112 @@ export class AuthRepository {
     return db.organizations.find((o) => o.id === organizationId && o.status === 'active')
   }
 
+  async getJwtTenantAuthContext(
+    userId: string,
+    organizationId: string
+  ): Promise<{
+    organizationActive: boolean
+    setupCompleted: boolean
+    user: {
+      id: string
+      email: string
+      fullName: string
+      status: 'active' | 'suspended'
+      mfaEnrolled: boolean
+      roleIds: string[]
+      hasOrgMembership: boolean
+    } | null
+  }> {
+    if (isPostgresEnabled()) {
+      const res = await queryPg<{
+        org_id: string
+        user_id: string | null
+        email: string | null
+        full_name: string | null
+        user_status: 'active' | 'suspended' | null
+        mfa_enrolled: boolean | null
+        org_role_ids: string[] | null
+        setup_completed: boolean | null
+      }>(
+        `
+          SELECT
+            o.id AS org_id,
+            u.id AS user_id,
+            u.email,
+            u.full_name,
+            u.status AS user_status,
+            u.mfa_enrolled,
+            m.role_ids AS org_role_ids,
+            COALESCE((ws.general_settings->>'setupCompleted') = 'true', FALSE) AS setup_completed
+          FROM core_organizations o
+          LEFT JOIN core_users u
+            ON u.id = $1 AND u.deleted_at IS NULL
+          LEFT JOIN core_organization_memberships m
+            ON m.organization_id = o.id AND m.user_id = u.id AND m.status = 'active' AND m.deleted_at IS NULL
+          LEFT JOIN cfg_workspace_settings ws
+            ON ws.organization_id = o.id AND ws.deleted_at IS NULL
+          WHERE o.id = $2 AND o.status = 'active' AND o.deleted_at IS NULL
+          LIMIT 1
+        `,
+        [userId, organizationId]
+      )
+
+      const row = res.rows[0]
+      if (!row) {
+        return { organizationActive: false, setupCompleted: false, user: null }
+      }
+
+      if (!row.user_id) {
+        return {
+          organizationActive: true,
+          setupCompleted: Boolean(row.setup_completed),
+          user: null,
+        }
+      }
+
+      return {
+        organizationActive: true,
+        setupCompleted: Boolean(row.setup_completed),
+        user: {
+          id: row.user_id,
+          email: row.email || '',
+          fullName: row.full_name || '',
+          status: row.user_status === 'active' ? 'active' : 'suspended',
+          mfaEnrolled: Boolean(row.mfa_enrolled),
+          roleIds: Array.isArray(row.org_role_ids) ? row.org_role_ids : [],
+          hasOrgMembership: Array.isArray(row.org_role_ids),
+        },
+      }
+    }
+
+    const db = readDb()
+    const org = db.organizations.find((o) => o.id === organizationId && o.status === 'active')
+    if (!org) {
+      return { organizationActive: false, setupCompleted: false, user: null }
+    }
+    const ws = db.workspaceSettings.find(
+      (item) => item.organizationId === organizationId && !item.deletedAt
+    )
+    const setupCompleted = ws?.generalSettings?.setupCompleted === true
+    const user = db.users.find((u) => u.id === userId)
+    if (!user) {
+      return { organizationActive: true, setupCompleted, user: null }
+    }
+    return {
+      organizationActive: true,
+      setupCompleted,
+      user: {
+        id: user.id,
+        email: user.email,
+        fullName: user.fullName,
+        status: user.status,
+        mfaEnrolled: Boolean(user.mfaEnrolled),
+        roleIds: user.rolesByOrg[organizationId] || [],
+        hasOrgMembership: user.organizationIds.includes(organizationId),
+      },
+    }
+  }
+
   async findActiveApiKeyByHash(
     organizationId: string,
     keyHash: string

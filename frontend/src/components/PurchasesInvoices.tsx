@@ -18,6 +18,7 @@ import type { PurchaseOrder } from '../data/operations'
 import type { EbpAggregationMode } from '../data/ebp'
 import { useToast } from './Toast'
 import { useI18n } from '../i18n/I18nContext'
+import { fromIsoToShortDate } from '../services/erpApiService'
 
 interface SupplierOption {
   name: string
@@ -167,7 +168,7 @@ export function PurchasesInvoices({
       supplierCompany,
       supplierContact: sup?.email || 'facturacion@proveedor.com',
       issueDate: fmt(today),
-      dueDate: dueDate.trim() || fmt(due),
+      dueDate: dueDate.trim() ? fromIsoToShortDate(dueDate) : fmt(due),
       subtotal,
       tax,
       total,
@@ -523,9 +524,9 @@ export function PurchasesInvoices({
                 <label className="form-field">
                   <span>Fecha de vencimiento</span>
                   <input
+                    type="date"
                     value={dueDate}
                     onChange={(e) => setDueDate(e.target.value)}
-                    placeholder="Ej. 28 nov 2026"
                   />
                 </label>
               </div>

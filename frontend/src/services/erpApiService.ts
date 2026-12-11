@@ -148,18 +148,29 @@ export function uuidArray(values?: Array<string | null | undefined>): string[] |
   return valid
 }
 
+function formatLocalIsoDate(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
 export function toIsoDate(raw?: string | null, fallbackToday = true): string {
-  const todayIso = new Date().toISOString().slice(0, 10)
+  const now = new Date()
+  const todayIso = formatLocalIsoDate(now)
   if (!raw || !raw.trim()) return fallbackToday ? todayIso : ''
   const v = raw.trim()
   if (/^\d{4}-\d{2}-\d{2}/.test(v)) return v.slice(0, 10)
 
+  const dmyMatch = v.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/)
+  if (dmyMatch) {
+    const day = dmyMatch[1].padStart(2, '0')
+    const month = dmyMatch[2].padStart(2, '0')
+    return `${dmyMatch[3]}-${month}-${day}`
+  }
+
   const lower = v.toLowerCase()
   if (lower === 'hoy' || lower === 'ahora') return todayIso
   if (lower === 'ayer') {
-    const d = new Date()
-    d.setDate(d.getDate() - 1)
-    return d.toISOString().slice(0, 10)
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1)
+    return formatLocalIsoDate(d)
   }
 
   // Matches "05 nov 2026" or "12 nov"
@@ -167,7 +178,7 @@ export function toIsoDate(raw?: string | null, fallbackToday = true): string {
   if (esMatch) {
     const day = esMatch[1].padStart(2, '0')
     const monthIdx = SHORT_MONTHS_ES.indexOf(esMatch[2])
-    const year = esMatch[3] || String(new Date().getFullYear())
+    const year = esMatch[3] || String(now.getFullYear())
     if (monthIdx >= 0) {
       return `${year}-${String(monthIdx + 1).padStart(2, '0')}-${day}`
     }
@@ -175,7 +186,7 @@ export function toIsoDate(raw?: string | null, fallbackToday = true): string {
 
   const parsed = new Date(v)
   if (!Number.isNaN(parsed.getTime())) {
-    return parsed.toISOString().slice(0, 10)
+    return formatLocalIsoDate(parsed)
   }
   return fallbackToday ? todayIso : ''
 }
@@ -1979,6 +1990,26 @@ export async function deleteQuoteApi(id?: string) {
   await apiRequest<void>(`/sales/quotes/${encodeURIComponent(id)}`, { method: 'DELETE' })
 }
 
+export async function createSalesOrderApi(ord: SalesOrder) {
+  if (!isApiAuthenticated()) return null
+  const res = await apiRequest<unknown>('/sales/orders', {
+    method: 'POST',
+    idempotencyKey: createIdempotencyKey('ped'),
+    body: JSON.stringify({
+      quoteId: uuidOrUndefined(ord.quoteId),
+      clientId: uuidOrUndefined(ord.clientId),
+      clientName: ord.clientCompany || ord.clientName || 'Cliente',
+      orderDate: toIsoDate(ord.date, true),
+      deliveryDate: toIsoDate(ord.deliveryDate, false) || undefined,
+      status: ord.status,
+      currency: ord.currency || 'MXN',
+      items: toBackendLineItems(ord.items),
+      notes: ord.notes || undefined,
+    }),
+  })
+  return unwrapEntity<Record<string, unknown>>(res)
+}
+
 export async function syncOrdersDiffApi(prev: SalesOrder[], next: SalesOrder[]) {
   if (!isApiAuthenticated()) return
   const prevMap = new Map(prev.map((o) => [o.id, o]))
@@ -2568,6 +2599,40 @@ export async function deleteShipmentApi(id: string) {
 // FINANZAS & EBP
 // ============================================================================
 
+export async function createReceivableApi(
+  r: InvoiceReceivable,
+  opts?: { invoiceId?: string }
+) {
+  if (!isApiAuthenticated()) return null
+  const res = await apiRequest<unknown>('/finanzas/receivables', {
+    method: 'POST',
+    idempotencyKey: createIdempotencyKey('cxc'),
+    body: JSON.stringify({
+      folio: r.folio,
+      invoiceId: uuidOrUndefined(opts?.invoiceId),
+      orderId: uuidOrUndefined(r.orderId),
+      orderFolio: r.orderFolio || undefined,
+      clientCompany: r.clientCompany,
+      clientName: r.clientName || r.clientCompany,
+      clientRfc: r.clientRfc || undefined,
+      issueDate: toIsoDate(r.issueDate, true),
+      dueDate: toIsoDate(r.dueDate, true),
+      subtotal: Math.max(0, Number(r.subtotal) || 0),
+      tax: Math.max(0, Number(r.tax) || 0),
+      total: Math.max(0, Number(r.total) || 0),
+      paidAmount: Math.max(0, Number(r.paidAmount) || 0),
+      status: r.status,
+      currency: r.currency || 'MXN',
+      paymentMethod: r.paymentMethod || 'Transferencia SPEI',
+      paymentTerms: r.paymentTerms || undefined,
+      cfdiUse: r.cfdiUse || undefined,
+      billingPercentage: r.billingPercentage,
+      notes: r.notes || undefined,
+    }),
+  })
+  return unwrapEntity<Record<string, unknown>>(res)
+}
+
 export async function syncReceivablesDiffApi(
   prev: InvoiceReceivable[],
   next: InvoiceReceivable[]
@@ -2582,7 +2647,7 @@ export async function syncReceivablesDiffApi(
         idempotencyKey: createIdempotencyKey('cxc'),
         body: JSON.stringify({
           folio: r.folio,
-          orderId: r.orderId || undefined,
+          orderId: uuidOrUndefined(r.orderId),
           orderFolio: r.orderFolio || undefined,
           clientCompany: r.clientCompany,
           clientName: r.clientName || r.clientCompany,

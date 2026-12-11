@@ -5,7 +5,7 @@ import {
   DollarSign, Check, X, MapPin, Package, ReceiptText
 } from 'lucide-react'
 import type { SalesOrder, OrderStatus, SalesLineItem } from '../data/sales'
-import type { InvoiceReceivable } from '../data/finance'
+import type { BankAccount, InvoiceReceivable } from '../data/finance'
 import type { ProductServiceItem } from '../data/products'
 import { useToast } from './Toast'
 import { useI18n } from '../i18n/I18nContext'
@@ -23,12 +23,31 @@ const formatMoney = (amount: number, currency: string = 'MXN') => {
   }
 }
 
+export interface CreateSalesOrderPayload {
+  order: SalesOrder
+  immediatePayment?: {
+    bankAccountId: string
+    paymentMethod: string
+    reference?: string
+  }
+}
+
 interface OrdersSectionProps {
   orders: SalesOrder[]
   products: ProductServiceItem[]
   onUpdateOrders: (orders: SalesOrder[]) => void
+  onCreateOrder?: (payload: CreateSalesOrderPayload) => void
   onDeleteOrder?: (orderId: string) => void
-  clientNames: { id: string; name: string; company: string; email: string; address?: string }[]
+  clientNames: {
+    id: string
+    name: string
+    company: string
+    email: string
+    address?: string
+    paymentTerms?: string
+  }[]
+  bankAccounts?: BankAccount[]
+  defaultCurrency?: string
   receivables?: InvoiceReceivable[]
   onInvoiceOrder?: (order: SalesOrder) => void
   onViewInvoice?: (invoice: InvoiceReceivable) => void
@@ -42,8 +61,11 @@ export function OrdersSection({
   orders,
   products,
   onUpdateOrders,
+  onCreateOrder,
   onDeleteOrder,
   clientNames,
+  bankAccounts = [],
+  defaultCurrency = 'MXN',
   receivables = [],
   onInvoiceOrder,
   onViewInvoice,
@@ -76,6 +98,12 @@ export function OrdersSection({
   const [selectedClientId, setSelectedClientId] = useState('')
   const [customClientCompany, setCustomClientCompany] = useState('')
   const [customClientName, setCustomClientName] = useState('')
+  const [paymentTerms, setPaymentTerms] = useState('Contado')
+  const [saleType, setSaleType] = useState<'mostrador' | 'envio'>('mostrador')
+  const [issueAndCollectNow, setIssueAndCollectNow] = useState(true)
+  const [cashPaymentMethod, setCashPaymentMethod] = useState('Efectivo')
+  const [cashBankAccountId, setCashBankAccountId] = useState(bankAccounts[0]?.id || '')
+  const [cashReference, setCashReference] = useState('')
   const [shippingAddress, setShippingAddress] = useState('')
   const [deliveryDays, setDeliveryDays] = useState(7)
   const [notes, setNotes] = useState('')
@@ -138,12 +166,31 @@ export function OrdersSection({
   const inPrepCount = orders.filter((o) => o.status === 'En preparación').length
 
   const handleOpenCreate = () => {
-    setSelectedClientId(clientNames[0]?.id || '')
-    setCustomClientCompany(clientNames[0]?.company || 'Estudio Nómada')
-    setCustomClientName(clientNames[0]?.name || 'Sofía Ramírez')
-    setShippingAddress('Av. Paseo de la Reforma 222, Piso 14, Cuauhtémoc, CDMX')
+    const firstClient = clientNames[0]
+    const initialTerms = firstClient?.paymentTerms || 'Contado'
+    const initialSaleType: 'mostrador' | 'envio' =
+      initialTerms === 'Contado' && !firstClient?.address ? 'mostrador' : 'envio'
+    setSelectedClientId(firstClient?.id || 'custom')
+    setCustomClientCompany(firstClient?.company || 'Venta de mostrador')
+    setCustomClientName(firstClient?.name || 'Cliente general')
+    setPaymentTerms(initialTerms)
+    setSaleType(initialSaleType)
+    setIssueAndCollectNow(true)
+    setCashPaymentMethod(countryProfile.bank.defaultTransferMethod || 'Efectivo')
+    setCashBankAccountId(bankAccounts[0]?.id || '')
+    setCashReference('')
+    setShippingAddress(
+      firstClient?.address ||
+        (initialSaleType === 'mostrador'
+          ? 'Entrega directa en mostrador'
+          : 'Av. Paseo de la Reforma 222, Piso 14, Cuauhtémoc, CDMX')
+    )
     setDeliveryDays(7)
-    setNotes('Despachar con transportista interno con firma de recibido.')
+    setNotes(
+      initialSaleType === 'mostrador'
+        ? 'Venta directa en mostrador con entrega inmediata.'
+        : 'Despachar con transportista interno con firma de recibido.'
+    )
 
     const firstProd = products.find((p) => p.type === 'product' && p.status === 'Activo') || products[0]
     if (firstProd) {
@@ -214,6 +261,19 @@ export function OrdersSection({
       return
     }
 
+    const isCashTerms = paymentTerms === 'Contado'
+    const isImmediateCounterDelivery = isCashTerms && saleType === 'mostrador'
+    const resolvedBankId = cashBankAccountId || bankAccounts[0]?.id || ''
+    const willCollectImmediately = isCashTerms && issueAndCollectNow && Boolean(resolvedBankId)
+
+    if (isCashTerms && issueAndCollectNow && !resolvedBankId) {
+      toast.warning(
+        'No hay cuentas bancarias disponibles para registrar el cobro inmediato. Desmarca el cobro inmediato o crea una cuenta bancaria.',
+        'Cuenta bancaria requerida'
+      )
+      return
+    }
+
     const maxNum = orders.reduce((max, o) => {
       const n = parseInt(o.folio.split('-').pop() || '0', 10)
       return Number.isNaN(n) ? max : Math.max(max, n)
@@ -221,7 +281,9 @@ export function OrdersSection({
     const folio = `PED-2026-${String(maxNum + 1).padStart(3, '0')}`
     const today = new Date()
     const delivery = new Date()
-    delivery.setDate(today.getDate() + deliveryDays)
+    if (!isImmediateCounterDelivery) {
+      delivery.setDate(today.getDate() + deliveryDays)
+    }
 
     const formatDateStr = (d: Date) =>
       `${String(d.getDate()).padStart(2, '0')} ${['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'][d.getMonth()]} ${d.getFullYear()}`
@@ -229,24 +291,43 @@ export function OrdersSection({
     const newOrder: SalesOrder = {
       id: `order_${Date.now()}`,
       folio,
-      clientId: selectedClientId || 'cli_manual',
-      clientName: customClientName.trim() || 'Contacto',
-      clientCompany: customClientCompany.trim() || 'Cliente',
+      clientId: selectedClientId === 'custom' ? 'cli_mostrador' : selectedClientId || 'cli_manual',
+      clientName: customClientName.trim() || 'Cliente general',
+      clientCompany: customClientCompany.trim() || 'Venta de mostrador',
       date: formatDateStr(today),
-      deliveryDate: formatDateStr(delivery),
+      deliveryDate: formatDateStr(isImmediateCounterDelivery ? today : delivery),
       items: lineItems,
       subtotal: calculatedSubtotal,
       taxTotal: calculatedTax,
       total: calculatedTotal,
-      currency: 'MXN',
-      status: 'Confirmado',
-      shippingAddress: shippingAddress.trim() || 'Dirección fiscal registrada',
-      notes,
+      currency: defaultCurrency || countryProfile.defaultCurrency || 'MXN',
+      status: isImmediateCounterDelivery ? 'Entregado' : 'Confirmado',
+      shippingAddress:
+        shippingAddress.trim() ||
+        (isImmediateCounterDelivery ? 'Entrega directa en mostrador' : 'Dirección fiscal registrada'),
+      notes: notes.trim() || undefined,
+      paymentTerms,
+      saleType: isCashTerms ? saleType : 'envio',
+      paymentMethod: willCollectImmediately ? cashPaymentMethod : undefined,
+      bankAccountId: willCollectImmediately ? resolvedBankId : undefined,
     }
 
-    onUpdateOrders([newOrder, ...orders])
+    if (onCreateOrder) {
+      onCreateOrder({
+        order: newOrder,
+        immediatePayment: willCollectImmediately
+          ? {
+              bankAccountId: resolvedBankId,
+              paymentMethod: cashPaymentMethod,
+              reference: cashReference.trim() || undefined,
+            }
+          : undefined,
+      })
+    } else {
+      onUpdateOrders([newOrder, ...orders])
+      toast.success(`Pedido ${folio} registrado con total de ${formatMoney(calculatedTotal, newOrder.currency)}.`, 'Pedido confirmado')
+    }
     setIsCreateOpen(false)
-    toast.success(`Pedido ${folio} registrado con total de ${formatMoney(calculatedTotal)}.`, 'Pedido confirmado')
   }
 
   const handleAdvanceStatus = (orderId: string) => {
@@ -506,13 +587,22 @@ export function OrdersSection({
                   </button>
                 </td>
                 <td>
-                  {order.quoteFolio ? (
-                    <span className="catalog-sku-code font-mono text-xs">
-                      {order.quoteFolio}
-                    </span>
-                  ) : (
-                    <span className="text-muted text-xs">Venta directa</span>
-                  )}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-start' }}>
+                    {order.quoteFolio ? (
+                      <span className="catalog-sku-code font-mono text-xs">
+                        {order.quoteFolio}
+                      </span>
+                    ) : (
+                      <span className="text-muted text-xs">
+                        {order.saleType === 'mostrador' ? 'Venta mostrador' : 'Venta directa'}
+                      </span>
+                    )}
+                    {order.paymentTerms === 'Contado' && (
+                      <small className="text-xs" style={{ color: '#287a53', fontWeight: 600 }}>
+                        Contado
+                      </small>
+                    )}
+                  </div>
                 </td>
                 <td>
                   <div className="client-main">
@@ -547,8 +637,13 @@ export function OrdersSection({
                     {getOrderStatusBadge(order.status)}
                     {order.status !== 'Cancelado' && (() => {
                       const billed = billedByOrder[order.folio] || 0
+                      const allPaid = linkedInvoices.length > 0 && linkedInvoices.every((inv) => inv.status === 'Pagada')
                       if (billed >= order.total - 0.5) {
-                        return <small className="text-xs" style={{ color: '#287a53', fontWeight: 600 }}>Facturado 100%</small>
+                        return (
+                          <small className="text-xs" style={{ color: '#287a53', fontWeight: 600 }}>
+                            {allPaid ? 'Cobrado y facturado 100%' : 'Facturado 100%'}
+                          </small>
+                        )
                       }
                       if (billed > 0) {
                         return <small className="text-xs" style={{ color: '#2b6cb0', fontWeight: 600 }}>Fact. parcial ({Math.round((billed / order.total) * 100)}%)</small>
@@ -726,11 +821,22 @@ export function OrdersSection({
                     onChange={(e) => {
                       const cid = e.target.value
                       setSelectedClientId(cid)
+                      if (cid === 'custom') {
+                        setCustomClientCompany('Venta de mostrador')
+                        setCustomClientName('Cliente general')
+                        setPaymentTerms('Contado')
+                        setSaleType('mostrador')
+                        setShippingAddress('Entrega directa en mostrador')
+                        return
+                      }
                       const cl = clientNames.find((c) => c.id === cid)
                       if (cl) {
                         setCustomClientCompany(cl.company)
                         setCustomClientName(cl.name)
                         if (cl.address) setShippingAddress(cl.address)
+                        if (cl.paymentTerms) {
+                          setPaymentTerms(cl.paymentTerms)
+                        }
                       }
                     }}
                   >
@@ -744,23 +850,153 @@ export function OrdersSection({
                 </label>
 
                 <label className="form-field">
-                  <span>Plazo estimado de entrega</span>
+                  <span>Condición de pago</span>
                   <select
-                    value={deliveryDays}
-                    onChange={(e) => setDeliveryDays(Number(e.target.value))}
+                    value={paymentTerms}
+                    onChange={(e) => {
+                      const nextTerms = e.target.value
+                      setPaymentTerms(nextTerms)
+                      if (nextTerms !== 'Contado') {
+                        setSaleType('envio')
+                      }
+                    }}
                   >
-                    <option value={3}>3 días hábiles (Express)</option>
-                    <option value={7}>7 días hábiles (Estándar)</option>
-                    <option value={15}>15 días hábiles</option>
+                    <option value="Contado">Contado (Pago inmediato)</option>
+                    <option value="Crédito 15 días">Crédito 15 días</option>
+                    <option value="Crédito 30 días">Crédito 30 días</option>
+                    <option value="Crédito 60 días">Crédito 60 días</option>
                   </select>
                 </label>
               </div>
 
+              {selectedClientId === 'custom' && (
+                <div className="form-grid">
+                  <label className="form-field">
+                    <span>Nombre o razón social *</span>
+                    <input
+                      type="text"
+                      required
+                      value={customClientCompany}
+                      onChange={(e) => setCustomClientCompany(e.target.value)}
+                      placeholder="Ej. Venta de mostrador o nombre del comprador"
+                    />
+                  </label>
+                  <label className="form-field">
+                    <span>Contacto</span>
+                    <input
+                      type="text"
+                      value={customClientName}
+                      onChange={(e) => setCustomClientName(e.target.value)}
+                      placeholder="Nombre del contacto"
+                    />
+                  </label>
+                </div>
+              )}
+
+              <div className="form-grid">
+                {paymentTerms === 'Contado' && (
+                  <label className="form-field">
+                    <span>Modalidad de entrega</span>
+                    <select
+                      value={saleType}
+                      onChange={(e) => {
+                        const nextType = e.target.value as 'mostrador' | 'envio'
+                        setSaleType(nextType)
+                        if (nextType === 'mostrador' && (!shippingAddress.trim() || shippingAddress.includes('Reforma 222'))) {
+                          setShippingAddress('Entrega directa en mostrador')
+                        }
+                      }}
+                    >
+                      <option value="mostrador">Entrega inmediata (Mostrador · Entregado hoy)</option>
+                      <option value="envio">Envío / Preparación posterior (Flujo logístico)</option>
+                    </select>
+                  </label>
+                )}
+
+                {!(paymentTerms === 'Contado' && saleType === 'mostrador') && (
+                  <label className="form-field">
+                    <span>Plazo estimado de entrega</span>
+                    <select
+                      value={deliveryDays}
+                      onChange={(e) => setDeliveryDays(Number(e.target.value))}
+                    >
+                      <option value={3}>3 días hábiles (Express)</option>
+                      <option value={7}>7 días hábiles (Estándar)</option>
+                      <option value={15}>15 días hábiles</option>
+                    </select>
+                  </label>
+                )}
+              </div>
+
+              {paymentTerms === 'Contado' && (
+                <div className="address-checkboxes-box" style={{ marginBottom: 12 }}>
+                  <label className="checkbox-field">
+                    <input
+                      type="checkbox"
+                      checked={issueAndCollectNow}
+                      onChange={(e) => setIssueAndCollectNow(e.target.checked)}
+                    />
+                    <span>
+                      <strong>Facturar y registrar cobro de contado al confirmar</strong> (marca la factura como Pagada y deposita en bancos)
+                    </span>
+                  </label>
+
+                  {issueAndCollectNow && (
+                    <div className="form-grid-3" style={{ marginTop: 8 }}>
+                      <label className="form-field">
+                        <span>Forma de pago</span>
+                        <select
+                          value={cashPaymentMethod}
+                          onChange={(e) => setCashPaymentMethod(e.target.value)}
+                        >
+                          <option value="Efectivo">Efectivo</option>
+                          <option value="Tarjeta de débito">Tarjeta de débito</option>
+                          <option value="Tarjeta de crédito">Tarjeta de crédito</option>
+                          <option value={countryProfile.bank.defaultTransferMethod}>
+                            {countryProfile.bank.defaultTransferMethod}
+                          </option>
+                        </select>
+                      </label>
+                      <label className="form-field">
+                        <span>Cuenta bancaria destino</span>
+                        <select
+                          value={cashBankAccountId}
+                          onChange={(e) => setCashBankAccountId(e.target.value)}
+                        >
+                          {bankAccounts.length === 0 ? (
+                            <option value="">Sin cuentas bancarias</option>
+                          ) : (
+                            bankAccounts.map((b) => (
+                              <option key={b.id} value={b.id}>
+                                {b.bankName} ({b.currency})
+                              </option>
+                            ))
+                          )}
+                        </select>
+                      </label>
+                      <label className="form-field">
+                        <span>Referencia / Comprobante</span>
+                        <input
+                          type="text"
+                          value={cashReference}
+                          onChange={(e) => setCashReference(e.target.value)}
+                          placeholder="Ej. Ticket / Auth / SPEI"
+                        />
+                      </label>
+                    </div>
+                  )}
+                </div>
+              )}
+
               <label className="form-field">
-                <span>Dirección de envío o entrega *</span>
+                <span>
+                  {paymentTerms === 'Contado' && saleType === 'mostrador'
+                    ? 'Lugar de entrega / Referencia'
+                    : 'Dirección de envío o entrega *'}
+                </span>
                 <input
                   type="text"
-                  required
+                  required={!(paymentTerms === 'Contado' && saleType === 'mostrador')}
                   placeholder={`Calle, número, ${countryProfile.territory.districtLabel.toLowerCase()}, ciudad y ${countryProfile.territory.postalLabel.toLowerCase()}...`}
                   value={shippingAddress}
                   onChange={(e) => setShippingAddress(e.target.value)}
@@ -883,7 +1119,10 @@ export function OrdersSection({
                   Cancelar
                 </button>
                 <button type="submit" className="button button-primary">
-                  <Check size={14} /> Confirmar pedido
+                  <Check size={14} />{' '}
+                  {paymentTerms === 'Contado' && issueAndCollectNow
+                    ? 'Confirmar y cobrar de contado'
+                    : 'Confirmar pedido'}
                 </button>
               </div>
             </form>
@@ -963,6 +1202,13 @@ export function OrdersSection({
                     <MapPin size={13} className="text-muted" />
                     <span>{viewingOrder.shippingAddress}</span>
                   </div>
+                )}
+                {viewingOrder.paymentTerms && (
+                  <small className="text-muted">
+                    Condición: {viewingOrder.paymentTerms}
+                    {viewingOrder.saleType === 'mostrador' ? ' · Entrega inmediata en mostrador' : ''}
+                    {viewingOrder.paymentMethod ? ` · ${viewingOrder.paymentMethod}` : ''}
+                  </small>
                 )}
                 {viewingOrder.quoteFolio && (
                   <small className="text-muted">Origen: Cotización {viewingOrder.quoteFolio}</small>

@@ -15,6 +15,7 @@ import {
 } from 'lucide-react'
 import type { ShipmentDelivery, DeliveryStatus } from '../data/operations'
 import { useToast } from './Toast'
+import { fromIsoToShortDate } from '../services/erpApiService'
 
 interface OperationsDeliveriesProps {
   shipments: ShipmentDelivery[]
@@ -114,6 +115,8 @@ export function OperationsDeliveries({
       newTracking.trim() ||
       `${newCarrier.substring(0, 3).toUpperCase()}-${Math.floor(100000 + Math.random() * 900000)}`
 
+    const fallbackDelivery = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 3)
+
     const newShipment: ShipmentDelivery = {
       id: `shp_${Date.now()}`,
       folio,
@@ -123,7 +126,9 @@ export function OperationsDeliveries({
       carrier: newCarrier,
       trackingNumber: autoTracking,
       shippingDate: formatDate(today),
-      estimatedDelivery: newEstDelivery.trim() || '14 nov 2026',
+      estimatedDelivery: newEstDelivery.trim()
+        ? fromIsoToShortDate(newEstDelivery)
+        : formatDate(fallbackDelivery),
       address: newAddress.trim() || 'Dirección acordada en pedido de venta',
       status: 'Preparando',
       packages: newPackages,
@@ -140,6 +145,7 @@ export function OperationsDeliveries({
     setNewClientCompany('')
     setNewClientName('')
     setNewTracking('')
+    setNewEstDelivery('')
     setNewAddress('')
     setNewPackages(1)
     setNewNotes('')
@@ -540,7 +546,7 @@ export function OperationsDeliveries({
                 <label className="form-field">
                   <span>Fecha estimada de entrega</span>
                   <input
-                    placeholder="Ej. 14 nov 2026"
+                    type="date"
                     value={newEstDelivery}
                     onChange={(e) => setNewEstDelivery(e.target.value)}
                   />

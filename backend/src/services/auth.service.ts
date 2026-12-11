@@ -1641,15 +1641,17 @@ export class AuthService {
       }
     }
 
-    const user = await this.authRepo.findUserById(ctx.actorId)
+    const [user, roles, generalAdminId] = await Promise.all([
+      this.authRepo.findUserById(ctx.actorId),
+      this.authRepo.listRolesForOrgByIds(ctx.organizationId, ctx.roleIds || []),
+      this.authRepo.getAccountGeneralAdminUserId(ctx.organizationId),
+    ])
     if (!user) {
       throw new AppError(401, 'UNAUTHORIZED', 'Usuario no encontrado.')
     }
-    const orgs = await this.authRepo.listOrganizationsForUser(user)
-    const [roles, setupMap, generalAdminId] = await Promise.all([
-      this.authRepo.listRolesForUserInOrg(user.id, ctx.organizationId),
-      this.authRepo.getOrganizationsSetupMap(orgs.map((o) => o.id)),
-      this.authRepo.getAccountGeneralAdminUserId(ctx.organizationId),
+    const [orgs, setupMap] = await Promise.all([
+      this.authRepo.listOrganizationsForUser(user),
+      this.authRepo.getOrganizationsSetupMap(user.organizationIds),
     ])
 
     const effectiveSectionPermissions: RoleSectionPermissions = {}
