@@ -9,6 +9,7 @@ import {
 import { translate, type TranslationKey } from './translations'
 import {
   DEFAULT_REGIONAL_SETTINGS,
+  normalizeFolioPrefixScheme,
   normalizeLocale,
   type RegionalSettings,
   type SupportedLocale,
@@ -90,6 +91,7 @@ function loadInitialRegional(countryCode: string): RegionalSettings {
             : 'DD/MM/YYYY',
         numberFormat: parsed.numberFormat === 'dot_comma' ? 'dot_comma' : 'comma_dot',
         firstDayOfWeek: parsed.firstDayOfWeek === 'sunday' ? 'sunday' : 'monday',
+        folioPrefixScheme: normalizeFolioPrefixScheme(parsed.folioPrefixScheme),
       }
     }
   } catch {
@@ -143,6 +145,7 @@ export function I18nProvider({ children }: { children: ReactNode }) {
     const normalized: RegionalSettings = {
       ...next,
       language: normalizeLocale(next.language),
+      folioPrefixScheme: normalizeFolioPrefixScheme(next.folioPrefixScheme),
     }
     setRegional(normalized)
     try {

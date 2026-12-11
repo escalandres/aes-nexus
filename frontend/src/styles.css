@@ -33494,6 +33494,169 @@ html.dark .erp-skel-search-row {
   color: #f0a8a3;
 }
 
+.password-strength-meter {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid #e1e7df;
+  border-radius: 9px;
+  background: #f8faf7;
+}
 
+.password-strength-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
 
+.password-strength-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: #55635a;
+}
 
+.password-strength-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: #7c8981;
+}
+
+.password-strength-label.is-weak {
+  color: #c53e34;
+}
+
+.password-strength-label.is-fair {
+  color: #b77416;
+}
+
+.password-strength-label.is-good {
+  color: #267070;
+}
+
+.password-strength-label.is-strong {
+  color: #24724d;
+}
+
+.password-strength-bars {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.password-strength-bar {
+  height: 5px;
+  border-radius: 999px;
+  background: #dfe5dd;
+  transition: background-color 0.2s ease, transform 0.2s ease;
+}
+
+.password-strength-bar.is-active.is-weak {
+  background: #d95348;
+}
+
+.password-strength-bar.is-active.is-fair {
+  background: #dc9224;
+}
+
+.password-strength-bar.is-active.is-good {
+  background: #2f8a88;
+}
+
+.password-strength-bar.is-active.is-strong {
+  background: #2b8a5b;
+}
+
+.password-strength-criteria {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+
+.password-strength-criterion {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: #75827a;
+  transition: color 0.15s ease;
+}
+
+.password-strength-criterion-icon {
+  flex-shrink: 0;
+  color: #a3afa7;
+}
+
+.password-strength-criterion.is-met {
+  color: #246f4b;
+  font-weight: 600;
+}
+
+.password-strength-criterion.is-met .password-strength-criterion-icon {
+  color: #2b8a5b;
+}
+
+html.dark .password-strength-meter,
+.app-frame[data-theme="dark"] .password-strength-meter {
+  background: #18201d;
+  border-color: #2b3631;
+}
+
+html.dark .password-strength-title,
+.app-frame[data-theme="dark"] .password-strength-title {
+  color: #a5b4ac;
+}
+
+html.dark .password-strength-label.is-empty,
+.app-frame[data-theme="dark"] .password-strength-label.is-empty {
+  color: #7f8d85;
+}
+
+html.dark .password-strength-label.is-weak,
+.app-frame[data-theme="dark"] .password-strength-label.is-weak {
+  color: #f08a82;
+}
+
+html.dark .password-strength-label.is-fair,
+.app-frame[data-theme="dark"] .password-strength-label.is-fair {
+  color: #eab354;
+}
+
+html.dark .password-strength-label.is-good,
+.app-frame[data-theme="dark"] .password-strength-label.is-good {
+  color: #6dc7c4;
+}
+
+html.dark .password-strength-label.is-strong,
+.app-frame[data-theme="dark"] .password-strength-label.is-strong {
+  color: #77d4a5;
+}
+
+html.dark .password-strength-bar,
+.app-frame[data-theme="dark"] .password-strength-bar {
+  background: #2b3530;
+}
+
+html.dark .password-strength-criterion,
+.app-frame[data-theme="dark"] .password-strength-criterion {
+  color: #8f9d95;
+}
+
+html.dark .password-strength-criterion-icon,
+.app-frame[data-theme="dark"] .password-strength-criterion-icon {
+  color: #606e66;
+}
+
+html.dark .password-strength-criterion.is-met,
+.app-frame[data-theme="dark"] .password-strength-criterion.is-met {
+  color: #88dcb1;
+}
+
+html.dark .password-strength-criterion.is-met .password-strength-criterion-icon,
+.app-frame[data-theme="dark"] .password-strength-criterion.is-met .password-strength-criterion-icon {
+  color: #5ec994;
+}

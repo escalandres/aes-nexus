@@ -38,7 +38,7 @@ import CountryDropdown, { countries, findCountry } from './components/CountryDro
 import { CountryFlag } from './components/CountryFlag'
 import { ToastProvider, useToast } from './components/Toast'
 import { I18nProvider, useI18n } from './i18n/I18nContext'
-import { normalizeLocale } from './i18n/types'
+import { normalizeFolioPrefixScheme, normalizeLocale } from './i18n/types'
 import type { TranslationKey } from './i18n/translations'
 import {
   saveStoredCurrenciesConfig,
@@ -99,7 +99,7 @@ import {
 import { initialPayrollRuns, type PayrollRunRecord } from './data/payroll'
 import { ProductsAndServices, type CatalogSaveSyncOptions } from './components/ProductsAndServices'
 import { QuotesSection } from './components/QuotesSection'
-import { OrdersSection } from './components/OrdersSection'
+import { OrdersSection, type CreateSalesOrderPayload } from './components/OrdersSection'
 import { SalesInvoices } from './components/SalesInvoices'
 import { SalesOverview } from './components/SalesOverview'
 import {
@@ -117,6 +117,7 @@ import {
   syncCatalogToInventoryOnSave,
   syncInventoryToCatalogOnUpdate,
 } from './utils/catalogInventorySync'
+import { formatLocalFolio, resolveFolioPrefix } from './utils/folioSchemes'
 import { OperationsInventory } from './components/OperationsInventory'
 import { OperationsTransfers } from './components/OperationsTransfers'
 import { OperationsPurchases } from './components/OperationsPurchases'
@@ -233,9 +234,11 @@ import {
   createMovementApi,
   createOpportunityApi,
   createPayrollRunApi,
+  createReceivableApi,
   createRecurringExpenseApi,
   createRequisitionApi,
   createSalesInvoiceApi,
+  createSalesOrderApi,
   createSubsidiaryApi,
   createSupplierBillApi,
   createSupplierReturnApi,
@@ -984,6 +987,7 @@ function AppContent({ authSession, onLogout, onWorkspaceHydrationStarted }: AppC
   const toast = useToast()
   const {
     t,
+    regional,
     countryProfile,
     reportingCurrency,
     activeOperatingCurrencies,
@@ -2147,7 +2151,9 @@ function AppContent({ authSession, onLogout, onWorkspaceHydrationStarted }: AppC
     const subTag = run.subsidiaryName ? ` · ${run.subsidiaryName}` : ''
     handleAddTransaction({
       id: `txn_${Date.now()}`,
-      folio: `TXN-2026-${String(transactions.length + 1).padStart(3, '0')}`,
+      folio: formatLocalFolio('TXN', transactions.length + 1, {
+        scheme: regional.folioPrefixScheme,
+      }),
       date: dateStr,
       type: 'Gasto operativo',
       entityName: `Nómina ${run.periodLabel}${subTag}`,
@@ -2158,7 +2164,9 @@ function AppContent({ authSession, onLogout, onWorkspaceHydrationStarted }: AppC
     })
     handleAddExpense({
       id: `exp_${Date.now()}`,
-      folio: `GAS-2026-${String(expenses.length + 1).padStart(3, '0')}`,
+      folio: formatLocalFolio('GST', expenses.length + 1, {
+        scheme: regional.folioPrefixScheme,
+      }),
       date: dateStr,
       category: 'Nómina y honorarios',
       description: `Dispersión de nómina ${run.folio} (${run.periodLabel}${subTag}) · ${run.employeesCount} empleados`,
@@ -2184,7 +2192,7 @@ function AppContent({ authSession, onLogout, onWorkspaceHydrationStarted }: AppC
       setPayables((prev) => [
         {
           id: `cxp_tax_${Date.now()}`,
-          folio: `CXP-${countryProfile.taxId.authority.slice(0, 6).toUpperCase().replace(/\s+/g, '')}-${run.folio.replace('NOM-', '')}`,
+          folio: `${resolveFolioPrefix('CXP', regional.folioPrefixScheme)}-${countryProfile.taxId.authority.slice(0, 6).toUpperCase().replace(/\s+/g, '')}-${run.folio.replace(/^(NOM|PAYR)-/, '')}`,
           purchaseOrderFolio: run.folio,
           supplierCompany: countryProfile.fiscalDoc.taxAuthorityVendorName,
           supplierContact: `Entero mensual de retenciones (${countryProfile.hr.socialSecurityLabel})`,
@@ -2266,7 +2274,9 @@ function AppContent({ authSession, onLogout, onWorkspaceHydrationStarted }: AppC
           handleUpdateBankAccountBalance(bankAcc.id, -batch.totalAmount)
           handleAddTransaction({
             id: `txn_${Date.now()}`,
-            folio: `TXN-2026-${String(transactions.length + 1).padStart(3, '0')}`,
+            folio: formatLocalFolio('TXN', transactions.length + 1, {
+              scheme: regional.folioPrefixScheme,
+            }),
             date: dateStr,
             type: 'Gasto operativo',
             entityName: `Lote EBP Nómina ${batch.sourceFolio}`,
@@ -2326,7 +2336,9 @@ function AppContent({ authSession, onLogout, onWorkspaceHydrationStarted }: AppC
         const reasonText = line.paymentReason ? ` · ${line.paymentReason}` : ''
         handleAddTransaction({
           id: `txn_${Date.now()}_${idx}`,
-          folio: `PAG-2026-${String(transactions.length + idx + 1).padStart(3, '0')}`,
+          folio: formatLocalFolio('PAG', transactions.length + idx + 1, {
+            scheme: regional.folioPrefixScheme,
+          }),
           date: dateStr,
           type: 'Pago a proveedor',
           entityName: line.beneficiaryName,
@@ -2578,6 +2590,7 @@ function AppContent({ authSession, onLogout, onWorkspaceHydrationStarted }: AppC
         preferredBin: options?.locationBin,
         movementsCount: movements.length,
         actorName: activeSessionProfile.name,
+        folioPrefixScheme: regional.folioPrefixScheme,
       })
       const prevInv = inventoryRef.current
       inventoryRef.current = syncResult.nextInventory
@@ -2639,6 +2652,7 @@ function AppContent({ authSession, onLogout, onWorkspaceHydrationStarted }: AppC
       preferredBin: options?.locationBin,
       movementsCount: movements.length,
       actorName: activeSessionProfile.name,
+      folioPrefixScheme: regional.folioPrefixScheme,
     })
     const prevInv = inventoryRef.current
     inventoryRef.current = syncResult.nextInventory
@@ -2703,6 +2717,7 @@ function AppContent({ authSession, onLogout, onWorkspaceHydrationStarted }: AppC
         warehouses,
         movementsCount: movements.length,
         actorName: activeSessionProfile.name,
+        folioPrefixScheme: regional.folioPrefixScheme,
       })
       const prevInv = inventoryRef.current
       inventoryRef.current = syncResult.nextInventory
@@ -2851,7 +2866,9 @@ function AppContent({ authSession, onLogout, onWorkspaceHydrationStarted }: AppC
       const paidDate = `${String(now.getDate()).padStart(2, '0')} ${['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'][now.getMonth()]} ${now.getFullYear()}`
       handleAddTransaction({
         id: `txn_${Date.now()}`,
-        folio: `PAG-2026-${String(Math.floor(100 + Math.random() * 900))}`,
+        folio: formatLocalFolio('PAG', Math.floor(100 + Math.random() * 900), {
+          scheme: regional.folioPrefixScheme,
+        }),
         date: paidDate,
         type: 'Gasto operativo',
         entityName: target.beneficiary,
@@ -2986,7 +3003,7 @@ function AppContent({ authSession, onLogout, onWorkspaceHydrationStarted }: AppC
   ) => {
     const tax = tpl.hasTax ? Number((tpl.amount * standardVatRate).toFixed(2)) : 0
     const total = Number((tpl.amount + tax).toFixed(2))
-    const folio = `GST-2026-${String(nextSeq).padStart(3, '0')}`
+    const folio = formatLocalFolio('GST', nextSeq, { scheme: regional.folioPrefixScheme })
     const runIso = tpl.nextRunDate || new Date().toISOString().split('T')[0]
     const [yStr, mStr, dStr] = runIso.split('-')
     const mIdx = Math.max(0, Math.min(11, (Number(mStr) || 1) - 1))
@@ -3797,7 +3814,7 @@ function AppContent({ authSession, onLogout, onWorkspaceHydrationStarted }: AppC
       const n = parseInt(o.folio.split('-').pop() || '0', 10)
       return Number.isNaN(n) ? max : Math.max(max, n)
     }, orders.length)
-    const folio = `PED-2026-${String(maxNum + 1).padStart(3, '0')}`
+    const folio = formatLocalFolio('PED', maxNum + 1, { scheme: regional.folioPrefixScheme })
     const today = new Date()
     const delivery = new Date()
     delivery.setDate(today.getDate() + 7)
@@ -3855,11 +3872,21 @@ function AppContent({ authSession, onLogout, onWorkspaceHydrationStarted }: AppC
     })
   }
 
-  const handleCreateSalesInvoice = (invoice: InvoiceReceivable) => {
-    setReceivables((prev) => [invoice, ...prev])
+  const handleCreateSalesInvoice = (
+    invoice: InvoiceReceivable,
+    immediatePayment?: {
+      bankAccountId: string
+      reference?: string
+    }
+  ) => {
+    setReceivables((prev) => {
+      const next = [invoice, ...prev]
+      receivablesRef.current = next
+      return next
+    })
     if (invoice.orderId || (invoice.orderFolio && invoice.orderFolio !== 'DIRECTA')) {
-      setOrders((prevOrders) =>
-        prevOrders.map((ord) => {
+      setOrders((prevOrders) => {
+        const next = prevOrders.map((ord) => {
           const isMatch =
             (invoice.orderId && ord.id === invoice.orderId) ||
             ord.folio === invoice.orderFolio
@@ -3870,31 +3897,273 @@ function AppContent({ authSession, onLogout, onWorkspaceHydrationStarted }: AppC
             invoiceFolios: [...(ord.invoiceFolios || []), invoice.folio],
           }
         })
+        ordersRef.current = next
+        return next
+      })
+    }
+
+    const isImmediatePaid = invoice.status === 'Pagada' && Boolean(immediatePayment)
+    const targetBank =
+      isImmediatePaid && immediatePayment
+        ? bankAccounts.find((b) => b.id === immediatePayment.bankAccountId) || bankAccounts[0]
+        : undefined
+
+    if (isImmediatePaid && targetBank) {
+      const bankIndex = bankAccounts.findIndex((b) => b.id === targetBank.id)
+      const preferredBankCode =
+        targetBank.id === 'bank_2' || bankIndex === 1 ? '1002-002' : '1002-001'
+      const bankAccCode = chartAccountsRef.current.some((a) => a.code === preferredBankCode)
+        ? preferredBankCode
+        : '1002-001'
+
+      handleUpdateChartAccountsSynced((prev) =>
+        prev.map((acc) => {
+          if (acc.code === bankAccCode) return { ...acc, balance: acc.balance + invoice.total }
+          if (acc.code === '4001-001') return { ...acc, balance: acc.balance + invoice.subtotal }
+          if (acc.code === '2005-001') return { ...acc, balance: acc.balance + invoice.tax }
+          return acc
+        })
+      )
+      handleUpdateBankAccountBalance(targetBank.id, invoice.total)
+      handleAddTransaction({
+        id: `txn_${Date.now()}`,
+        folio: formatLocalFolio('PAG', transactions.length + 1, {
+          scheme: regional.folioPrefixScheme,
+        }),
+        date: invoice.issueDate,
+        type: 'Cobro de cliente',
+        entityName: invoice.clientCompany,
+        reference: `${immediatePayment?.reference?.trim() || invoice.paymentMethod || 'Contado'} · Cobro ${invoice.folio}`,
+        amount: invoice.total,
+        method: invoice.paymentMethod || 'Transferencia SPEI',
+        account: targetBank.bankName,
+      })
+    } else {
+      handleUpdateChartAccountsSynced((prev) =>
+        prev.map((acc) => {
+          if (acc.code === '1005-001') return { ...acc, balance: acc.balance + invoice.total }
+          if (acc.code === '4001-001') return { ...acc, balance: acc.balance + invoice.subtotal }
+          if (acc.code === '2005-001') return { ...acc, balance: acc.balance + invoice.tax }
+          return acc
+        })
       )
     }
-    setChartAccounts((prev) =>
-      prev.map((acc) => {
-        if (acc.code === '1005-001') return { ...acc, balance: acc.balance + invoice.total }
-        if (acc.code === '4001-001') return { ...acc, balance: acc.balance + invoice.subtotal }
-        if (acc.code === '2005-001') return { ...acc, balance: acc.balance + invoice.tax }
-        return acc
-      })
-    )
+
     runApiSync(
-      createSalesInvoiceApi(invoice).then((createdInv) => {
-        const remoteId = typeof createdInv?.id === 'string' ? createdInv.id : undefined
-        if (remoteId && remoteId !== invoice.id) {
-          setReceivables((prev) => prev.map((r) => (r.id === invoice.id ? { ...r, id: remoteId } : r)))
+      (async () => {
+        const createdInv = await createSalesInvoiceApi(invoice)
+        const remoteInvId = typeof createdInv?.id === 'string' ? createdInv.id : undefined
+        const createdRec = await createReceivableApi(invoice, { invoiceId: remoteInvId })
+        const remoteRecId = typeof createdRec?.id === 'string' ? createdRec.id : undefined
+        const persistedId = remoteRecId || remoteInvId
+        if (persistedId && persistedId !== invoice.id) {
+          setReceivables((prev) => {
+            const next = prev.map((r) => (r.id === invoice.id ? { ...r, id: persistedId } : r))
+            receivablesRef.current = next
+            return next
+          })
+          setOrders((prevOrders) => {
+            const next = prevOrders.map((ord) => ({
+              ...ord,
+              invoiceIds: ord.invoiceIds?.map((id) => (id === invoice.id ? persistedId : id)),
+            }))
+            ordersRef.current = next
+            return next
+          })
         }
-      }),
+      })(),
       'Error al registrar factura de venta'
     )
     appendAuditLog({
-      category: 'sales',
-      action: 'Creación de factura de venta',
-      detail: `Folio ${invoice.folio} · ${invoice.clientCompany} · ${money(invoice.total)}`,
+      category: isImmediatePaid ? 'finance' : 'sales',
+      action: isImmediatePaid
+        ? 'Emisión y cobro de factura de contado'
+        : 'Creación de factura de venta',
+      detail: `Folio ${invoice.folio} · ${invoice.clientCompany} · ${money(invoice.total)}${targetBank ? ` · ${targetBank.bankName}` : ''}`,
       user: activeSessionProfile.name,
     })
+  }
+
+  const handleCreateSalesOrder = (payload: CreateSalesOrderPayload) => {
+    const { order, immediatePayment } = payload
+    let linkedInvoice: InvoiceReceivable | null = null
+
+    if (immediatePayment) {
+      const currentReceivables = receivablesRef.current
+      const maxInvNum = currentReceivables.reduce((max, inv) => {
+        const n = parseInt(inv.folio.split('-').pop() || '0', 10)
+        return Number.isNaN(n) ? max : Math.max(max, n)
+      }, currentReceivables.length)
+      const invFolio = formatLocalFolio('FAC', maxInvNum + 1, {
+        scheme: regional.folioPrefixScheme,
+      })
+      const clientMatch = clientRecords.find(
+        (c) => c.company.toLowerCase() === order.clientCompany.toLowerCase()
+      )
+      linkedInvoice = {
+        id: `cxc_${Date.now()}`,
+        folio: invFolio,
+        orderId: order.id,
+        orderFolio: order.folio,
+        clientCompany: order.clientCompany,
+        clientName: order.clientName,
+        clientRfc: clientMatch?.rfc || 'XAXX010101000',
+        issueDate: order.date,
+        dueDate: order.date,
+        subtotal: order.subtotal,
+        tax: order.taxTotal,
+        total: order.total,
+        paidAmount: order.total,
+        balance: 0,
+        status: 'Pagada',
+        currency: order.currency,
+        paymentMethod: immediatePayment.paymentMethod || 'Efectivo',
+        paymentTerms: 'Contado',
+        cfdiUse: countryProfile.fiscalDoc.defaultUsageCode || 'G01 - Adquisición de mercancías',
+        billingPercentage: 100,
+        notes: `Cobro inmediato de contado · Pedido ${order.folio}`,
+        items: order.items,
+      }
+    }
+
+    const orderToStore: SalesOrder = linkedInvoice
+      ? {
+          ...order,
+          invoiceIds: [linkedInvoice.id],
+          invoiceFolios: [linkedInvoice.folio],
+        }
+      : order
+
+    setOrders((prev) => {
+      const next = [orderToStore, ...prev]
+      ordersRef.current = next
+      return next
+    })
+
+    if (linkedInvoice && immediatePayment) {
+      const createdInvoiceSnapshot = linkedInvoice
+      setReceivables((prev) => {
+        const next = [createdInvoiceSnapshot, ...prev]
+        receivablesRef.current = next
+        return next
+      })
+
+      const targetBank =
+        bankAccounts.find((b) => b.id === immediatePayment.bankAccountId) || bankAccounts[0]
+      if (targetBank) {
+        const bankIndex = bankAccounts.findIndex((b) => b.id === targetBank.id)
+        const preferredBankCode =
+          targetBank.id === 'bank_2' || bankIndex === 1 ? '1002-002' : '1002-001'
+        const bankAccCode = chartAccountsRef.current.some((a) => a.code === preferredBankCode)
+          ? preferredBankCode
+          : '1002-001'
+
+        handleUpdateChartAccountsSynced((prev) =>
+          prev.map((acc) => {
+            if (acc.code === bankAccCode) return { ...acc, balance: acc.balance + order.total }
+            if (acc.code === '4001-001') return { ...acc, balance: acc.balance + order.subtotal }
+            if (acc.code === '2005-001') return { ...acc, balance: acc.balance + order.taxTotal }
+            return acc
+          })
+        )
+        handleUpdateBankAccountBalance(targetBank.id, order.total)
+        handleAddTransaction({
+          id: `txn_${Date.now()}`,
+          folio: formatLocalFolio('PAG', transactions.length + 1, {
+            scheme: regional.folioPrefixScheme,
+          }),
+          date: order.date,
+          type: 'Cobro de cliente',
+          entityName: order.clientCompany,
+          reference: `${immediatePayment.reference?.trim() || immediatePayment.paymentMethod || 'Contado'} · Venta ${order.folio} (${createdInvoiceSnapshot.folio})`,
+          amount: order.total,
+          method: immediatePayment.paymentMethod || 'Efectivo',
+          account: targetBank.bankName,
+        })
+      }
+    }
+
+    runApiSync(
+      (async () => {
+        const createdOrder = await createSalesOrderApi(orderToStore)
+        const remoteOrderId = typeof createdOrder?.id === 'string' ? createdOrder.id : undefined
+        if (remoteOrderId && remoteOrderId !== orderToStore.id) {
+          setOrders((prev) => {
+            const next = prev.map((o) => (o.id === orderToStore.id ? { ...o, id: remoteOrderId } : o))
+            ordersRef.current = next
+            return next
+          })
+        }
+        if (linkedInvoice) {
+          const invPayload: InvoiceReceivable = {
+            ...linkedInvoice,
+            orderId: remoteOrderId || linkedInvoice.orderId,
+          }
+          const createdInv = await createSalesInvoiceApi(invPayload)
+          const remoteInvId = typeof createdInv?.id === 'string' ? createdInv.id : undefined
+          const createdRec = await createReceivableApi(invPayload, { invoiceId: remoteInvId })
+          const remoteRecId = typeof createdRec?.id === 'string' ? createdRec.id : undefined
+          const persistedInvId = remoteRecId || remoteInvId
+          setReceivables((prev) => {
+            const next = prev.map((r) =>
+              r.id === linkedInvoice!.id
+                ? {
+                    ...r,
+                    id: persistedInvId || r.id,
+                    orderId: remoteOrderId || r.orderId,
+                  }
+                : r
+            )
+            receivablesRef.current = next
+            return next
+          })
+          if (persistedInvId && persistedInvId !== linkedInvoice.id) {
+            const targetOrderId = remoteOrderId || orderToStore.id
+            setOrders((prev) => {
+              const next = prev.map((o) =>
+                o.id === targetOrderId
+                  ? {
+                      ...o,
+                      invoiceIds: o.invoiceIds?.map((id) =>
+                        id === linkedInvoice!.id ? persistedInvId : id
+                      ),
+                    }
+                  : o
+              )
+              ordersRef.current = next
+              return next
+            })
+          }
+        }
+      })(),
+      linkedInvoice
+        ? 'Error al sincronizar pedido y cobro de contado'
+        : 'Error al registrar pedido de venta'
+    )
+
+    if (linkedInvoice) {
+      appendAuditLog({
+        category: 'sales',
+        action: 'Venta de contado registrada',
+        detail: `${order.folio} (${order.status}) · Factura ${linkedInvoice.folio} · ${order.clientCompany} · ${money(order.total)}`,
+        user: activeSessionProfile.name,
+      })
+      toast.success(
+        `Pedido ${order.folio} (${order.status}) y factura ${linkedInvoice.folio} cobrada de contado por ${money(order.total)}.`,
+        'Venta de contado registrada'
+      )
+    } else {
+      appendAuditLog({
+        category: 'sales',
+        action: 'Registro de pedido de venta',
+        detail: `${order.folio} (${order.status}) · ${order.clientCompany} · ${money(order.total)}`,
+        user: activeSessionProfile.name,
+      })
+      toast.success(
+        `Pedido ${order.folio} registrado (${order.status}) por ${money(order.total)}.`,
+        'Pedido confirmado'
+      )
+    }
   }
 
   const formatShortReturnDate = () => {
@@ -4049,7 +4318,10 @@ function AppContent({ authSession, onLogout, onWorkspaceHydrationStarted }: AppC
 
     if (nextStatus === 'Nota de crédito emitida' && !appliedFin) {
       creditNoteFolio =
-        creditNoteFolio || `NC-CLI-2026-${String(customerReturns.length + 101).padStart(3, '0')}`
+        creditNoteFolio ||
+        formatLocalFolio('NC-CLI', customerReturns.length + 101, {
+          scheme: regional.folioPrefixScheme,
+        })
       if (target.invoiceId || target.invoiceFolio) {
         setReceivables((prev) =>
           prev.map((inv) => {
@@ -4540,7 +4812,10 @@ function AppContent({ authSession, onLogout, onWorkspaceHydrationStarted }: AppC
 
     if (nextStatus === 'Acreditada / compensada' && !appliedFin) {
       creditNoteFolio =
-        creditNoteFolio || `NC-PRV-2026-${String(supplierReturns.length + 201).padStart(3, '0')}`
+        creditNoteFolio ||
+        formatLocalFolio('NC-PRV', supplierReturns.length + 201, {
+          scheme: regional.folioPrefixScheme,
+        })
       if (target.billId || target.billFolio) {
         setPayables((prev) =>
           prev.map((bill) => {
@@ -4988,7 +5263,7 @@ function AppContent({ authSession, onLogout, onWorkspaceHydrationStarted }: AppC
       const n = parseInt(po.folio.split('-').pop() || '0', 10)
       return Number.isNaN(n) ? max : Math.max(max, n)
     }, purchaseOrders.length)
-    const folio = `OC-2026-${String(maxNum + 1).padStart(3, '0')}`
+    const folio = formatLocalFolio('OC', maxNum + 1, { scheme: regional.folioPrefixScheme })
     const today = new Date()
     const months = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic']
     const dateStr = `${String(today.getDate()).padStart(2, '0')} ${months[today.getMonth()]} ${today.getFullYear()}`
@@ -5105,7 +5380,7 @@ function AppContent({ authSession, onLogout, onWorkspaceHydrationStarted }: AppC
       const n = parseInt(b.folio.split('-').pop() || '0', 10)
       return Number.isNaN(n) ? max : Math.max(max, n)
     }, payables.length)
-    const folio = `CXP-2026-${String(maxNum + 1).padStart(3, '0')}`
+    const folio = formatLocalFolio('CXP', maxNum + 1, { scheme: regional.folioPrefixScheme })
     const today = new Date()
     const months = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic']
     const fmt = (d: Date) =>
@@ -5490,12 +5765,14 @@ function AppContent({ authSession, onLogout, onWorkspaceHydrationStarted }: AppC
             typeof localeSettings.timezone === 'string' && localeSettings.timezone
               ? localeSettings.timezone
               : 'America/Mexico_City'
+          const folioScheme = normalizeFolioPrefixScheme(localeSettings.folioPrefixScheme)
           updateRegional({
             language: lang,
             timezone: tz,
             dateFormat: df,
             numberFormat: nf,
             firstDayOfWeek: fd,
+            folioPrefixScheme: folioScheme,
           })
         }
       })
@@ -9833,6 +10110,9 @@ function AppContent({ authSession, onLogout, onWorkspaceHydrationStarted }: AppC
                   orders={orders}
                   products={syncedProducts.filter((p) => p.availableForSale !== false)}
                   onUpdateOrders={handleUpdateOrdersSynced}
+                  onCreateOrder={handleCreateSalesOrder}
+                  bankAccounts={bankAccounts}
+                  defaultCurrency={activeCurrency || countryProfile.defaultCurrency}
                   onDeleteOrder={
                     canDeleteInSection(
                       'Ventas',
@@ -9877,6 +10157,7 @@ function AppContent({ authSession, onLogout, onWorkspaceHydrationStarted }: AppC
                     address: c.addresses?.[0]
                       ? `${c.addresses[0].street || ''}, ${c.addresses[0].city || ''}`
                       : undefined,
+                    paymentTerms: c.paymentTerms,
                   }))}
                 />
               ) : salesSection === 'Facturas' ? (
@@ -9892,6 +10173,7 @@ function AppContent({ authSession, onLogout, onWorkspaceHydrationStarted }: AppC
                     paymentTerms: c.paymentTerms,
                     currency: c.currency,
                   }))}
+                  bankAccounts={bankAccounts}
                   presetOrderToInvoice={presetOrderToInvoice}
                   onClearPresetOrder={() => setPresetOrderToInvoice(null)}
                   presetInvoiceIdToView={presetInvoiceIdToView}

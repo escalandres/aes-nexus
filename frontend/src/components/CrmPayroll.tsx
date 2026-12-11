@@ -35,6 +35,7 @@ import {
 import { buildAndDownloadUtf8Csv } from '../services/csvImportService'
 import { useToast } from './Toast'
 import { useI18n } from '../i18n/I18nContext'
+import { formatLocalFolio } from '../utils/folioSchemes'
 
 interface CrmPayrollProps {
   employees: EmployeeRecord[]
@@ -75,7 +76,7 @@ export function CrmPayroll({
   onOpenEbpWizard,
 }: CrmPayrollProps) {
   const toast = useToast()
-  const { countryProfile } = useI18n()
+  const { countryProfile, regional } = useI18n()
   const payrollTaxLabel = countryProfile.hr.payrollTaxSummaryLabel
 
   // Filters
@@ -400,7 +401,11 @@ export function CrmPayroll({
         : frequency === 'Mensual'
         ? 'M'
         : 'EXT'
-    const folio = `NOM-2026-${prefix}${String(payrollRuns.length + 22).padStart(2, '0')}`
+    const folio = formatLocalFolio('NOM', payrollRuns.length + 22, {
+      scheme: regional.folioPrefixScheme,
+      padLength: 2,
+      suffixPrefix: prefix,
+    })
     const bankObj = bankAccounts.find((b) => b.id === bankAccountId)
     const selectedSubObj =
       selectedSubsidiaryId !== 'all' ? subsidiaryById.get(selectedSubsidiaryId) : undefined

@@ -266,7 +266,11 @@ export function describeBackendRequest(path: string, method = 'GET'): BackendReq
       kind: 'auth',
     }
   }
-  if (cleanPath.includes('/auth/password-reset/confirm') || cleanPath.includes('/auth/password-reset/mfa')) {
+  if (
+    cleanPath.includes('/auth/password-reset/confirm') ||
+    cleanPath.includes('/auth/password-reset/mfa') ||
+    cleanPath.includes('/auth/password-expired/change')
+  ) {
     return {
       title: 'Actualizando contraseña...',
       detail: 'Validando identidad y guardando la nueva clave de acceso.',

@@ -16,6 +16,8 @@ import type {
   StockMovement,
 } from '../data/operations'
 import { useToast } from './Toast'
+import { useI18n } from '../i18n/I18nContext'
+import { formatLocalFolio } from '../utils/folioSchemes'
 
 interface PurchasesReceptionsProps {
   purchaseOrders: PurchaseOrder[]
@@ -37,6 +39,7 @@ export function PurchasesReceptions({
   onAddMovement,
 }: PurchasesReceptionsProps) {
   const toast = useToast()
+  const { regional } = useI18n()
   const [searchQuery, setSearchQuery] = useState('')
   const [selectedOrder, setSelectedOrder] = useState<PurchaseOrder | null>(null)
   const [receptionQuantities, setReceptionQuantities] = useState<Record<string, number>>({})
@@ -177,7 +180,7 @@ export function PurchasesReceptions({
 
       onAddMovement({
         id: `mov_${Date.now()}_${movIndex}`,
-        folio: `MOV-2026-${String(movIndex).padStart(3, '0')}`,
+        folio: formatLocalFolio('MOV', movIndex, { scheme: regional.folioPrefixScheme }),
         date: todayStr,
         type: 'Entrada',
         sku: item.sku,

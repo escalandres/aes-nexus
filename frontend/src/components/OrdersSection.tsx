@@ -9,6 +9,7 @@ import type { BankAccount, InvoiceReceivable } from '../data/finance'
 import type { ProductServiceItem } from '../data/products'
 import { useToast } from './Toast'
 import { useI18n } from '../i18n/I18nContext'
+import { formatLocalFolio } from '../utils/folioSchemes'
 
 const formatMoney = (amount: number, currency: string = 'MXN') => {
   try {
@@ -73,7 +74,7 @@ export function OrdersSection({
   onClearPresetOrderView,
 }: OrdersSectionProps) {
   const toast = useToast()
-  const { countryProfile } = useI18n()
+  const { countryProfile, regional } = useI18n()
   const [searchQuery, setSearchQuery] = useState('')
   const [selectedStatus, setSelectedStatus] = useState<string>('all')
   const [sortBy, setSortBy] = useState<'folio' | 'total' | 'deliveryDate'>('folio')
@@ -278,7 +279,7 @@ export function OrdersSection({
       const n = parseInt(o.folio.split('-').pop() || '0', 10)
       return Number.isNaN(n) ? max : Math.max(max, n)
     }, orders.length)
-    const folio = `PED-2026-${String(maxNum + 1).padStart(3, '0')}`
+    const folio = formatLocalFolio('PED', maxNum + 1, { scheme: regional.folioPrefixScheme })
     const today = new Date()
     const delivery = new Date()
     if (!isImmediateCounterDelivery) {

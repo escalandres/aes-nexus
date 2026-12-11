@@ -1,6 +1,7 @@
 import crypto from 'node:crypto'
 import type { QueryResultRow } from 'pg'
 import {
+  hasUserPasswordChangedAtColumn,
   isPostgresEnabled,
   queryPg,
   toIsoString,
@@ -48,6 +49,7 @@ interface UserRow extends QueryResultRow {
   full_name: string
   avatar_initials: string
   password_hash: string | null
+  password_changed_at?: Date | string | null
   status: 'active' | 'suspended'
   mfa_enrolled?: boolean
   external_id: string | null
@@ -192,7 +194,92 @@ function mapApiKeyRow(row: ApiKeyRow): ExternalApiKeyRecord {
   }
 }
 
-async function hydratePgUser(userRow: UserRow): Promise<CoreUserRecord> {
+async function readFallbackPasswordChangedAt(
+  userId: string,
+  organizationIds: string[]
+): Promise<string | null> {
+  const candidates = Array.from(new Set([...organizationIds, DEFAULT_ORG_ID].filter(Boolean)))
+  if (candidates.length === 0) return null
+  try {
+    const res = await queryPg<{ changed_at: string | null }>(
+      `
+        SELECT security_settings->'_passwordChangedAt'->>$1 AS changed_at
+        FROM cfg_workspace_settings
+        WHERE organization_id = ANY($2::uuid[])
+          AND deleted_at IS NULL
+          AND security_settings->'_passwordChangedAt'->>$1 IS NOT NULL
+        ORDER BY updated_at DESC
+        LIMIT 1
+      `,
+      [userId, candidates]
+    )
+    const raw = res.rows[0]?.changed_at
+    if (raw && Number.isFinite(Date.parse(raw))) {
+      return raw
+    }
+  } catch {
+    // Fallback to updated_at / created_at on caller
+  }
+  return null
+}
+
+async function writeFallbackPasswordChangedAt(
+  userId: string,
+  organizationIds: string[],
+  changedAtIso = new Date().toISOString()
+): Promise<void> {
+  const candidates = Array.from(new Set([...organizationIds, DEFAULT_ORG_ID].filter(Boolean)))
+  const targetOrgId = candidates[0]
+  if (!targetOrgId) return
+  try {
+    await withPgTransaction(targetOrgId, async (client) => {
+      const res = await client.query<{ security_settings: Record<string, unknown> | null }>(
+        `
+          SELECT security_settings
+          FROM cfg_workspace_settings
+          WHERE organization_id = $1 AND deleted_at IS NULL
+          LIMIT 1
+          FOR UPDATE
+        `,
+        [targetOrgId]
+      )
+      if (!res.rows[0]) {
+        await client.query(
+          `
+            INSERT INTO cfg_workspace_settings (organization_id, security_settings)
+            VALUES ($1, jsonb_build_object('_passwordChangedAt', jsonb_build_object($2::text, $3::text)))
+            ON CONFLICT (organization_id) DO NOTHING
+          `,
+          [targetOrgId, userId, changedAtIso]
+        )
+        return
+      }
+      const sec =
+        res.rows[0].security_settings && typeof res.rows[0].security_settings === 'object'
+          ? { ...res.rows[0].security_settings }
+          : {}
+      const map =
+        sec._passwordChangedAt && typeof sec._passwordChangedAt === 'object'
+          ? { ...(sec._passwordChangedAt as Record<string, string>) }
+          : {}
+      map[userId] = changedAtIso
+      sec._passwordChangedAt = map
+      await client.query(
+        `
+          UPDATE cfg_workspace_settings
+          SET security_settings = $2::jsonb,
+              updated_at = NOW()
+          WHERE organization_id = $1
+        `,
+        [targetOrgId, JSON.stringify(sec)]
+      )
+    })
+  } catch {
+    // Best-effort fallback when runtime role lacks DDL
+  }
+}
+
+async function hydratePgUser(userRow: UserRow, hasPwChangedCol: boolean): Promise<CoreUserRecord> {
   const memRes = await queryPg<MembershipRow>(
     `
       SELECT organization_id, role_ids
@@ -208,12 +295,19 @@ async function hydratePgUser(userRow: UserRow): Promise<CoreUserRecord> {
     rolesByOrg[m.organization_id] = Array.isArray(m.role_ids) ? m.role_ids : []
   }
 
+  const passwordChangedAt = hasPwChangedCol
+    ? toNullableIsoString(userRow.password_changed_at) ||
+      toIsoString(userRow.updated_at ?? userRow.created_at)
+    : (await readFallbackPasswordChangedAt(userRow.id, organizationIds)) ||
+      toIsoString(userRow.updated_at ?? userRow.created_at)
+
   return {
     id: userRow.id,
     email: userRow.email,
     fullName: userRow.full_name,
     avatarInitials: userRow.avatar_initials,
     passwordHash: userRow.password_hash || '',
+    passwordChangedAt,
     status: userRow.status,
     mfaEnrolled: Boolean(userRow.mfa_enrolled),
     organizationIds,
@@ -309,9 +403,11 @@ export class AuthRepository {
   async findUserByEmail(email: string): Promise<CoreUserRecord | undefined> {
     const normalized = email.trim().toLowerCase()
     if (isPostgresEnabled()) {
+      const hasPwCol = await hasUserPasswordChangedAtColumn()
+      const pwSelect = hasPwCol ? 'password_hash, password_changed_at' : 'password_hash'
       const res = await queryPg<UserRow>(
         `
-          SELECT id, email, full_name, avatar_initials, password_hash, status, mfa_enrolled,
+          SELECT id, email, full_name, avatar_initials, ${pwSelect}, status, mfa_enrolled,
                  external_id, external_source, external_synced_at, created_at, updated_at
           FROM core_users
           WHERE LOWER(email) = $1 AND deleted_at IS NULL
@@ -319,7 +415,7 @@ export class AuthRepository {
         `,
         [normalized]
       )
-      return res.rows[0] ? hydratePgUser(res.rows[0]) : undefined
+      return res.rows[0] ? hydratePgUser(res.rows[0], hasPwCol) : undefined
     }
 
     const db = readDb()
@@ -328,9 +424,11 @@ export class AuthRepository {
 
   async findUserById(userId: string): Promise<CoreUserRecord | undefined> {
     if (isPostgresEnabled()) {
+      const hasPwCol = await hasUserPasswordChangedAtColumn()
+      const pwSelect = hasPwCol ? 'password_hash, password_changed_at' : 'password_hash'
       const res = await queryPg<UserRow>(
         `
-          SELECT id, email, full_name, avatar_initials, password_hash, status, mfa_enrolled,
+          SELECT id, email, full_name, avatar_initials, ${pwSelect}, status, mfa_enrolled,
                  external_id, external_source, external_synced_at, created_at, updated_at
           FROM core_users
           WHERE id = $1 AND deleted_at IS NULL
@@ -338,7 +436,7 @@ export class AuthRepository {
         `,
         [userId]
       )
-      return res.rows[0] ? hydratePgUser(res.rows[0]) : undefined
+      return res.rows[0] ? hydratePgUser(res.rows[0], hasPwCol) : undefined
     }
 
     const db = readDb()
@@ -348,9 +446,11 @@ export class AuthRepository {
   async findUserByExternal(externalSource: string, externalId: string): Promise<CoreUserRecord | undefined> {
     const src = externalSource.trim().toLowerCase()
     if (isPostgresEnabled()) {
+      const hasPwCol = await hasUserPasswordChangedAtColumn()
+      const pwSelect = hasPwCol ? 'password_hash, password_changed_at' : 'password_hash'
       const res = await queryPg<UserRow>(
         `
-          SELECT id, email, full_name, avatar_initials, password_hash, status, mfa_enrolled,
+          SELECT id, email, full_name, avatar_initials, ${pwSelect}, status, mfa_enrolled,
                  external_id, external_source, external_synced_at, created_at, updated_at
           FROM core_users
           WHERE external_source = $1 AND external_id = $2 AND deleted_at IS NULL
@@ -358,7 +458,7 @@ export class AuthRepository {
         `,
         [src, externalId]
       )
-      return res.rows[0] ? hydratePgUser(res.rows[0]) : undefined
+      return res.rows[0] ? hydratePgUser(res.rows[0], hasPwCol) : undefined
     }
 
     const db = readDb()
@@ -657,6 +757,7 @@ export class AuthRepository {
     const externalSyncedAt = externalId ? new Date().toISOString() : null
 
     if (isPostgresEnabled()) {
+      const hasPwCol = await hasUserPasswordChangedAtColumn()
       return withPgTransaction(DEFAULT_ORG_ID, async (client) => {
         await client.query(`SELECT pg_advisory_xact_lock(748291)`)
         const countRes = await client.query<{ cnt: number }>(
@@ -672,15 +773,25 @@ export class AuthRepository {
 
         const userId = crypto.randomUUID()
         const userRes = await client.query<UserRow>(
-          `
-            INSERT INTO core_users (
-              id, oidc_subject, email, full_name, avatar_initials, password_hash, status,
-              external_id, external_source, external_synced_at
-            )
-            VALUES ($1, $2, $3, $4, $5, $6, 'active', $7, $8, $9)
-            RETURNING id, email, full_name, avatar_initials, password_hash, status,
-                      external_id, external_source, external_synced_at, created_at, updated_at
-          `,
+          hasPwCol
+            ? `
+                INSERT INTO core_users (
+                  id, oidc_subject, email, full_name, avatar_initials, password_hash, password_changed_at, status,
+                  external_id, external_source, external_synced_at
+                )
+                VALUES ($1, $2, $3, $4, $5, $6, NOW(), 'active', $7, $8, $9)
+                RETURNING id, email, full_name, avatar_initials, password_hash, password_changed_at, status,
+                          external_id, external_source, external_synced_at, created_at, updated_at
+              `
+            : `
+                INSERT INTO core_users (
+                  id, oidc_subject, email, full_name, avatar_initials, password_hash, status,
+                  external_id, external_source, external_synced_at
+                )
+                VALUES ($1, $2, $3, $4, $5, $6, 'active', $7, $8, $9)
+                RETURNING id, email, full_name, avatar_initials, password_hash, status,
+                          external_id, external_source, external_synced_at, created_at, updated_at
+              `,
           [
             userId,
             `local:${email}`,
@@ -705,15 +816,17 @@ export class AuthRepository {
           [DEFAULT_ORG_ID, userId, externalId, externalSource, externalSyncedAt]
         )
 
+        const nowIso = toIsoString(userRes.rows[0]?.created_at)
         await client.query(
           `
             INSERT INTO cfg_workspace_settings (organization_id, security_settings)
-            VALUES ($1, jsonb_build_object('_accountOwnerUserId', $2::text))
+            VALUES ($1, jsonb_build_object('_accountOwnerUserId', $2::text, '_passwordChangedAt', jsonb_build_object($2::text, $3::text)))
             ON CONFLICT (organization_id) DO UPDATE
-              SET security_settings = COALESCE(cfg_workspace_settings.security_settings, '{}'::jsonb) || jsonb_build_object('_accountOwnerUserId', $2::text),
+              SET security_settings = COALESCE(cfg_workspace_settings.security_settings, '{}'::jsonb)
+                    || jsonb_build_object('_accountOwnerUserId', $2::text, '_passwordChangedAt', jsonb_build_object($2::text, $3::text)),
                   updated_at = NOW()
           `,
-          [DEFAULT_ORG_ID, userId]
+          [DEFAULT_ORG_ID, userId, nowIso]
         )
 
         const u = userRes.rows[0]
@@ -723,6 +836,7 @@ export class AuthRepository {
           fullName: u.full_name,
           avatarInitials: u.avatar_initials,
           passwordHash: u.password_hash || '',
+          passwordChangedAt: toNullableIsoString(u.password_changed_at) || nowIso,
           status: u.status,
           organizationIds: [DEFAULT_ORG_ID],
           rolesByOrg: { [DEFAULT_ORG_ID]: ['Administrador'] },
@@ -751,6 +865,7 @@ export class AuthRepository {
       fullName,
       avatarInitials: initials,
       passwordHash,
+      passwordChangedAt: now,
       status: 'active',
       mfaEnrolled: false,
       organizationIds: [DEFAULT_ORG_ID],
@@ -811,6 +926,9 @@ export class AuthRepository {
       enforceIpAllowlist: false,
       passwordMinLength: 8,
       _accountOwnerUserId: userId,
+      _passwordChangedAt: {
+        [userId]: now,
+      },
       _mfaCredentials: {
         [userId]: {
           encryptedSecret: params.encryptedMfaSecret,
@@ -822,6 +940,7 @@ export class AuthRepository {
     }
 
     if (isPostgresEnabled()) {
+      const hasPwCol = await hasUserPasswordChangedAtColumn()
       return withPgTransaction(targetOrgId, async (client) => {
         await client.query(`SELECT pg_advisory_xact_lock(748291)`)
         const countRes = await client.query<{ cnt: number }>(
@@ -882,14 +1001,23 @@ export class AuthRepository {
         )
 
         const userRes = await client.query<UserRow>(
-          `
-            INSERT INTO core_users (
-              id, oidc_subject, email, full_name, avatar_initials, password_hash, status, mfa_enrolled
-            )
-            VALUES ($1, $2, $3, $4, $5, $6, 'active', FALSE)
-            RETURNING id, email, full_name, avatar_initials, password_hash, status, mfa_enrolled,
-                      external_id, external_source, external_synced_at, created_at, updated_at
-          `,
+          hasPwCol
+            ? `
+                INSERT INTO core_users (
+                  id, oidc_subject, email, full_name, avatar_initials, password_hash, password_changed_at, status, mfa_enrolled
+                )
+                VALUES ($1, $2, $3, $4, $5, $6, NOW(), 'active', FALSE)
+                RETURNING id, email, full_name, avatar_initials, password_hash, password_changed_at, status, mfa_enrolled,
+                          external_id, external_source, external_synced_at, created_at, updated_at
+              `
+            : `
+                INSERT INTO core_users (
+                  id, oidc_subject, email, full_name, avatar_initials, password_hash, status, mfa_enrolled
+                )
+                VALUES ($1, $2, $3, $4, $5, $6, 'active', FALSE)
+                RETURNING id, email, full_name, avatar_initials, password_hash, status, mfa_enrolled,
+                          external_id, external_source, external_synced_at, created_at, updated_at
+              `,
           [userId, `local:${email}`, email, fullName, initials, passwordHash]
         )
 
@@ -912,6 +1040,7 @@ export class AuthRepository {
             fullName: u.full_name,
             avatarInitials: u.avatar_initials,
             passwordHash: u.password_hash || '',
+            passwordChangedAt: toNullableIsoString(u.password_changed_at) || now,
             status: u.status,
             mfaEnrolled: Boolean(u.mfa_enrolled),
             organizationIds: [targetOrgId],
@@ -1025,6 +1154,7 @@ export class AuthRepository {
       fullName,
       avatarInitials: initials,
       passwordHash,
+      passwordChangedAt: now,
       status: 'active',
       mfaEnrolled: false,
       organizationIds: [targetOrgId],
@@ -1616,30 +1746,95 @@ export class AuthRepository {
     return out
   }
 
-  async updateUserPasswordHash(userId: string, passwordHash: string): Promise<void> {
+  async updateUserPasswordHash(
+    userId: string,
+    passwordHash: string,
+    opts?: { preservePasswordChangedAt?: boolean }
+  ): Promise<void> {
+    const updateChangedAt = !opts?.preservePasswordChangedAt
     if (isPostgresEnabled()) {
+      const hasPwCol = await hasUserPasswordChangedAtColumn()
+      if (hasPwCol) {
+        await queryPg(
+          updateChangedAt
+            ? `
+                UPDATE core_users
+                SET password_hash = $2,
+                    password_changed_at = NOW(),
+                    updated_at = NOW()
+                WHERE id = $1
+              `
+            : `
+                UPDATE core_users
+                SET password_hash = $2,
+                    updated_at = NOW()
+                WHERE id = $1
+              `,
+          [userId, passwordHash]
+        )
+        return
+      }
+
       await queryPg(
-        `
-          UPDATE core_users
-          SET password_hash = $2,
-              updated_at = NOW()
-          WHERE id = $1
-        `,
+        updateChangedAt
+          ? `UPDATE core_users SET password_hash = $2, updated_at = NOW() WHERE id = $1`
+          : `UPDATE core_users SET password_hash = $2 WHERE id = $1`,
         [userId, passwordHash]
       )
+      if (updateChangedAt) {
+        const memRes = await queryPg<{ organization_id: string }>(
+          `
+            SELECT organization_id
+            FROM core_organization_memberships
+            WHERE user_id = $1 AND status = 'active' AND deleted_at IS NULL
+          `,
+          [userId]
+        )
+        await writeFallbackPasswordChangedAt(
+          userId,
+          memRes.rows.map((r) => r.organization_id)
+        )
+      }
       return
     }
 
     const db = readDb()
     const idx = db.users.findIndex((u) => u.id === userId)
     if (idx !== -1) {
+      const now = new Date().toISOString()
       db.users[idx] = {
         ...db.users[idx],
         passwordHash,
-        updatedAt: new Date().toISOString(),
+        ...(updateChangedAt ? { passwordChangedAt: now } : {}),
+        updatedAt: now,
       }
       persistDb(db)
     }
+  }
+
+  async isPasswordExpiryEnforcedForUser(organizationIds: string[]): Promise<boolean> {
+    const ids = Array.from(new Set(organizationIds.filter(Boolean)))
+    if (ids.length === 0) return false
+
+    if (isPostgresEnabled()) {
+      const res = await queryPg<{ security_settings: Record<string, unknown> | null }>(
+        `
+          SELECT security_settings
+          FROM cfg_workspace_settings
+          WHERE organization_id = ANY($1::uuid[]) AND deleted_at IS NULL
+        `,
+        [ids]
+      )
+      return res.rows.some((row) => row.security_settings?.enforcePasswordExpiry === true)
+    }
+
+    const db = readDb()
+    return db.workspaceSettings.some(
+      (ws) =>
+        !ws.deletedAt &&
+        ids.includes(ws.organizationId) &&
+        ws.securitySettings?.enforcePasswordExpiry === true
+    )
   }
 
   async createExternalApiKey(params: {
@@ -2147,15 +2342,27 @@ export class AuthRepository {
             [row.id]
           )
           if (params.newPasswordHash) {
+            const hasPwCol = await hasUserPasswordChangedAtColumn()
             await client.query(
-              `
-                UPDATE core_users
-                SET password_hash = $2,
-                    updated_at = NOW()
-                WHERE id = $1
-              `,
+              hasPwCol
+                ? `
+                    UPDATE core_users
+                    SET password_hash = $2,
+                        password_changed_at = NOW(),
+                        updated_at = NOW()
+                    WHERE id = $1
+                  `
+                : `
+                    UPDATE core_users
+                    SET password_hash = $2,
+                        updated_at = NOW()
+                    WHERE id = $1
+                  `,
               [params.userId, params.newPasswordHash]
             )
+            if (!hasPwCol) {
+              await writeFallbackPasswordChangedAt(params.userId, params.organizationIds || [])
+            }
           }
           return { ok: true }
         })
@@ -2167,6 +2374,7 @@ export class AuthRepository {
       }
 
       // CRUD-only Postgres fallback via cfg_workspace_settings.security_settings._passwordResetTokens
+      const hasPwCol = await hasUserPasswordChangedAtColumn()
       const candidateOrgIds = Array.from(
         new Set([...(params.organizationIds || []), DEFAULT_ORG_ID].filter(Boolean))
       )
@@ -2240,13 +2448,23 @@ export class AuthRepository {
 
           map[params.userId] = { ...current, usedAt: now }
           sec._passwordResetTokens = map
+          if (params.newPasswordHash && !hasPwCol) {
+            const pwMap =
+              sec._passwordChangedAt && typeof sec._passwordChangedAt === 'object'
+                ? { ...(sec._passwordChangedAt as Record<string, string>) }
+                : {}
+            pwMap[params.userId] = now
+            sec._passwordChangedAt = pwMap
+          }
           await client.query(
             `UPDATE cfg_workspace_settings SET security_settings = $2::jsonb, updated_at = NOW() WHERE organization_id = $1`,
             [orgId, JSON.stringify(sec)]
           )
           if (params.newPasswordHash) {
             await client.query(
-              `UPDATE core_users SET password_hash = $2, updated_at = NOW() WHERE id = $1`,
+              hasPwCol
+                ? `UPDATE core_users SET password_hash = $2, password_changed_at = NOW(), updated_at = NOW() WHERE id = $1`
+                : `UPDATE core_users SET password_hash = $2, updated_at = NOW() WHERE id = $1`,
               [params.userId, params.newPasswordHash]
             )
           }
@@ -2318,6 +2536,7 @@ export class AuthRepository {
         db.users[uIdx] = {
           ...db.users[uIdx],
           passwordHash: params.newPasswordHash,
+          passwordChangedAt: now,
           updatedAt: now,
         }
       }

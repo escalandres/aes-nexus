@@ -40,6 +40,8 @@ import {
   type SupplierReturnStatus,
 } from '../data/returns'
 import { useToast } from './Toast'
+import { useI18n } from '../i18n/I18nContext'
+import { formatLocalFolio } from '../utils/folioSchemes'
 
 interface CatalogProductCostOption {
   id: string
@@ -144,6 +146,7 @@ export function PurchasesReturnsSection({
   onConfigureWorkflow,
 }: PurchasesReturnsSectionProps) {
   const toast = useToast()
+  const { regional } = useI18n()
   const [searchQuery, setSearchQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState<'Todas' | SupplierReturnStatus>('Todas')
   const [warehouseFilter, setWarehouseFilter] = useState<string>('all')
@@ -319,7 +322,9 @@ export function PurchasesReturnsSection({
     const taxTotal = items.reduce((s, it) => s + it.taxAmount, 0)
     const total = items.reduce((s, it) => s + it.total, 0)
 
-    const folio = `DEV-PRV-2026-${String(returns.length + 1).padStart(3, '0')}`
+    const folio = formatLocalFolio('DEV-PRV', returns.length + 1, {
+      scheme: regional.folioPrefixScheme,
+    })
     const createdAtIso = new Date().toISOString()
     const created: SupplierReturn = {
       id: `rtv_prv_${Date.now()}`,

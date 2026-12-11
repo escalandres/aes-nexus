@@ -24,6 +24,8 @@ import type {
   StockMovement,
 } from '../data/operations'
 import { useToast } from './Toast'
+import { useI18n } from '../i18n/I18nContext'
+import { formatLocalFolio } from '../utils/folioSchemes'
 
 interface OperationsTransfersProps {
   warehouses: Warehouse[]
@@ -63,6 +65,7 @@ export function OperationsTransfers({
   onDeleteTransfer,
 }: OperationsTransfersProps) {
   const toast = useToast()
+  const { regional } = useI18n()
 
   const activeWarehouses = useMemo(
     () => warehouses.filter((w) => w.active),
@@ -475,7 +478,9 @@ export function OperationsTransfers({
     onUpdateInventory(updatedInventory)
 
     const todayStr = formatSpanishDate()
-    const transferFolio = `TRF-2026-${String(transfers.length + 1).padStart(3, '0')}`
+    const transferFolio = formatLocalFolio('TRF', transfers.length + 1, {
+      scheme: regional.folioPrefixScheme,
+    })
     const totalUnits = itemsToTransfer.reduce((s, it) => s + it.quantity, 0)
     const totalValue = itemsToTransfer.reduce((s, it) => s + it.quantity * it.unitCost, 0)
 
@@ -515,7 +520,9 @@ export function OperationsTransfers({
     itemsToTransfer.forEach((line, idx) => {
       onAddMovement({
         id: `mov_${Date.now()}_${idx}`,
-        folio: `MOV-2026-${String(movementsCount + 1 + idx).padStart(3, '0')}`,
+        folio: formatLocalFolio('MOV', movementsCount + 1 + idx, {
+          scheme: regional.folioPrefixScheme,
+        }),
         date: todayStr,
         type: 'Transferencia',
         sku: line.sku,
@@ -597,7 +604,9 @@ export function OperationsTransfers({
     transfer.items.forEach((line, idx) => {
       onAddMovement({
         id: `mov_${Date.now()}_rec_${idx}`,
-        folio: `MOV-2026-${String(movementsCount + 1 + idx).padStart(3, '0')}`,
+        folio: formatLocalFolio('MOV', movementsCount + 1 + idx, {
+          scheme: regional.folioPrefixScheme,
+        }),
         date: todayStr,
         type: 'Entrada',
         sku: line.sku,
@@ -662,7 +671,9 @@ export function OperationsTransfers({
     transfer.items.forEach((line, idx) => {
       onAddMovement({
         id: `mov_${Date.now()}_can_${idx}`,
-        folio: `MOV-2026-${String(movementsCount + 1 + idx).padStart(3, '0')}`,
+        folio: formatLocalFolio('MOV', movementsCount + 1 + idx, {
+          scheme: regional.folioPrefixScheme,
+        }),
         date: todayStr,
         type: 'Ajuste',
         sku: line.sku,

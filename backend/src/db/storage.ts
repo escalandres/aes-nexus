@@ -18,6 +18,7 @@ import type {
   TenantScopedEntity,
 } from '../types/common.ts'
 import { STANDARD_SYSTEM_ROLES, type BuiltInRoleKey } from '../constants/standardRoles.ts'
+import { normalizeFolioPrefixScheme, resolveFolioPrefix } from '../constants/folioSchemes.ts'
 
 export { DEFAULT_ORG_ID, checkDatabaseHealth, getActiveDbMode, getPgPool, isPostgresEnabled }
 export type { DbConnectionMode }
@@ -42,6 +43,7 @@ export interface CoreUserRecord {
   fullName: string
   avatarInitials: string
   passwordHash: string
+  passwordChangedAt?: string | null
   status: 'active' | 'suspended'
   mfaEnrolled?: boolean
   organizationIds: string[]
@@ -2971,6 +2973,7 @@ function createInitialSeed(): DatabaseState {
           countryCode: 'MX',
           dateFormat: 'DD/MM/YYYY',
           numberFormat: '1,234.56',
+          folioPrefixScheme: 'es',
         },
         securitySettings: {
           requireMfaForAdmins: false,
@@ -3444,11 +3447,14 @@ export function persistDb(state: DatabaseState): void {
 
 export function nextFolio(organizationId: string, prefix: string, year = new Date().getUTCFullYear()): string {
   const db = readDb()
-  const key = `${organizationId}:${prefix}:${year}`
+  const ws = db.workspaceSettings.find((s) => s.organizationId === organizationId && !s.deletedAt)
+  const scheme = normalizeFolioPrefixScheme(ws?.localeSettings?.folioPrefixScheme)
+  const resolvedPrefix = resolveFolioPrefix(prefix, scheme)
+  const key = `${organizationId}:${resolvedPrefix}:${year}`
   const next = (db.folioSequences[key] || 0) + 1
   db.folioSequences[key] = next
   persistDb(db)
-  return `${prefix}-${year}-${String(next).padStart(3, '0')}`
+  return `${resolvedPrefix}-${year}-${String(next).padStart(3, '0')}`
 }
 
 export function hashPasswordScrypt(password: string): string {

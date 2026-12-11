@@ -1,14 +1,18 @@
 import crypto from 'node:crypto'
-import type {
-  CustomerReturnEntity,
-  CustomerReturnLineItemEntity,
-  CustomerReturnStatus,
-  CustomerReturnWorkflowHistoryEntryEntity,
-  SalesInvoiceBillingMode,
-  SalesInvoiceStatus,
-  SalesLineItemEntity,
-  SalesOrderEntity,
+import {
+  isPostgresEnabled,
+  readDb,
+  type CustomerReturnEntity,
+  type CustomerReturnLineItemEntity,
+  type CustomerReturnStatus,
+  type CustomerReturnWorkflowHistoryEntryEntity,
+  type SalesInvoiceBillingMode,
+  type SalesInvoiceStatus,
+  type SalesLineItemEntity,
+  type SalesOrderEntity,
 } from '../db/storage.ts'
+import { getOrganizationFolioScheme } from '../db/postgres.ts'
+import { normalizeFolioPrefixScheme, resolveFolioPrefix } from '../constants/folioSchemes.ts'
 import { AppError } from '../errors/AppError.ts'
 import { AdminRepository } from '../repositories/admin.repository.ts'
 import { AuditRepository } from '../repositories/audit.repository.ts'
@@ -1441,10 +1445,22 @@ export class SalesService {
         )
       }
 
-      const creditNoteFolio =
-        targetStatus === 'Nota de crédito emitida'
-          ? input.creditNoteFolio?.trim() || existing.creditNoteFolio || `NC-${existing.folio.replace(/^DEV-CLI-?/, '')}`
-          : existing.creditNoteFolio
+      let creditNoteFolio = existing.creditNoteFolio
+      if (targetStatus === 'Nota de crédito emitida') {
+        if (input.creditNoteFolio?.trim()) {
+          creditNoteFolio = input.creditNoteFolio.trim()
+        } else if (!existing.creditNoteFolio) {
+          const scheme = isPostgresEnabled()
+            ? await getOrganizationFolioScheme(ctx.organizationId)
+            : normalizeFolioPrefixScheme(
+                readDb().workspaceSettings.find(
+                  (s) => s.organizationId === ctx.organizationId && !s.deletedAt
+                )?.localeSettings?.folioPrefixScheme
+              )
+          const cnPrefix = resolveFolioPrefix('NC', scheme)
+          creditNoteFolio = `${cnPrefix}-${existing.folio.replace(/^(DEV-CLI|CR-CUS)-?/, '')}`
+        }
+      }
 
       const nextHistory: CustomerReturnWorkflowHistoryEntryEntity[] = [
         ...existing.workflowHistory,
@@ -1605,10 +1621,22 @@ export class SalesService {
       return updated
     }
 
-    const creditNoteFolio =
-      input.targetStatus === 'Nota de crédito emitida'
-        ? input.creditNoteFolio?.trim() || existing.creditNoteFolio || `NC-${existing.folio.replace(/^DEV-CLI-?/, '')}`
-        : existing.creditNoteFolio
+    let creditNoteFolio = existing.creditNoteFolio
+    if (input.targetStatus === 'Nota de crédito emitida') {
+      if (input.creditNoteFolio?.trim()) {
+        creditNoteFolio = input.creditNoteFolio.trim()
+      } else if (!existing.creditNoteFolio) {
+        const scheme = isPostgresEnabled()
+          ? await getOrganizationFolioScheme(ctx.organizationId)
+          : normalizeFolioPrefixScheme(
+              readDb().workspaceSettings.find(
+                (s) => s.organizationId === ctx.organizationId && !s.deletedAt
+              )?.localeSettings?.folioPrefixScheme
+            )
+        const cnPrefix = resolveFolioPrefix('NC', scheme)
+        creditNoteFolio = `${cnPrefix}-${existing.folio.replace(/^(DEV-CLI|CR-CUS)-?/, '')}`
+      }
+    }
 
     const nextHistory: CustomerReturnWorkflowHistoryEntryEntity[] = [
       ...existing.workflowHistory,

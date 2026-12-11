@@ -64,12 +64,18 @@ import { useToast } from './Toast'
 import { CompanyBuildingLoader } from './AccountSetupWizard'
 import { CsvImportWorkspace } from './CsvImportWorkspace'
 import { Fido2SecuritySkeleton, SettingsSectionSkeleton } from './DbSkeletons'
+import { PasswordStrengthMeter } from './PasswordStrengthMeter'
 import type { CsvImportExecuteResult } from '../services/csvImportService'
 import CountryDropdown from './CountryDropdown'
 import { CountryFlag } from './CountryFlag'
 import { useI18n } from '../i18n/I18nContext'
 import { SUPPORTED_LANGUAGES } from '../i18n/translations'
-import type { SupportedLocale } from '../i18n/types'
+import {
+  normalizeFolioPrefixScheme,
+  normalizeLocale,
+  type FolioPrefixScheme,
+  type SupportedLocale,
+} from '../i18n/types'
 import type { InventoryItemLocation, Warehouse } from '../data/operations'
 import { PRODUCT_CATALOG_CATEGORIES, type ProductServiceItem } from '../data/products'
 import type { PhysicalLocationRecord, LocationType } from './AdministrationSection'
@@ -170,12 +176,14 @@ import {
   fetchIntegrationsApi,
   fetchNotificationStatusApi,
   fetchOperatingCurrenciesApi,
+  fetchRegionalSettingsApi,
   fetchRolesApi,
   fetchWorkspaceUsersApi,
   getAccountRefreshPreviewApi,
   executeAccountRefreshApi,
   isApiAuthenticated,
   isUuid,
+  fetchSecuritySettingsApi,
   resetWorkspaceUserMfaApi,
   rotateCustomIntegrationKeyApi,
   saveNotificationPreferencesApi,
@@ -188,6 +196,8 @@ import {
   updateCustomIntegrationStatusApi,
   updateGeneralSettingsApi,
   updateOrganizationSettingsApi,
+  updateRegionalSettingsApi,
+  updateSecuritySettingsApi,
   updateWorkspaceUserStatusApi,
   uploadStorageAttachmentApi,
   type AccountRefreshExecuteResult,
@@ -477,6 +487,7 @@ export function SettingsSection({
     }
   })
   const [isSavingOrg, setIsSavingOrg] = useState(false)
+  const [isSavingRegional, setIsSavingRegional] = useState(false)
 
   useEffect(() => {
     if (isHydratingWorkspace) return
@@ -642,10 +653,76 @@ export function SettingsSection({
       .finally(() => {
         if (!cancelled) setIsLoadingMfaStatus(false)
       })
+    void fetchSecuritySettingsApi()
+      .then((res) => {
+        if (cancelled || !res?.data || typeof res.data !== 'object') return
+        setSecurity((prev) => {
+          const next: SecuritySettings = {
+            ...prev,
+            enforcePasswordExpiry:
+              typeof res.data.enforcePasswordExpiry === 'boolean'
+                ? res.data.enforcePasswordExpiry
+                : prev.enforcePasswordExpiry,
+            twoFactorEnabled:
+              typeof res.data.twoFactorEnabled === 'boolean'
+                ? res.data.twoFactorEnabled
+                : prev.twoFactorEnabled,
+            sessionTimeoutMinutes:
+              typeof res.data.sessionTimeoutMinutes === 'number' && res.data.sessionTimeoutMinutes > 0
+                ? res.data.sessionTimeoutMinutes
+                : prev.sessionTimeoutMinutes,
+          }
+          localStorage.setItem(STORAGE_KEYS.security, JSON.stringify(next))
+          return next
+        })
+      })
+      .catch(() => {
+        // Ignore security settings fetch errors gracefully
+      })
     void loadAccountRefreshPreview()
     return () => {
       cancelled = true
     }
+  }, [activeSetting])
+
+  useEffect(() => {
+    if (activeSetting !== 'Idioma y región' || !isApiAuthenticated()) return
+    let cancelled = false
+    void fetchRegionalSettingsApi()
+      .then((res) => {
+        if (cancelled || !res?.data || typeof res.data !== 'object') return
+        const d = res.data
+        updateRegional({
+          language: normalizeLocale(typeof d.language === 'string' ? d.language : regional.language),
+          timezone:
+            typeof d.timezone === 'string' && d.timezone.trim()
+              ? d.timezone.trim()
+              : regional.timezone,
+          dateFormat:
+            d.dateFormat === 'MM/DD/YYYY' || d.dateFormat === 'YYYY-MM-DD' || d.dateFormat === 'DD/MM/YYYY'
+              ? d.dateFormat
+              : regional.dateFormat,
+          numberFormat:
+            d.numberFormat === 'dot_comma' || d.numberFormat === 'comma_dot'
+              ? d.numberFormat
+              : regional.numberFormat,
+          firstDayOfWeek:
+            d.firstDayOfWeek === 'sunday' || d.firstDayOfWeek === 'monday'
+              ? d.firstDayOfWeek
+              : regional.firstDayOfWeek,
+          folioPrefixScheme:
+            'folioPrefixScheme' in d
+              ? normalizeFolioPrefixScheme(d.folioPrefixScheme)
+              : regional.folioPrefixScheme,
+        })
+      })
+      .catch(() => {
+        // Ignore regional settings fetch errors gracefully
+      })
+    return () => {
+      cancelled = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeSetting])
 
   useEffect(() => {
@@ -2269,25 +2346,70 @@ export function SettingsSection({
     toast.success(t('settings.org.savedToast'), t('settings.item.Organización'))
   }
 
-  const handleSaveRegional = () => {
-    updateRegional(regional)
+  const handleSaveRegional = async () => {
+    const normalizedRegional = {
+      ...regional,
+      folioPrefixScheme: normalizeFolioPrefixScheme(regional.folioPrefixScheme),
+    }
+    updateRegional(normalizedRegional)
+
+    if (isApiAuthenticated()) {
+      setIsSavingRegional(true)
+      try {
+        await updateRegionalSettingsApi(normalizedRegional)
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'No se pudo sincronizar la configuración regional y de folios con el servidor.'
+        toast.warning(msg, t('settings.item.Idioma y región'))
+      } finally {
+        setIsSavingRegional(false)
+      }
+    }
+
+    const schemeLabel =
+      normalizedRegional.folioPrefixScheme === 'en'
+        ? 'Inglés (QT/SO/INV/PO)'
+        : 'Español (COT/PED/FAC/OC)'
+
     recordAudit({
       category: 'settings',
       action: t('settings.regional.heading'),
-      detail: `${regional.language} · ${regional.timezone}`,
-      user: 'Andrea Morales',
+      detail: `${normalizedRegional.language} · ${normalizedRegional.timezone} · Folios: ${schemeLabel}`,
+      user: currentUserName,
     })
     toast.success(
       t('settings.regional.savedToast', {
-        language: regional.language,
-        timezone: regional.timezone,
+        language: normalizedRegional.language,
+        timezone: normalizedRegional.timezone,
       }),
       t('settings.item.Idioma y región')
     )
   }
 
-  const handleSaveSecurity = () => {
+  const persistSecurityPolicyToBackend = async (nextSec: SecuritySettings) => {
+    if (!isApiAuthenticated()) return
+    try {
+      await updateSecuritySettingsApi({
+        enforcePasswordExpiry: nextSec.enforcePasswordExpiry,
+        passwordExpiryDays: 90,
+        twoFactorEnabled: nextSec.twoFactorEnabled,
+        sessionTimeoutMinutes: nextSec.sessionTimeoutMinutes,
+      })
+    } catch (err) {
+      toast.warning(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo sincronizar la política de seguridad con el servidor.',
+        t('settings.item.Seguridad')
+      )
+    }
+  }
+
+  const handleSaveSecurity = async () => {
     localStorage.setItem(STORAGE_KEYS.security, JSON.stringify(security))
+    await persistSecurityPolicyToBackend(security)
     recordAudit({
       category: 'security',
       action: t('settings.security.heading'),
@@ -6339,8 +6461,13 @@ export function SettingsSection({
                   <h2>{t('settings.regional.heading')}</h2>
                   <p>{t('settings.regional.subheading')}</p>
                 </div>
-                <button className="button button-primary" onClick={handleSaveRegional}>
-                  <Check size={14} /> {t('settings.regional.saveBtn')}
+                <button
+                  className="button button-primary"
+                  onClick={() => void handleSaveRegional()}
+                  disabled={isSavingRegional}
+                >
+                  {isSavingRegional ? <Loader2 size={14} className="spin" /> : <Check size={14} />}{' '}
+                  {isSavingRegional ? 'Guardando...' : t('settings.regional.saveBtn')}
                 </button>
               </div>
 
@@ -6560,6 +6687,73 @@ export function SettingsSection({
                   </div>
                 </div>
 
+                {/* Esquema de Folios Transaccionales */}
+                <div className="settings-section-card">
+                  <div className="card-header-row">
+                    <div>
+                      <h3>Esquema de Folios Transaccionales</h3>
+                      <p>
+                        Define el idioma de los prefijos para los nuevos documentos que emita la empresa. Los folios ya emitidos conservan su identificador original de forma inmutable.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="form-field">
+                    <span className="settings-field-label">Nomenclatura para nuevos folios</span>
+                    <div
+                      className="radio-options-row"
+                      role="radiogroup"
+                      aria-label="Nomenclatura para nuevos folios"
+                    >
+                      {(
+                        [
+                          {
+                            value: 'es' as FolioPrefixScheme,
+                            title: 'Español (México / LATAM)',
+                            sample: 'PED-2026-001',
+                            desc: 'Cotizaciones COT · Pedidos PED · Facturas FAC · Compras OC · Finanzas CXC / CXP · Logística DESP.',
+                          },
+                          {
+                            value: 'en' as FolioPrefixScheme,
+                            title: 'Inglés (Estándar Internacional)',
+                            sample: 'SO-2026-001',
+                            desc: 'Quotes QT · Sales Orders SO · Invoices INV · Purchase Orders PO · Finance AR / AP · Logistics SHP.',
+                          },
+                        ] as const
+                      ).map((opt) => {
+                        const isSelected = regional.folioPrefixScheme === opt.value
+                        return (
+                          <label
+                            key={opt.value}
+                            className={`radio-card-option ${isSelected ? 'selected' : ''}`}
+                          >
+                            <input
+                              type="radio"
+                              name="folioPrefixScheme"
+                              className="radio-card-input"
+                              checked={isSelected}
+                              onChange={() =>
+                                updateRegional({ ...regional, folioPrefixScheme: opt.value })
+                              }
+                            />
+                            <span className="radio-custom-dot" aria-hidden="true" />
+                            <div className="radio-option-copy">
+                              <div className="radio-option-top">
+                                <strong>{opt.title}</strong>
+                                <code className="radio-sample-code">{opt.sample}</code>
+                              </div>
+                              <span>{opt.desc}</span>
+                            </div>
+                          </label>
+                        )
+                      })}
+                    </div>
+                    <small>
+                      Las secuencias numéricas son independientes por prefijo y ejercicio fiscal; los comprobantes históricos no se renumeran al cambiar este esquema.
+                    </small>
+                  </div>
+                </div>
+
                 {/* Vista Previa en Vivo */}
                 <div className="settings-preview-banner">
                   <div className="preview-banner-left">
@@ -6585,6 +6779,14 @@ export function SettingsSection({
                     <div className="preview-chip">
                       <span className="chip-label">{t('settings.regional.sampleWeek')}</span>
                       <strong className="chip-value">{livePreviewValues.weekStart}</strong>
+                    </div>
+                    <div className="preview-chip">
+                      <span className="chip-label">Folios Nuevos</span>
+                      <strong className="chip-value">
+                        {regional.folioPrefixScheme === 'en'
+                          ? 'SO-2026-001 · INV-2026-001'
+                          : 'PED-2026-001 · FAC-2026-001'}
+                      </strong>
                     </div>
                   </div>
                 </div>
@@ -8285,7 +8487,15 @@ export function SettingsSection({
                       <input
                         type="checkbox"
                         checked={security.enforcePasswordExpiry}
-                        onChange={(e) => setSecurity({ ...security, enforcePasswordExpiry: e.target.checked })}
+                        onChange={(e) => {
+                          const updatedSec = {
+                            ...security,
+                            enforcePasswordExpiry: e.target.checked,
+                          }
+                          setSecurity(updatedSec)
+                          localStorage.setItem(STORAGE_KEYS.security, JSON.stringify(updatedSec))
+                          void persistSecurityPolicyToBackend(updatedSec)
+                        }}
                       />
                       <span className="toggle-slider" />
                     </label>
@@ -11802,6 +12012,7 @@ export function SettingsSection({
                       {showInviteTempPassword ? <EyeOff size={14} /> : <Eye size={14} />}
                     </button>
                   </div>
+                  <PasswordStrengthMeter password={inviteTempPassword} />
                 </div>
               )}
 

@@ -24,6 +24,7 @@ import {
   isGeneralAdminRole,
   isProtectedStandardRole,
 } from '../constants/standardRoles.ts'
+import { normalizeFolioPrefixScheme } from '../constants/folioSchemes.ts'
 import { validateIpAllowlist } from '../utils/ipAllowlist.ts'
 import { verifyPassword } from '../utils/passwordHash.ts'
 import { decryptMfaSecret, hashRecoveryCode, verifyTotpCode } from '../utils/totp.ts'
@@ -175,6 +176,21 @@ export class ConfiguracionService {
       if (rawCurrenciesCfg !== undefined) {
         normalizedPatch.currenciesConfig = this.normalizeCurrenciesConfig(rawCurrenciesCfg, effectiveRep)
       }
+    }
+
+    if (section === 'localeSettings' && 'folioPrefixScheme' in patch) {
+      const rawScheme =
+        typeof patch.folioPrefixScheme === 'string'
+          ? patch.folioPrefixScheme.trim().toLowerCase()
+          : ''
+      if (rawScheme !== 'es' && rawScheme !== 'en') {
+        throw new AppError(
+          400,
+          'VALIDATION_ERROR',
+          "El esquema de folios transaccionales debe ser 'es' (Español) o 'en' (Inglés)."
+        )
+      }
+      normalizedPatch.folioPrefixScheme = normalizeFolioPrefixScheme(rawScheme)
     }
 
     const updated = await this.repo.updateSettingsSection(ctx.organizationId, section, normalizedPatch)

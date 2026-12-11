@@ -230,6 +230,62 @@ export function verifyMfaChallengeToken(token: string): { sub: string; orgIds: s
   }
 }
 
+export function signPasswordChangeToken(userId: string, organizationIds: string[] = []): string {
+  return jwt.sign(
+    {
+      actorType: 'password_change_required',
+      tokenType: 'password_change',
+      orgIds: organizationIds,
+    },
+    env.jwtSecret,
+    {
+      algorithm: 'HS256',
+      issuer: env.jwtIssuer,
+      audience: env.jwtAudience,
+      subject: userId,
+      jwtid: crypto.randomUUID(),
+      expiresIn: 600,
+    }
+  )
+}
+
+export function verifyPasswordChangeToken(token: string): { sub: string; orgIds: string[] } {
+  try {
+    const decoded = jwt.verify(token, env.jwtSecret, {
+      algorithms: ['HS256'],
+      issuer: env.jwtIssuer,
+      audience: env.jwtAudience,
+    })
+
+    if (
+      typeof decoded !== 'object' ||
+      decoded === null ||
+      typeof decoded.sub !== 'string' ||
+      !decoded.sub.trim() ||
+      decoded.actorType !== 'password_change_required' ||
+      decoded.tokenType !== 'password_change'
+    ) {
+      throw new AppError(401, 'UNAUTHORIZED', 'El token para cambio de contraseña obligatorio es inválido.')
+    }
+
+    const orgIds = Array.isArray(decoded.orgIds)
+      ? decoded.orgIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+      : []
+
+    return { sub: decoded.sub, orgIds }
+  } catch (err) {
+    if (err instanceof AppError) throw err
+    if (err instanceof jwt.TokenExpiredError) {
+      throw new AppError(
+        401,
+        'UNAUTHORIZED',
+        'La sesión temporal para actualizar tu contraseña expiró. Inicia sesión nuevamente.'
+      )
+    }
+    throw new AppError(401, 'UNAUTHORIZED', 'Token de cambio de contraseña inválido o expirado.')
+  }
+}
+
 export function verifyJwtRefreshToken(token: string): JwtRefreshPayload {
   try {
     const decoded = jwt.verify(token, env.jwtSecret, {

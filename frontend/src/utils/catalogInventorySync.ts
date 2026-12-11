@@ -1,6 +1,8 @@
 import type { ItemCategory, ProductServiceItem, UnitOfMeasure } from '../data/products'
 import { PRODUCT_CATALOG_CATEGORIES } from '../data/products'
 import type { InventoryItemLocation, StockMovement, Warehouse } from '../data/operations'
+import type { FolioPrefixScheme } from '../i18n/types'
+import { formatLocalFolio } from './folioSchemes'
 
 const VALID_UNITS: UnitOfMeasure[] = ['Pza', 'Hrs', 'Servicio', 'Mes', 'Licencia', 'Paquete']
 
@@ -85,6 +87,7 @@ export interface CatalogToInventorySyncOptions {
   preferredBin?: string
   movementsCount: number
   actorName: string
+  folioPrefixScheme?: FolioPrefixScheme
 }
 
 export interface CatalogToInventorySyncResult {
@@ -103,6 +106,7 @@ export function syncCatalogToInventoryOnSave({
   preferredBin,
   movementsCount,
   actorName,
+  folioPrefixScheme,
 }: CatalogToInventorySyncOptions): CatalogToInventorySyncResult {
   const prevSku = prevItem?.sku
   const activeWarehouses = warehouses.filter((w) => w.active)
@@ -185,7 +189,9 @@ export function syncCatalogToInventoryOnSave({
       if (desiredTotalStock > 0) {
         newMovements.push({
           id: `mov_cat_${Date.now()}_${movOffset}`,
-          folio: `MOV-2026-${String(movementsCount + movOffset).padStart(3, '0')}`,
+          folio: formatLocalFolio('MOV', movementsCount + movOffset, {
+            scheme: folioPrefixScheme,
+          }),
           date: todayStr,
           type: 'Entrada',
           sku: savedItem.sku,
@@ -237,7 +243,9 @@ export function syncCatalogToInventoryOnSave({
       affectedWarehouses.add(targetRow.warehouseName)
       newMovements.push({
         id: `mov_cat_${Date.now()}_${movOffset}`,
-        folio: `MOV-2026-${String(movementsCount + movOffset).padStart(3, '0')}`,
+        folio: formatLocalFolio('MOV', movementsCount + movOffset, {
+          scheme: folioPrefixScheme,
+        }),
         date: todayStr,
         type: 'Ajuste',
         sku: savedItem.sku,
@@ -264,7 +272,9 @@ export function syncCatalogToInventoryOnSave({
         affectedWarehouses.add(row.warehouseName)
         newMovements.push({
           id: `mov_cat_${Date.now()}_${movOffset}`,
-          folio: `MOV-2026-${String(movementsCount + movOffset).padStart(3, '0')}`,
+          folio: formatLocalFolio('MOV', movementsCount + movOffset, {
+            scheme: folioPrefixScheme,
+          }),
           date: todayStr,
           type: 'Ajuste',
           sku: savedItem.sku,

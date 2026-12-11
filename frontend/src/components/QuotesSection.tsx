@@ -7,6 +7,8 @@ import {
 import type { Quote, QuoteStatus, SalesLineItem } from '../data/sales'
 import type { ProductServiceItem } from '../data/products'
 import { useToast } from './Toast'
+import { useI18n } from '../i18n/I18nContext'
+import { formatLocalFolio } from '../utils/folioSchemes'
 
 const formatMoney = (amount: number, currency: string = 'MXN') => {
   try {
@@ -39,6 +41,7 @@ export function QuotesSection({
   clientNames,
 }: QuotesSectionProps) {
   const toast = useToast()
+  const { regional } = useI18n()
   const [searchQuery, setSearchQuery] = useState('')
   const [selectedStatus, setSelectedStatus] = useState<string>('all')
   const [sortBy, setSortBy] = useState<'folio' | 'total' | 'date'>('folio')
@@ -199,7 +202,7 @@ export function QuotesSection({
     }
 
     const nextNumber = quotes.length + 1
-    const folio = `COT-2026-${String(nextNumber).padStart(3, '0')}`
+    const folio = formatLocalFolio('COT', nextNumber, { scheme: regional.folioPrefixScheme })
     const today = new Date()
     const expiry = new Date()
     expiry.setDate(today.getDate() + validDays)
@@ -233,7 +236,7 @@ export function QuotesSection({
 
   const handleDuplicate = (quote: Quote) => {
     const nextNumber = quotes.length + 1
-    const newFolio = `COT-2026-${String(nextNumber).padStart(3, '0')}`
+    const newFolio = formatLocalFolio('COT', nextNumber, { scheme: regional.folioPrefixScheme })
     const duplicated: Quote = {
       ...quote,
       id: `quote_${Date.now()}`,

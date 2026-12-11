@@ -1,7 +1,13 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import type { Prisma } from '@prisma/client'
 import { Pool, type PoolClient, type QueryResult, type QueryResultRow } from 'pg'
 import { env, isValidPostgresUrl } from '../config/env.ts'
+import {
+  normalizeFolioPrefixScheme,
+  resolveFolioPrefix,
+  type FolioPrefixScheme,
+} from '../constants/folioSchemes.ts'
 import { STANDARD_SYSTEM_ROLES } from '../constants/standardRoles.ts'
 import type { PaginationMeta, PaginationQuery } from '../types/common.ts'
 
@@ -26,6 +32,7 @@ let empSubTableCache: { value: boolean; checkedAt: number } | null = null
 let supSubTableCache: { value: boolean; checkedAt: number } | null = null
 let payrollSubColumnCache: { value: boolean; checkedAt: number } | null = null
 let subsidiaryParentColCache: { value: boolean; checkedAt: number } | null = null
+let userPwChangedColCache: { value: boolean; checkedAt: number } | null = null
 let warnedPendingDdl = false
 
 function isLocalOrDockerHost(hostname: string): boolean {
@@ -233,10 +240,15 @@ async function runIdempotentSchemaEnhancements(client: PoolClient): Promise<void
 
     ALTER TABLE core_users
       ADD COLUMN IF NOT EXISTS password_hash TEXT NULL,
+      ADD COLUMN IF NOT EXISTS password_changed_at TIMESTAMPTZ NULL,
       ADD COLUMN IF NOT EXISTS status VARCHAR(20) NOT NULL DEFAULT 'active',
       ADD COLUMN IF NOT EXISTS external_id VARCHAR(120) NULL,
       ADD COLUMN IF NOT EXISTS external_source VARCHAR(80) NULL,
       ADD COLUMN IF NOT EXISTS external_synced_at TIMESTAMPTZ NULL;
+
+    UPDATE core_users
+      SET password_changed_at = COALESCE(updated_at, created_at, NOW())
+      WHERE password_changed_at IS NULL AND password_hash IS NOT NULL;
 
     ALTER TABLE cfg_external_integrations
       ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -823,6 +835,34 @@ export async function hasSubsidiaryParentColumn(): Promise<boolean> {
   }
 }
 
+export async function hasUserPasswordChangedAtColumn(): Promise<boolean> {
+  if (userPwChangedColCache?.value) return true
+  if (userPwChangedColCache && Date.now() - userPwChangedColCache.checkedAt < 60_000) {
+    return false
+  }
+  const pool = await ensurePostgresReady().catch(() => getPgPool())
+  if (!pool) return false
+  try {
+    const res = await pool.query<{ exists: boolean }>(
+      `
+        SELECT EXISTS (
+          SELECT 1
+          FROM information_schema.columns
+          WHERE table_schema = 'public'
+            AND table_name = 'core_users'
+            AND column_name = 'password_changed_at'
+        ) AS exists
+      `
+    )
+    const exists = Boolean(res.rows[0]?.exists)
+    userPwChangedColCache = { value: exists, checkedAt: Date.now() }
+    return exists
+  } catch {
+    userPwChangedColCache = { value: false, checkedAt: Date.now() }
+    return false
+  }
+}
+
 export async function ensurePostgresReady(): Promise<Pool | null> {
   const pool = getPgPool()
   if (!pool) return null
@@ -839,6 +879,7 @@ export async function ensurePostgresReady(): Promise<Pool | null> {
           supSubTableCache = null
           payrollSubColumnCache = null
           subsidiaryParentColCache = null
+          userPwChangedColCache = null
           return pool
         } catch (migrateErr) {
           const fallback = await checkCoreTablesAndSeedsReady(pool).catch(() => ({
@@ -904,12 +945,69 @@ export async function withPgTransaction<T>(
   }
 }
 
+export async function getOrganizationFolioScheme(organizationId: string): Promise<FolioPrefixScheme> {
+  if (!isPostgresEnabled()) return 'es'
+  try {
+    const res = await queryPg<{ scheme: string | null }>(
+      `
+        SELECT locale_settings->>'folioPrefixScheme' AS scheme
+        FROM cfg_workspace_settings
+        WHERE organization_id = $1 AND deleted_at IS NULL
+        LIMIT 1
+      `,
+      [organizationId]
+    )
+    return normalizeFolioPrefixScheme(res.rows[0]?.scheme)
+  } catch {
+    return 'es'
+  }
+}
+
+async function getOrganizationFolioSchemePg(
+  client: PoolClient,
+  organizationId: string
+): Promise<FolioPrefixScheme> {
+  try {
+    const res = await client.query<{ scheme: string | null }>(
+      `
+        SELECT locale_settings->>'folioPrefixScheme' AS scheme
+        FROM cfg_workspace_settings
+        WHERE organization_id = $1 AND deleted_at IS NULL
+        LIMIT 1
+      `,
+      [organizationId]
+    )
+    return normalizeFolioPrefixScheme(res.rows[0]?.scheme)
+  } catch {
+    return 'es'
+  }
+}
+
+async function getOrganizationFolioSchemePrisma(
+  tx: Prisma.TransactionClient,
+  organizationId: string
+): Promise<FolioPrefixScheme> {
+  try {
+    const rows = await tx.$queryRaw<Array<{ scheme: string | null }>>`
+      SELECT locale_settings->>'folioPrefixScheme' AS scheme
+      FROM cfg_workspace_settings
+      WHERE organization_id = ${organizationId}::uuid AND deleted_at IS NULL
+      LIMIT 1
+    `
+    return normalizeFolioPrefixScheme(rows[0]?.scheme)
+  } catch {
+    return 'es'
+  }
+}
+
 export async function nextPgFolio(
   client: PoolClient,
   organizationId: string,
   prefix: string,
   year = new Date().getUTCFullYear()
 ): Promise<string> {
+  const scheme = await getOrganizationFolioSchemePg(client, organizationId)
+  const resolvedPrefix = resolveFolioPrefix(prefix, scheme)
   const res = await client.query<{ current_value: number }>(
     `
       INSERT INTO sys_folio_sequences (organization_id, prefix, fiscal_year, current_value)
@@ -918,10 +1016,29 @@ export async function nextPgFolio(
       DO UPDATE SET current_value = sys_folio_sequences.current_value + 1
       RETURNING current_value
     `,
-    [organizationId, prefix, year]
+    [organizationId, resolvedPrefix, year]
   )
   const seq = res.rows[0]?.current_value ?? 1
-  return `${prefix}-${year}-${String(seq).padStart(3, '0')}`
+  return `${resolvedPrefix}-${year}-${String(seq).padStart(3, '0')}`
+}
+
+export async function nextPrismaFolio(
+  tx: Prisma.TransactionClient,
+  organizationId: string,
+  prefix: string,
+  year = new Date().getUTCFullYear()
+): Promise<string> {
+  const scheme = await getOrganizationFolioSchemePrisma(tx, organizationId)
+  const resolvedPrefix = resolveFolioPrefix(prefix, scheme)
+  const rows = await tx.$queryRaw<Array<{ current_value: number }>>`
+    INSERT INTO sys_folio_sequences (organization_id, prefix, fiscal_year, current_value)
+    VALUES (${organizationId}::uuid, ${resolvedPrefix}, ${year}, 1)
+    ON CONFLICT (organization_id, prefix, fiscal_year)
+    DO UPDATE SET current_value = sys_folio_sequences.current_value + 1
+    RETURNING current_value
+  `
+  const seq = rows[0]?.current_value ?? 1
+  return `${resolvedPrefix}-${year}-${String(seq).padStart(3, '0')}`
 }
 
 export interface PgListOptions {
@@ -1114,6 +1231,7 @@ export async function closePgPool(): Promise<void> {
   supSubTableCache = null
   payrollSubColumnCache = null
   subsidiaryParentColCache = null
+  userPwChangedColCache = null
   if (pgPool) {
     const poolToClose = pgPool
     pgPool = null

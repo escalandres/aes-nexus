@@ -39,6 +39,7 @@ import {
 import { SupplierBankAccountsManager } from './SupplierBankAccountsManager'
 import { useToast } from './Toast'
 import { useI18n } from '../i18n/I18nContext'
+import { formatLocalFolio } from '../utils/folioSchemes'
 
 export interface EbpWizardCandidateLine {
   sourceLineId: string
@@ -115,7 +116,7 @@ export function EbpBatchWizardModal({
   onCreateBatch,
 }: EbpBatchWizardModalProps) {
   const toast = useToast()
-  const { countryProfile } = useI18n()
+  const { countryProfile, regional } = useI18n()
   const validateRoutingForAccount = (routingValue: string) => {
     const clean = (routingValue || '').replace(/\s+/g, '')
     if (countryProfile.code === 'MX' || /^\d{18}$/.test(clean)) {
@@ -888,7 +889,10 @@ export function EbpBatchWizardModal({
     effectiveCurrency,
   ])
 
-  const batchFolio = `EBP-2026-${String(existingBatchesCount + 1).padStart(4, '0')}`
+  const batchFolio = formatLocalFolio('EBP', existingBatchesCount + 1, {
+    scheme: regional.folioPrefixScheme,
+    padLength: 4,
+  })
   const batchSeq = String(existingBatchesCount + 1).padStart(4, '0')
 
   const renderContext: EbpRenderContext | null = useMemo(() => {

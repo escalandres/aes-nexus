@@ -4167,6 +4167,46 @@ export async function updateOrganizationSettingsApi(
   })
 }
 
+export async function fetchRegionalSettingsApi(): Promise<{
+  organizationId: string
+  section: string
+  data: Record<string, unknown>
+  updatedAt: string
+}> {
+  return apiRequest('/configuracion/idioma-y-region', {
+    method: 'GET',
+  })
+}
+
+export async function updateRegionalSettingsApi(
+  patch: Record<string, unknown>
+): Promise<{ organizationId: string; section: string; data: Record<string, unknown>; updatedAt: string }> {
+  return apiRequest('/configuracion/idioma-y-region', {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  })
+}
+
+export async function fetchSecuritySettingsApi(): Promise<{
+  organizationId: string
+  section: string
+  data: Record<string, unknown>
+  updatedAt: string
+}> {
+  return apiRequest('/configuracion/seguridad', {
+    method: 'GET',
+  })
+}
+
+export async function updateSecuritySettingsApi(
+  patch: Record<string, unknown>
+): Promise<{ organizationId: string; section: string; data: Record<string, unknown>; updatedAt: string }> {
+  return apiRequest('/configuracion/seguridad', {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  })
+}
+
 export interface AccountRefreshRecordTypeCount {
   id: string
   label: string

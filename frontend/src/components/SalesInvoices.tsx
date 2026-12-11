@@ -20,6 +20,7 @@ import type { SalesLineItem, SalesOrder } from '../data/sales'
 import type { ProductServiceItem } from '../data/products'
 import { useToast } from './Toast'
 import { useI18n } from '../i18n/I18nContext'
+import { formatLocalFolio } from '../utils/folioSchemes'
 
 interface SalesInvoiceClientOption {
   company: string
@@ -107,7 +108,7 @@ export function SalesInvoices({
   onNavigateToOrder,
 }: SalesInvoicesProps) {
   const toast = useToast()
-  const { countryProfile } = useI18n()
+  const { countryProfile, regional } = useI18n()
   const [searchQuery, setSearchQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState<string>('Todas')
   const [viewingInvoice, setViewingInvoice] = useState<InvoiceReceivable | null>(null)
@@ -362,7 +363,7 @@ export function SalesInvoices({
       const n = parseInt(inv.folio.split('-').pop() || '0', 10)
       return Number.isNaN(n) ? max : Math.max(max, n)
     }, receivables.length)
-    const folio = `FAC-2026-${String(maxNum + 1).padStart(3, '0')}`
+    const folio = formatLocalFolio('FAC', maxNum + 1, { scheme: regional.folioPrefixScheme })
     const resolvedBankId = collectBankId || bankAccounts[0]?.id || ''
     const isImmediateCashCollection =
       paymentTerms === 'Contado' && collectImmediately && Boolean(resolvedBankId)

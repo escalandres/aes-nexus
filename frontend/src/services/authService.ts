@@ -93,6 +93,15 @@ export interface MfaMethodsSummary {
   fido2: boolean
 }
 
+export interface PasswordChangeRequiredChallenge {
+  requiresPasswordChange: true
+  passwordChangeToken: string
+  email: string
+  fullName: string
+  reason: 'password_expired'
+  maxAgeDays: number
+}
+
 export type LoginResult =
   | {
       requiresMfa: true
@@ -103,6 +112,23 @@ export type LoginResult =
     }
   | {
       requiresMfa: false
+      requiresPasswordChange: true
+      passwordChangeToken: string
+      email: string
+      fullName: string
+      reason: 'password_expired'
+      maxAgeDays: number
+    }
+  | {
+      requiresMfa: false
+      requiresPasswordChange?: false
+      session: AuthSession
+    }
+
+export type MfaStepResult =
+  | PasswordChangeRequiredChallenge
+  | {
+      requiresPasswordChange?: false
       session: AuthSession
     }
 
@@ -523,6 +549,16 @@ export async function loginWithPassword(payload: LoginPayload): Promise<LoginRes
         }
       | {
           requiresMfa?: false
+          requiresPasswordChange: true
+          passwordChangeToken: string
+          email: string
+          fullName: string
+          reason: 'password_expired'
+          maxAgeDays: number
+        }
+      | {
+          requiresMfa?: false
+          requiresPasswordChange?: false
           token: string
           expiresInSeconds?: number
           requiresOnboarding?: boolean
@@ -542,7 +578,7 @@ export async function loginWithPassword(payload: LoginPayload): Promise<LoginRes
       { silentLoader: true }
     )
 
-    if (data.requiresMfa) {
+    if ('requiresMfa' in data && data.requiresMfa) {
       return {
         requiresMfa: true,
         mfaChallengeToken: data.mfaChallengeToken,
@@ -552,10 +588,23 @@ export async function loginWithPassword(payload: LoginPayload): Promise<LoginRes
       }
     }
 
+    if ('requiresPasswordChange' in data && data.requiresPasswordChange) {
+      return {
+        requiresMfa: false,
+        requiresPasswordChange: true,
+        passwordChangeToken: data.passwordChangeToken,
+        email: data.email,
+        fullName: data.fullName,
+        reason: data.reason,
+        maxAgeDays: data.maxAgeDays,
+      }
+    }
+
     const session = await hydrateAuthSession(data)
     keepOpenForRedirect = true
     return {
       requiresMfa: false,
+      requiresPasswordChange: false,
       session,
     }
   } finally {
@@ -566,17 +615,21 @@ export async function loginWithPassword(payload: LoginPayload): Promise<LoginRes
 export async function verifyLoginMfa(payload: {
   mfaChallengeToken: string
   code: string
-}): Promise<AuthSession> {
+}): Promise<MfaStepResult> {
   const finishLoader = beginBackendRequest(describeBackendRequest('/auth/login/mfa', 'POST'))
   let keepOpenForRedirect = false
   try {
-    const data = await fetchAuthJson<{
-      token: string
-      expiresInSeconds?: number
-      requiresOnboarding?: boolean
-      user: AuthUser
-      organizations: AuthOrganization[]
-    }>(
+    const data = await fetchAuthJson<
+      | PasswordChangeRequiredChallenge
+      | {
+          requiresPasswordChange?: false
+          token: string
+          expiresInSeconds?: number
+          requiresOnboarding?: boolean
+          user: AuthUser
+          organizations: AuthOrganization[]
+        }
+    >(
       '/auth/login/mfa',
       {
         method: 'POST',
@@ -588,9 +641,15 @@ export async function verifyLoginMfa(payload: {
       'Código 2FA inválido o expirado.',
       { silentLoader: true }
     )
+    if ('requiresPasswordChange' in data && data.requiresPasswordChange) {
+      return data
+    }
     const session = await hydrateAuthSession(data)
     keepOpenForRedirect = true
-    return session
+    return {
+      requiresPasswordChange: false,
+      session,
+    }
   } finally {
     finishLoader(keepOpenForRedirect ? { releaseDelayMs: 280 } : undefined)
   }
@@ -598,7 +657,7 @@ export async function verifyLoginMfa(payload: {
 
 export async function authenticateWithFido2Login(
   mfaChallengeToken: string
-): Promise<AuthSession> {
+): Promise<MfaStepResult> {
   if (!isFido2SupportedInBrowser()) {
     throw new Error(
       'Este navegador no soporta FIDO2 / WebAuthn en el contexto actual.'
@@ -628,13 +687,17 @@ export async function authenticateWithFido2Login(
   )
   let keepOpenForRedirect = false
   try {
-    const data = await fetchAuthJson<{
-      token: string
-      expiresInSeconds?: number
-      requiresOnboarding?: boolean
-      user: AuthUser
-      organizations: AuthOrganization[]
-    }>(
+    const data = await fetchAuthJson<
+      | PasswordChangeRequiredChallenge
+      | {
+          requiresPasswordChange?: false
+          token: string
+          expiresInSeconds?: number
+          requiresOnboarding?: boolean
+          user: AuthUser
+          organizations: AuthOrganization[]
+        }
+    >(
       '/auth/login/fido2/verify',
       {
         method: 'POST',
@@ -644,6 +707,47 @@ export async function authenticateWithFido2Login(
         }),
       },
       'La verificación criptográfica FIDO2 falló.',
+      { silentLoader: true }
+    )
+    if ('requiresPasswordChange' in data && data.requiresPasswordChange) {
+      return data
+    }
+    const session = await hydrateAuthSession(data)
+    keepOpenForRedirect = true
+    return {
+      requiresPasswordChange: false,
+      session,
+    }
+  } finally {
+    finishLoader(keepOpenForRedirect ? { releaseDelayMs: 280 } : undefined)
+  }
+}
+
+export async function changeExpiredPassword(payload: {
+  passwordChangeToken: string
+  newPassword: string
+}): Promise<AuthSession> {
+  const finishLoader = beginBackendRequest(
+    describeBackendRequest('/auth/password-expired/change', 'POST')
+  )
+  let keepOpenForRedirect = false
+  try {
+    const data = await fetchAuthJson<{
+      token: string
+      expiresInSeconds?: number
+      requiresOnboarding?: boolean
+      user: AuthUser
+      organizations: AuthOrganization[]
+    }>(
+      '/auth/password-expired/change',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          passwordChangeToken: payload.passwordChangeToken,
+          newPassword: payload.newPassword,
+        }),
+      },
+      'No fue posible actualizar la contraseña expirada.',
       { silentLoader: true }
     )
     const session = await hydrateAuthSession(data)

@@ -26,6 +26,7 @@ import {
 } from 'lucide-react'
 import CountryDropdown, { findCountry } from './CountryDropdown'
 import { CountryFlag } from './CountryFlag'
+import { PasswordStrengthMeter } from './PasswordStrengthMeter'
 import { getCountryProfile } from '../data/countryLocalization'
 import { useI18n } from '../i18n/I18nContext'
 import { getDefaultTimezoneForCountry, getTimezonesForCountry } from '../i18n/timezones'
@@ -191,7 +192,7 @@ export function AccountSetupWizard({
   onLogout,
   onCompleted,
 }: AccountSetupWizardProps) {
-  const { updateGeneralLocalization, updateRegional } = useI18n()
+  const { regional, updateGeneralLocalization, updateRegional } = useI18n()
 
   const [step, setStep] = useState<InstallWizardStep>(() => deriveInitialStep(existingSession))
   const [activeSession, setActiveSession] = useState<AuthSession | null>(existingSession)
@@ -558,6 +559,7 @@ export function AccountSetupWizard({
         dateFormat,
         numberFormat,
         firstDayOfWeek,
+        folioPrefixScheme: regional.folioPrefixScheme,
       })
 
       setStep(4)
@@ -753,6 +755,7 @@ export function AccountSetupWizard({
         dateFormat,
         numberFormat,
         firstDayOfWeek,
+        folioPrefixScheme: regional.folioPrefixScheme,
       })
 
       onCompleted(completedSession)
@@ -952,6 +955,8 @@ export function AccountSetupWizard({
                     />
                   </div>
                 </label>
+
+                <PasswordStrengthMeter password={password} className="install-field-span-2" />
 
                 {passcodeRequired && (
                   <label className="login-field install-field-span-2">
